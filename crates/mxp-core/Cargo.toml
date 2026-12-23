@@ -1,0 +1,24 @@
+[package]
+name = "mxp-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+axum = "0.8.9"
+dirs = "7.0.0"
+futures-util = "0.3.34"
+nucleo-matcher = "0.3.1"
+rmcp = { version = "3.16.0", features = ["server", "macros", "transport-io"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync", "signal", "net", "fs"] }
+tokio-stream = { version = "0.1.19", features = ["sync"] }
+toml = "1.2.3"
+
+[[bin]]
+name = "mxp"
+path = "src/bin/mxp.rs"

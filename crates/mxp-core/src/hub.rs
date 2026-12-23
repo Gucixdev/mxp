@@ -1,0 +1,589 @@
+//! The hub: all children, the catalog, the call log, and the operations both front doors share
+//! (the MCP tools in `gateway` and the REST API in `rest`).
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde_json::{Value, json};
+use tokio::sync::broadcast;
+
+use crate::catalog::{Catalog, describe_json};
+use crate::child::{CallErr, Child, State};
+use crate::config::{Config, Tier, fnv};
+use crate::stats::{Row, Stats, now};
+
+/// Where the config came from, so it can be read again when the file changes (hot reload).
+#[derive(Default)]
+struct Source {
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    error: Option<String>,
+}
+
+pub struct Hub {
+    cfg: RwLock<Arc<Config>>,
+    children: RwLock<Vec<Arc<Child>>>,
+    source: Mutex<Source>,
+    /// What each running child was built from, to tell a changed server from an unchanged one at reload.
+    sigs: Mutex<HashMap<String, String>>,
+    /// Fingerprint of the server binaries and manifests: (what the running children were built from, last one seen).
+    /// A rebuilt binary or a new `tools.json` is acted on once the fingerprint has held for two polls (a linker may still be writing).
+    disk: Mutex<(u64, u64)>,
+    pub catalog: RwLock<Catalog>,
+    pub events: broadcast::Sender<String>,
+    pub stats: Stats,
+    pub dir: PathBuf,
+    pub rest_port: Mutex<Option<u16>>,
+    /// Last calls, metadata only (no arguments, no results): what the dashboard shows.
+    recent: Mutex<VecDeque<Value>>,
+    req_seq: AtomicU64,
+    started: Instant,
+}
+
+pub struct Hit {
+    pub tool: String,
+    pub about: String,
+    pub state: &'static str,
+}
+
+pub struct SearchOut {
+    pub hits: Vec<Hit>,
+    pub total_tools: usize,
+    pub notes: Vec<String>,
+}
+
+pub fn split(q: &str) -> Option<(&str, &str)> {
+    q.split_once('.').filter(|(s, t)| !s.is_empty() && !t.is_empty())
+}
+
+impl Hub {
+    pub fn new(cfg: Config, dir: PathBuf) -> Arc<Self> {
+        let (events, _) = broadcast::channel(256);
+        let mut sigs = HashMap::new();
+        let children: Vec<Arc<Child>> = cfg
+            .server
+            .iter()
+            .map(|s| {
+                let wrap = Self::wrap_for(&cfg, s);
+                sigs.insert(s.name.clone(), sig(s, &wrap));
+                Child::new(s.clone(), wrap, events.clone())
+            })
+            .collect();
+        let catalog = Catalog::load(&dir.join("catalog.json"), &cfg.server);
+        let stats = Stats::open(&dir.join("calls.db"));
+        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), req_seq: AtomicU64::new(1), started: Instant::now() })
+    }
+
+    pub fn cfg(&self) -> Arc<Config> {
+        self.cfg.read().unwrap().clone()
+    }
+
+    pub fn children(&self) -> Vec<Arc<Child>> {
+        self.children.read().unwrap().clone()
+    }
+
+    pub fn child(&self, name: &str) -> Option<Arc<Child>> {
+        self.children.read().unwrap().iter().find(|c| c.cfg.name == name).cloned()
+    }
+
+    fn wrap_for(cfg: &Config, s: &crate::config::ServerCfg) -> Vec<String> {
+        match s.tier {
+            Tier::Trusted => cfg.isolation.trusted.wrap.clone(),
+            Tier::Untrusted => cfg.isolation.untrusted.wrap.clone(),
+        }
+    }
+
+    fn emit(&self, state: &str, detail: &str) {
+        let _ = self.events.send(json!({"server": "*", "state": state, "detail": detail, "ts": now()}).to_string());
+    }
+
+    /// Remember where the config lives; from now on a change of the file is picked up by `maybe_reload`.
+    pub fn watch_config(&self, path: PathBuf) {
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        *self.source.lock().unwrap() = Source { path: Some(path), mtime, error: None };
+    }
+
+    /// One `stat`; reloads only when the file's modification time changed.
+    pub fn maybe_reload(&self) {
+        let (path, last) = {
+            let s = self.source.lock().unwrap();
+            (s.path.clone(), s.mtime)
+        };
+        let Some(path) = path else { return };
+        let now = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if now != last {
+            let _ = self.reload_from(&path, now);
+            return;
+        }
+        let cur = disk_stamp(&self.cfg().server);
+        let act = {
+            let mut d = self.disk.lock().unwrap();
+            if d.0 == 0 {
+                *d = (cur, cur);
+                false
+            } else if cur == d.0 {
+                d.1 = cur;
+                false
+            } else if cur != d.1 {
+                d.1 = cur;
+                false
+            } else {
+                true
+            }
+        };
+        if act {
+            let _ = self.reload_from(&path, now);
+        }
+    }
+
+    /// Read the config again now. Servers that did not change keep running; new ones appear cold; removed ones are
+    /// stopped; changed ones are stopped and replaced (the next call starts them). A broken file changes nothing.
+    pub fn reload(&self) -> Result<Value, String> {
+        let path = self.source.lock().unwrap().path.clone().ok_or("the gateway was not started from a config file")?;
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.reload_from(&path, mtime)
+    }
+
+    fn reload_from(&self, path: &Path, mtime: Option<SystemTime>) -> Result<Value, String> {
+        // the mtime is stored first, so a broken file is not parsed again on every poll
+        self.source.lock().unwrap().mtime = mtime;
+        let new = match Config::load(path) {
+            Ok(c) => Arc::new(c),
+            Err(e) => {
+                let m = e.to_string();
+                self.source.lock().unwrap().error = Some(m.clone());
+                self.emit("config_error", &m);
+                return Err(m);
+            }
+        };
+        let (mut added, mut removed, mut changed) = (Vec::new(), Vec::new(), Vec::new());
+        {
+            let mut kids = self.children.write().unwrap();
+            let mut sigs = self.sigs.lock().unwrap();
+            let mut next: Vec<Arc<Child>> = Vec::new();
+            for s in &new.server {
+                let wrap = Self::wrap_for(&new, s);
+                let sg = sig(s, &wrap);
+                match kids.iter().find(|c| c.cfg.name == s.name) {
+                    Some(c) if sigs.get(&s.name) == Some(&sg) => next.push(c.clone()),
+                    Some(c) => {
+                        c.stop(State::Cold, "config, binary or manifest changed");
+                        changed.push(s.name.clone());
+                        next.push(Child::new(s.clone(), wrap, self.events.clone()));
+                    }
+                    None => {
+                        added.push(s.name.clone());
+                        next.push(Child::new(s.clone(), wrap, self.events.clone()));
+                    }
+                }
+                sigs.insert(s.name.clone(), sg);
+            }
+            for c in kids.iter() {
+                if !new.server.iter().any(|s| s.name == c.cfg.name) {
+                    c.stop(State::Cold, "removed from the config");
+                    removed.push(c.cfg.name.clone());
+                    sigs.remove(&c.cfg.name);
+                }
+            }
+            *kids = next;
+        }
+        self.catalog.write().unwrap().sync(&new.server);
+        *self.disk.lock().unwrap() = { let d = disk_stamp(&new.server); (d, d) };
+        *self.cfg.write().unwrap() = new;
+        self.source.lock().unwrap().error = None;
+        if !(added.is_empty() && removed.is_empty() && changed.is_empty()) {
+            self.emit("config", &format!("reloaded: +{} -{} ~{}", added.join(","), removed.join(","), changed.join(",")));
+        }
+        Ok(json!({"added": added, "removed": removed, "changed": changed}))
+    }
+
+    /// One line on how a server is kept apart from the machine, for the dashboard.
+    fn isolation_text(cfg: &Config, s: &crate::config::ServerCfg) -> String {
+        let wrap = Self::wrap_for(cfg, s);
+        let wrap = if s.wrap.is_empty() { wrap } else { s.wrap.clone() };
+        if let Some(w) = wrap.first() {
+            let base = std::path::Path::new(w).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            return format!("wrapped by {base}");
+        }
+        match s.tier {
+            Tier::Trusted => "no isolation: runs with your rights".into(),
+            Tier::Untrusted => format!("bwrap sandbox: home hidden, network {}, {} read-only and {} writable paths", if s.net { "ON" } else { "off" }, s.ro.len(), s.rw.len()),
+        }
+    }
+
+    /// Watchdog (idle stop, heartbeat) and catalog invalidation on `tools/list_changed`.
+    pub fn start_background(self: &Arc<Self>) {
+        let me = self.clone();
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                t.tick().await;
+                me.maybe_reload();
+                let beat = Duration::from_secs(me.cfg().limits.heartbeat_s.max(1));
+                let to = Duration::from_secs(me.cfg().limits.heartbeat_timeout_s.max(1));
+                for c in me.children() {
+                    let c = c.clone();
+                    tokio::spawn(async move { c.tick(beat, to).await });
+                }
+            }
+        });
+        let me = self.clone();
+        let mut rx = self.events.subscribe();
+        tokio::spawn(async move {
+            while let Ok(m) = rx.recv().await {
+                if let Ok(v) = serde_json::from_str::<Value>(&m) {
+                    if v["state"] == "tools_changed" {
+                        if let Some(s) = v["server"].as_str() {
+                            me.catalog.write().unwrap().invalidate(s);
+                        }
+                    }
+                }
+            }
+        });
+        // blobs older than a week are not wanted any more
+        let blobs = self.dir.join("blobs");
+        std::thread::spawn(move || {
+            let Ok(rd) = std::fs::read_dir(&blobs) else { return };
+            for e in rd.flatten() {
+                let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d > Duration::from_secs(7 * 86400));
+                if old {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        });
+    }
+
+    /// Start the child if needed, read its tool list, store it. Returns the number of tools.
+    pub async fn index(self: &Arc<Self>, name: &str) -> Result<usize, CallErr> {
+        let c = self.child(name).ok_or_else(|| CallErr::Rpc(format!("no server {name:?}")))?.clone();
+        let tools = c.list_tools().await?;
+        let n = tools.len();
+        self.catalog.write().unwrap().set_tools(&c.cfg, tools);
+        Ok(n)
+    }
+
+    fn state_of(&self, name: &str) -> &'static str {
+        self.child(name).map(|c| c.snapshot().state).unwrap_or("?")
+    }
+
+    pub async fn search(self: &Arc<Self>, q: &str, only: Option<&str>, limit: usize) -> SearchOut {
+        let mut notes = Vec::new();
+        // only a server with nothing known at all is started to be indexed; after that it is cached on disk
+        let todo: Vec<String> = {
+            let cat = self.catalog.read().unwrap();
+            cat.servers.iter().filter(|(n, s)| !s.indexed && s.tools.is_empty() && only.is_none_or(|o| o == n.as_str())).map(|(n, _)| n.clone()).collect()
+        };
+        if !todo.is_empty() {
+            let rs = futures_util::future::join_all(todo.iter().map(|n| self.index(n))).await;
+            for (n, r) in todo.iter().zip(rs) {
+                match r {
+                    Ok(k) => notes.push(format!("indexed {n}: {k} tools (first search, cached from now on)")),
+                    Err(e) => notes.push(format!("could not index {n}: {e}")),
+                }
+            }
+        }
+        let cat = self.catalog.read().unwrap();
+        let hits = cat
+            .search(q, only, limit.clamp(1, 50))
+            .into_iter()
+            .map(|(s, t, _)| Hit { state: self.state_of(&s), tool: format!("{s}.{}", t.name), about: t.about })
+            .collect();
+        SearchOut { hits, total_tools: cat.total(), notes }
+    }
+
+    pub async fn describe(self: &Arc<Self>, qualified: &str) -> Result<Value, String> {
+        let (s, t) = split(qualified).ok_or("tool must be written server.tool")?;
+        if self.child(s).is_none() {
+            return Err(format!("no server {s:?}; servers: {}", self.children().iter().map(|c| c.cfg.name.clone()).collect::<Vec<_>>().join(", ")));
+        }
+        let have = self.catalog.read().unwrap().find(s, t).is_some_and(|e| e.tool.is_some());
+        if !have {
+            self.index(s).await.map_err(|e| format!("{s}: {e}"))?;
+        }
+        let cat = self.catalog.read().unwrap();
+        match cat.find(s, t) {
+            Some(e) => Ok(describe_json(s, e)),
+            None => Err(self.unknown_tool(&cat, s, t)),
+        }
+    }
+
+    fn unknown_tool(&self, cat: &Catalog, s: &str, t: &str) -> String {
+        let near: Vec<String> = cat.search(t, Some(s), 3).into_iter().map(|(s, e, _)| format!("{s}.{}", e.name)).collect();
+        format!("{s} has no tool {t:?}{}", if near.is_empty() { String::new() } else { format!("; similar: {}", near.join(", ")) })
+    }
+
+    /// Forward one call. `Err` is a gateway-level failure; a tool that fails by itself comes back as `Ok` with isError.
+    pub async fn call(self: &Arc<Self>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
+        let (s, t) = split(qualified).ok_or("tool must be written server.tool")?;
+        let c = self.child(s).ok_or_else(|| format!("no server {s:?}"))?.clone();
+        let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
+        {
+            let cat = self.catalog.read().unwrap();
+            if cat.servers.get(s).is_some_and(|x| x.indexed) && cat.find(s, t).is_none() {
+                let e = self.unknown_tool(&cat, s, t);
+                drop(cat);
+                self.note_call(id, s, t, 0, false, 0, Some(&e));
+                return Err(format!("{e} [req {id}]"));
+            }
+        }
+        let dur = Duration::from_secs(timeout_s.unwrap_or(c.cfg.call_timeout_s).clamp(1, 3600));
+        let t0 = Instant::now();
+        let r = c.call_tool(t, args, dur).await;
+        let ms = t0.elapsed().as_millis() as u64;
+        let (ok, bytes, out) = match r {
+            Ok(raw) => {
+                let bytes = raw.get().len();
+                let mut v: Value = serde_json::from_str(raw.get()).map_err(|e| format!("bad reply from {s}: {e}"))?;
+                let is_err = v.get("isError").and_then(|b| b.as_bool()).unwrap_or(false);
+                self.spill(&mut v, s, t);
+                (!is_err, bytes, Ok(v))
+            }
+            Err(e) => (false, 0, Err(format!("{s}.{t}: {e} [req {id}]"))),
+        };
+        self.note_call(id, s, t, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()));
+        self.stats.record(Row { ts: now(), server: s.into(), tool: t.into(), ms, ok, bytes });
+        out
+    }
+
+    fn note_call(&self, id: u64, server: &str, tool: &str, ms: u64, ok: bool, bytes: usize, error: Option<&str>) {
+        let mut r = self.recent.lock().unwrap();
+        if r.len() >= 300 {
+            r.pop_front();
+        }
+        r.push_back(json!({"id": id, "ts": now(), "server": server, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "error": error}));
+    }
+
+    /// Newest first.
+    pub fn recent_calls(&self, limit: usize) -> Value {
+        Value::Array(self.recent.lock().unwrap().iter().rev().take(limit).cloned().collect())
+    }
+
+    /// Every known tool, per server, without schemas.
+    pub fn catalog_json(&self) -> Value {
+        let cat = self.catalog.read().unwrap();
+        let mut out = serde_json::Map::new();
+        for c in self.children() {
+            let n = &c.cfg.name;
+            let tools: Vec<Value> = cat.servers.get(n).map(|s| s.tools.iter().map(|t| json!({"name": t.name, "about": t.about, "has_schema": t.tool.is_some()})).collect()).unwrap_or_default();
+            out.insert(n.clone(), json!({"about": c.cfg.about, "indexed": cat.servers.get(n).is_some_and(|s| s.indexed), "tools": tools}));
+        }
+        Value::Object(out)
+    }
+
+    /// A text block over the limit goes to a file; the answer keeps its start and the path.
+    fn spill(&self, v: &mut Value, server: &str, tool: &str) {
+        let limit = self.cfg().limits.inline_bytes;
+        let Some(items) = v.get_mut("content").and_then(|c| c.as_array_mut()) else { return };
+        for it in items {
+            let Some(text) = it.get("text").and_then(|t| t.as_str()) else { continue };
+            if text.len() <= limit {
+                continue;
+            }
+            let dir = self.dir.join("blobs");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join(format!("{}-{server}-{tool}-{:08x}.txt", now(), fnv(text.as_bytes()) as u32));
+            let mut cut = limit;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let short = if std::fs::write(&path, text).is_ok() {
+                format!("{}\n[cut: {} of {} bytes shown; full text in {}]", &text[..cut], cut, text.len(), path.display())
+            } else {
+                format!("{}\n[cut: {} of {} bytes shown; could not write the full text]", &text[..cut], cut, text.len())
+            };
+            it["text"] = Value::String(short);
+        }
+    }
+
+    fn widget_path(cfg: &crate::config::ServerCfg) -> Option<std::path::PathBuf> {
+        let w = cfg.widget.as_ref()?;
+        Some(if w.is_absolute() { w.clone() } else { cfg.cwd.clone().unwrap_or_default().join(w) })
+    }
+
+    /// Servers that bring a widget: name, one line, tier.
+    pub fn widgets_json(&self) -> Value {
+        Value::Array(
+            self.cfg().server.iter().filter(|s| s.widget.is_some()).map(|s| json!({"server": s.name, "about": s.about, "tier": s.tier})).collect(),
+        )
+    }
+
+    /// The widget file of one server, read fresh each time (so editing it needs no restart). At most 512 KiB.
+    pub fn widget_source(&self, name: &str) -> Result<String, String> {
+        let conf = self.cfg();
+        let cfg = conf.server.iter().find(|s| s.name == name).ok_or_else(|| format!("no server \"{name}\""))?;
+        let p = Self::widget_path(cfg).ok_or_else(|| format!("{name} has no widget"))?;
+        let meta = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if meta.len() > 512 * 1024 {
+            return Err(format!("{}: widget is {} bytes, the limit is 524288", p.display(), meta.len()));
+        }
+        std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    pub fn status(&self) -> Value {
+        self.maybe_reload();
+        let stats = self.stats.summary();
+        let conf = self.cfg();
+        let cat = self.catalog.read().unwrap();
+        let servers: Vec<Value> = self
+            .children()
+            .iter()
+            .map(|c| {
+                let name = &c.cfg.name;
+                let sc = conf.server.iter().find(|s| &s.name == name).unwrap_or(&c.cfg);
+                let mut v = serde_json::to_value(c.snapshot()).unwrap_or(Value::Null);
+                v["tools"] = json!(cat.servers.get(name).map(|s| s.tools.len()).unwrap_or(0));
+                v["last_24h"] = stats.get(name).cloned().unwrap_or(Value::Null);
+                v["about"] = json!(sc.about);
+                v["tier"] = json!(sc.tier);
+                v["isolation"] = json!(Self::isolation_text(&conf, sc));
+                v["widget"] = json!(sc.widget.is_some());
+                v
+            })
+            .collect();
+        json!({
+            "gateway": {"version": env!("CARGO_PKG_VERSION"), "uptime_s": self.started.elapsed().as_secs(), "pid": std::process::id(),
+                        "rest_port": *self.rest_port.lock().unwrap(), "tools_known": cat.total(),
+                        "config": self.source.lock().unwrap().path, "config_error": self.source.lock().unwrap().error},
+            "servers": servers,
+        })
+    }
+
+    /// Short text form of `status` for the model.
+    pub fn status_text(&self) -> String {
+        let v = self.status();
+        let g = &v["gateway"];
+        let mut s = format!(
+            "mxp {}  up {} s  {} tools known  REST {}\n",
+            g["version"].as_str().unwrap_or(""),
+            g["uptime_s"],
+            g["tools_known"],
+            g["rest_port"].as_u64().map(|p| format!("http://127.0.0.1:{p}/")).unwrap_or_else(|| "off".into())
+        );
+        for sv in v["servers"].as_array().into_iter().flatten() {
+            let st = sv["state"].as_str().unwrap_or("?");
+            s += &format!("{:<12} {:<8}", sv["name"].as_str().unwrap_or("?"), st);
+            if let Some(p) = sv["pid"].as_u64() {
+                s += &format!(" pid {p} up {} s idle {} s/{} s", sv["uptime_s"], sv["idle_s"], sv["idle_limit_s"]);
+            }
+            s += &format!("  tools {} calls {} errors {}", sv["tools"], sv["calls"], sv["errors"]);
+            if let Some(ms) = sv["spawn_ms"].as_u64() {
+                s += &format!("  start {ms} ms");
+            }
+            if let Some(ms) = sv["last_call_ms"].as_u64() {
+                s += &format!("  last call {ms} ms");
+            }
+            s.push('\n');
+            for f in sv["inflight"].as_array().into_iter().flatten() {
+                s += &format!("    running {} for {} s\n", f["tool"].as_str().unwrap_or("?"), f["running_s"]);
+            }
+            if matches!(st, "hung" | "dead") {
+                if let Some(e) = sv["last_error"].as_str() {
+                    s += &format!("    {e}\n");
+                }
+                for l in sv["stderr_tail"].as_array().into_iter().flatten().rev().take(3).collect::<Vec<_>>().into_iter().rev() {
+                    s += &format!("    stderr: {}\n", l.as_str().unwrap_or(""));
+                }
+            }
+        }
+        s
+    }
+
+    /// Static checks, nothing is started: can each server's command be found, do the paths exist, is the state dir writable.
+    /// Returns (ok, lines); a line starts with `ok`, `warn` or `FAIL`.
+    pub fn doctor(&self) -> (bool, Vec<String>) {
+        fn find(cmd: &str) -> bool {
+            let p = std::path::Path::new(cmd);
+            if cmd.contains('/') {
+                return p.is_file();
+            }
+            std::env::var_os("PATH").is_some_and(|v| std::env::split_paths(&v).any(|d| d.join(cmd).is_file()))
+        }
+        let mut out = Vec::new();
+        let mut ok = true;
+        let probe = self.dir.join(".doctor");
+        match std::fs::write(&probe, b"x").and_then(|_| std::fs::remove_file(&probe)) {
+            Ok(()) => out.push(format!("ok   state dir {} is writable", self.dir.display())),
+            Err(e) => {
+                ok = false;
+                out.push(format!("FAIL state dir {}: {e}", self.dir.display()));
+            }
+        }
+        let mut any_untrusted_builtin = false;
+        for c in &self.cfg().server {
+            let wrap = if c.wrap.is_empty() {
+                match c.tier {
+                    crate::config::Tier::Trusted => &self.cfg().isolation.trusted.wrap,
+                    crate::config::Tier::Untrusted => &self.cfg().isolation.untrusted.wrap,
+                }
+            } else {
+                &c.wrap
+            };
+            let n = &c.name;
+            if find(&c.command) {
+                out.push(format!("ok   {n}: command {}", c.command));
+            } else if wrap.is_empty() {
+                ok = false;
+                out.push(format!("FAIL {n}: command {:?} not found", c.command));
+            } else {
+                out.push(format!("warn {n}: command {:?} is not on the host; fine if it lives inside the wrap (VM image)", c.command));
+            }
+            if let Some(w) = wrap.first() {
+                if !find(w) {
+                    ok = false;
+                    out.push(format!("FAIL {n}: wrap launcher {w:?} not found"));
+                }
+            } else if matches!(c.tier, crate::config::Tier::Untrusted) {
+                any_untrusted_builtin = true;
+            }
+            for p in c.ro.iter().chain(c.rw.iter()) {
+                if !std::path::Path::new(p).exists() {
+                    out.push(format!("warn {n}: path {} does not exist", p.display()));
+                }
+            }
+            if let Some(cwd) = &c.cwd {
+                if !cwd.is_dir() {
+                    ok = false;
+                    out.push(format!("FAIL {n}: cwd {} is not a folder", cwd.display()));
+                }
+            }
+            if let Some(p) = Self::widget_path(c) {
+                if !p.is_file() {
+                    out.push(format!("warn {n}: widget file {} not found", p.display()));
+                }
+            }
+            if c.idle_s == 0 {
+                out.push(format!("warn {n}: idle_s = 0, the server never stops"));
+            }
+        }
+        if any_untrusted_builtin && !find("bwrap") {
+            ok = false;
+            out.push("FAIL an untrusted server uses the built-in jail but bwrap is not installed".into());
+        }
+        if self.cfg().server.is_empty() {
+            out.push("warn no servers in the config".into());
+        }
+        (ok, out)
+    }
+
+    pub fn stop_server(&self, name: &str) -> Result<(), String> {
+        self.child(name).ok_or_else(|| format!("no server {name:?}"))?.stop(State::Cold, "stopped by request");
+        Ok(())
+    }
+}
+
+/// What a server was built from, minus the parts that only the dashboard reads (so editing those restarts nothing).
+fn sig(s: &crate::config::ServerCfg, wrap: &[String]) -> String {
+    let mut c = s.clone();
+    c.about.clear();
+    c.widget = None;
+    serde_json::to_string(&(c, wrap, crate::catalog::cache_key(s))).unwrap_or_default()
+}
+
+/// One number for the binaries and manifests of all servers (size and modification time, from `cache_key`).
+fn disk_stamp(servers: &[crate::config::ServerCfg]) -> u64 {
+    let keys: Vec<u64> = servers.iter().map(crate::catalog::cache_key).collect();
+    fnv(format!("{keys:?}").as_bytes()).max(1)
+}

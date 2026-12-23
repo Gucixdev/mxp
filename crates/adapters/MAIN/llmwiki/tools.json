@@ -1,0 +1,145 @@
+{
+  "tools": [
+    {
+      "description": "Store a source (a file, or pasted text) in the wiki's raw/ folder, unchanged, and return its id plus the pages that already mention its title words, so you know what to update. Convert PDFs and web pages to Markdown first (markitdown). After this, write or update the pages that the source changes with `write`, citing the id.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "source": {
+            "description": "A file path to store as a source, or the source text itself (anything with a newline, or not an existing file).",
+            "type": "string"
+          },
+          "title": {
+            "description": "Short title of the source, used in the log and the id's listing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wiki": {
+            "description": "Wiki name (default `default`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "name": "ingest"
+    },
+    {
+      "description": "Check the wiki: links to pages that do not exist, pages nothing links to (orphans), pages with no sources, and sources no page cites. Run it after a batch of writes and fix what it lists.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "wiki": {
+            "description": "Wiki name (default `default`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "lint"
+    },
+    {
+      "description": "Read a page. `index` lists every page with a one-line summary (read it first to find pages), `log` is the history, `raw/<id>` a stored source.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "page": {
+            "description": "A page name, or `index` / `log`, or `raw/<id>` for a source.",
+            "type": "string"
+          },
+          "wiki": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "page"
+        ],
+        "type": "object"
+      },
+      "name": "read"
+    },
+    {
+      "description": "Search the pages: ranked by how often the words occur, titles count more. Returns page, score and the first matching line. Use it before writing, to find the page to update instead of adding a copy.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "limit": {
+            "description": "How many pages to return (default 8).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "query": {
+            "description": "Words to look for; a page scores for every word, titles count five times.",
+            "type": "string"
+          },
+          "wiki": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search"
+    },
+    {
+      "description": "Create or replace a wiki page, with the ids of the sources it rests on. Rebuilds index.md and appends to log.md. Link related pages as [[name]]; one topic per page; prefer updating a page to making a near copy.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "content": {
+            "description": "The whole page in Markdown. Link other pages as `[[name]]`. Do not write the frontmatter, `sources` adds it.",
+            "type": "string"
+          },
+          "page": {
+            "description": "Page name: letters, digits, `-`, `_`, `.`, and `/` for folders (`rust/ownership`). The first `# ` heading is its title.",
+            "type": "string"
+          },
+          "sources": {
+            "description": "Ids of the raw sources this page rests on (from `ingest`). A page without sources is flagged by `lint`.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "wiki": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "page",
+          "content"
+        ],
+        "type": "object"
+      },
+      "name": "write"
+    }
+  ]
+}

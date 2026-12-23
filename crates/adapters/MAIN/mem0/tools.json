@@ -1,0 +1,266 @@
+{
+  "tools": [
+    {
+      "description": "Remember facts about a user, agent or run (long-term memory, like mem0). Extract the facts yourself: short, one idea each, third person. The same fact again is NONE, a near duplicate updates the old memory (UPDATE, with `previous_memory`), anything else is ADD. `similar` lists memories alike but not the same: if one of them is now wrong, fix it with update (or give `replaces` in the fact object) or delete it. Needs user_id, agent_id or run_id.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "dedupe": {
+            "description": "Overlap (0..1) from which a new fact counts as the same memory and updates it (default 0.75).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "facts": {
+            "description": "The facts to remember, extracted by you from the conversation: short, one fact each, in the third person\n(\"Likes black coffee\"). A string, or an object `{text, replaces, metadata}` where `replaces` is the id of a memory this fact corrects.",
+            "items": true,
+            "type": "array"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Attached to every fact (merged into the metadata of an updated memory).",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "facts"
+        ],
+        "type": "object"
+      },
+      "name": "add"
+    },
+    {
+      "description": "Forget one memory. Its history stays, marked deleted.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_id"
+        ],
+        "type": "object"
+      },
+      "name": "delete"
+    },
+    {
+      "description": "Forget every memory of a user, agent or run (needs at least one id; only those given are matched). Irreversible except through history.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "delete_all"
+    },
+    {
+      "description": "One memory by id.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_id"
+        ],
+        "type": "object"
+      },
+      "name": "get"
+    },
+    {
+      "description": "All memories of a user, agent or run, newest first (no query). Needs user_id, agent_id or run_id.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filters": {
+            "additionalProperties": true,
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "top_k": {
+            "description": "How many, newest first (default 20).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "get_all"
+    },
+    {
+      "description": "Every change of one memory in order: ADD, UPDATE (old and new text), DELETE. Works for deleted ones too.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "memory_id"
+        ],
+        "type": "object"
+      },
+      "name": "history"
+    },
+    {
+      "description": "Find memories for a question or topic: BM25 over the words, scored 0..1 by how much of the query they cover. Needs user_id, agent_id or run_id. Search before answering anything that may depend on what is known about the user.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filters": {
+            "additionalProperties": true,
+            "description": "Only memories whose metadata has these keys equal.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "threshold": {
+            "description": "Lowest score 0..1 (default 0.1).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "top_k": {
+            "description": "How many (default 20).",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "type": "object"
+      },
+      "name": "search"
+    },
+    {
+      "description": "Change the text and/or metadata of a memory; the old text stays in its history.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "memory_id": {
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "description": "Merged into the metadata.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "New text of the memory.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "memory_id"
+        ],
+        "type": "object"
+      },
+      "name": "update"
+    }
+  ]
+}

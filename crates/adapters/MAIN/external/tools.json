@@ -1,0 +1,116 @@
+{
+  "tools": [
+    {
+      "description": "Checkpoints of work and session: save (copy files or folders and optionally the newest session transcript to a named folder with a manifest), list, show, restore (copy back into a folder you name, never overwriting). A backup before a risky change.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "save | list | show | restore",
+            "type": "string"
+          },
+          "name": {
+            "description": "Name of the checkpoint (save), or the name or full folder name (show, restore).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "description": "For save: one line about why.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "paths": {
+            "description": "For save: files or folders to copy (`target`, `.git`, `node_modules` are skipped, files over 20 MB too).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "For save: also copy the newest Claude session transcript. For restore: copy it back too.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "For restore: the folder to copy into (required). Existing files are never overwritten.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "checkpoint"
+    },
+    {
+      "description": "Shrink output before it costs tokens: strips colour codes, folds repeated lines (also lines that differ only in digits) into one with a count, prunes null/empty fields from JSON, and if it is still over `max` keeps head and tail and saves the whole to a file. Reports bytes and rough tokens saved.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "max": {
+            "description": "Size of what comes back, in bytes (default 4000). Longer output keeps head and tail and the whole is saved to a file.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "`auto` (default: JSON when it parses, else text), `json`, `text`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "A file to shrink instead of passing its text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Text to shrink (tool output, a log, JSON). Give this or `path`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "lean"
+    },
+    {
+      "description": "Cut the rambling out of prose: filler openers and closers (\"Sure!\", \"Let me know if...\"), padding words and phrases, in English and Polish. Rules only, content stays. Use it on text you are about to write to a file, a commit or a report.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "text": {
+            "description": "Prose to cut: filler openers and closers, padding words and phrases (English and Polish).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "terse"
+    }
+  ]
+}

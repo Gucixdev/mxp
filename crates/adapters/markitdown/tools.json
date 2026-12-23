@@ -1,0 +1,108 @@
+{
+  "tools": [
+    {
+      "description": "Convert a document or web page to Markdown with Microsoft's markitdown: PDF, Word, PowerPoint, Excel, HTML, CSV/JSON/XML, EPub, ZIP, images and audio (metadata), YouTube links (transcript), http(s) URLs. Long output is cut to head and tail with the whole saved to a file; `out` writes the file and returns only its start. For videos with chapters and subtitles use the ytdlp server.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "ext": {
+            "description": "File extension hint when the source has none (`pdf`, `docx`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "description": "Size limit of the reply in bytes (default 20000): longer text keeps head and tail, the whole goes to a file.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "out": {
+            "description": "Write the Markdown to this file and return only its start. Without it the Markdown comes back in the reply.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "A file path, or an http(s) URL (web page, YouTube link). PDF, Word, PowerPoint, Excel, HTML, CSV, JSON, XML, ZIP, EPub, images (metadata), audio (metadata) and more.",
+            "type": "string"
+          },
+          "timeout_s": {
+            "description": "Seconds before the conversion is killed (default 120, max 900).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "type": "object"
+      },
+      "name": "convert"
+    },
+    {
+      "description": "Which markitdown this server runs: the command, and its version when it can be read.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object"
+      },
+      "name": "info"
+    },
+    {
+      "description": "A video link as one Markdown file (through yt-dlp): title, channel, date, duration, description, and the subtitles (manual or auto captions) as a transcript with timestamps, split by the video's chapters when it has them. Only metadata and subtitle files are fetched, never the video. Long results keep head and tail with the whole saved to a file; `out` writes the file and returns its start.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "langs": {
+            "description": "Subtitle languages in order of preference, comma separated (default `en,pl`). Manual subtitles and auto captions are both tried.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "description": "Size limit of the reply in bytes (default 20000); longer text keeps head and tail and the whole goes to a file.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "out": {
+            "description": "Write the Markdown here and return only its start.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transcript": {
+            "description": "false: only the metadata, no transcript (default true).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "Video URL (YouTube and the other sites yt-dlp knows).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "name": "video"
+    }
+  ]
+}

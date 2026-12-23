@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Runs inside the microVM. Listens on a vsock port, starts the MCP server and joins its stdin/stdout to the
+connection, so the host sees a plain stdio MCP server. Usage: mxp-guest PORT BASE64(JSON argv)."""
+import base64, json, os, socket, subprocess, sys, threading
+
+port, argv = int(sys.argv[1]), json.loads(base64.b64decode(sys.argv[2]))
+srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+srv.bind((socket.VMADDR_CID_ANY, port))
+srv.listen(1)
+conn, _ = srv.accept()
+p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)  # stderr stays on the console
+
+def up():  # host -> server
+    try:
+        while (b := conn.recv(65536)):
+            p.stdin.write(b); p.stdin.flush()
+    except OSError:
+        pass
+    finally:
+        try: p.stdin.close()
+        except OSError: pass
+
+threading.Thread(target=up, daemon=True).start()
+try:
+    while (b := os.read(p.stdout.fileno(), 65536)):
+        conn.sendall(b)
+except OSError:
+    pass
+p.wait()
+sys.exit(p.returncode or 0)

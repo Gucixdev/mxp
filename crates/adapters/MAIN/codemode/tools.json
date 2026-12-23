@@ -1,0 +1,216 @@
+{
+  "tools": [
+    {
+      "description": "Run bash or TypeScript (Deno) in a bubblewrap sandbox: disk read-only, only cwd writable, no network unless net=true, secrets folders hidden. Bash is for the system (files, processes, pipes); TypeScript is for calling APIs with types: `tools.server.tool(args)` calls any gateway tool (see `types`), bash has `mx server.tool '{json}'`; check=true type-checks ts first. At most 200 tool calls a run; codemode.run is not callable from inside. Use `snippet` to run a saved one, `save_as` to keep a good one. Returns exit code, ms, stdout, stderr (cut at 16 KiB each).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "about": {
+            "description": "One line about the snippet, used with save_as.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "args": {
+            "description": "Arguments: an array becomes $1 $2 ... in bash; an object or array is also JSON in env ARGS (`args` in ts)."
+          },
+          "check": {
+            "description": "ts only: have Deno type-check the code against the `tools` declarations (see `types`) before it runs; a type error fails the run with no side effects.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "code": {
+            "description": "Code to run. Give this or `snippet`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Writable folder (default: current dir). Everything else is read-only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lang": {
+            "description": "\"bash\" (default) or \"ts\" (TypeScript on Deno). Taken from the snippet when `snippet` is given.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "net": {
+            "description": "Allow network (default false).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "save_as": {
+            "description": "Save the code under this name when it exits 0 (new version if the name exists with other code).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "snippet": {
+            "description": "Name of a saved snippet to run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "description": "Comma separated tags, used with save_as.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timeout_s": {
+            "description": "Wall-clock limit in seconds (default 30, max 600).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "run"
+    },
+    {
+      "description": "Saved snippets: save, list, get, delete, search, history, rate, score. A snippet is bash or TypeScript with a name, one line about it and tags; run it with `run` snippet=name. Every snippet has three scores: `user` and `model` (1-5, set with rate by=user|model; rate a snippet as `model` after it helped or failed you) and `code` (0-100, computed from how often, how reliably, on how many days and how recently it ran). list and search sort by the combined score; `score` name=X shows the numbers.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "about": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "action": {
+            "description": "save | list | get | delete | search | history | rate | score",
+            "type": "string"
+          },
+          "by": {
+            "description": "For rate: who rates, `user` (what the person said) or `model` (your own judgement after using it; the default). The `code` score is computed from runs, failures, spread and recency.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lang": {
+            "description": "For save: bash or ts.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "description": "For search: words; all must appear in name, about, tags or code.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "score": {
+            "description": "For rate: 1 (bad) to 5 (very useful).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "For get with action=history: version number.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "snippet"
+    },
+    {
+      "description": "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "days": {
+            "description": "Look back this many days (default 30).",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "of": {
+            "description": "For heatmap: \"cmd:git\" (one command), \"snippet:name\", or \"ts\" / \"bash\". Default: all runs.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "view": {
+            "description": "heatmap | top | recent | fails",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view"
+        ],
+        "type": "object"
+      },
+      "name": "stats"
+    },
+    {
+      "description": "TypeScript declarations (`declare const tools: {...}`) for the gateway's tools, made from their schemas. Read them before writing ts for `run`: `tools.server.tool(args)` is a call through the gateway and returns its text (or structured result). With run check=true Deno proves the code fits them.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "servers": {
+            "description": "Servers to describe, comma separated (default: all, when the gateway has at most 60 tools; else the server list).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "types"
+    }
+  ]
+}

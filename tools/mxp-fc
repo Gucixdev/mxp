@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Launcher for mxp `wrap`: runs an MCP server inside a Firecracker microVM, stdio on the outside.
+
+  wrap = ["mxp-fc", "--fc", "/path/to/dir", "--", ...]   then the gateway appends: COMMAND ARGS...
+
+The dir holds `firecracker`, a kernel `vmlinux*` and the image `rootfs.ext4` (or --image). The image must contain
+`mxp-guest` on PATH and the server. The image is used through a copy-on-write copy (reflink, so use a
+filesystem that has them, e.g. btrfs) and is never changed. No network device. The guest console goes to stderr.
+"""
+import argparse, base64, glob, json, os, shutil, signal, socket, subprocess, sys, threading, time, ctypes
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--fc", required=True)
+ap.add_argument("--image")
+ap.add_argument("--kernel")
+ap.add_argument("--cpus", type=int, default=2)
+ap.add_argument("--mem", type=int, default=512)
+ap.add_argument("--run-dir", help="where the per-run copy lives; must be on the same filesystem as the image (default: next to the image)")
+ap.add_argument("--port", type=int, default=5000)
+ap.add_argument("--boot-timeout", type=float, default=20)
+ap.add_argument("cmd", nargs=argparse.REMAINDER)
+a = ap.parse_args()
+cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+if not cmd:
+    sys.exit("mxp-fc: no command")
+fc = os.path.join(a.fc, "firecracker")
+image = a.image or os.path.join(a.fc, "rootfs.ext4")
+kernel = a.kernel or sorted(glob.glob(os.path.join(a.fc, "vmlinux*")))[-1]
+
+base = a.run_dir or os.path.join(os.path.dirname(os.path.abspath(image)), ".mxp-fc")
+os.makedirs(base, exist_ok=True)
+for d in glob.glob(base + "/*"):  # sweep runs whose launcher died without cleaning up
+    try:
+        os.kill(int(os.path.basename(d).split("-")[0]), 0)
+    except (ValueError, ProcessLookupError):
+        shutil.rmtree(d, ignore_errors=True)
+    except PermissionError:
+        pass
+run = os.path.join(base, f"{os.getpid()}-{int(time.time())}")
+os.makedirs(run)
+r = subprocess.run(["cp", "--reflink=always", image, run + "/rootfs.ext4"], capture_output=True, text=True)
+if r.returncode:
+    shutil.rmtree(run, ignore_errors=True)
+    sys.exit("mxp-fc: image copy needs reflink (btrfs/xfs): " + r.stderr.strip())
+
+guest = "mxp-guest %d %s" % (a.port, base64.b64encode(json.dumps(cmd).encode()).decode())
+cfg = {
+    "boot-source": {"kernel_image_path": kernel, "boot_args": "console=ttyS0 reboot=k panic=1 pci=off loglevel=3 root=/dev/vda rw init=/init mxc.cmd=" + guest.replace(" ", "%20")},
+    "drives": [{"drive_id": "rootfs", "path_on_host": run + "/rootfs.ext4", "is_root_device": True, "is_read_only": False}],
+    "machine-config": {"vcpu_count": a.cpus, "mem_size_mib": a.mem},
+    "vsock": {"guest_cid": 3, "uds_path": run + "/v.sock"},
+}
+json.dump(cfg, open(run + "/cfg.json", "w"))
+
+def pdeathsig():
+    ctypes.CDLL("libc.so.6").prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG: the VM dies with this launcher
+
+vm = subprocess.Popen([fc, "--no-api", "--config-file", run + "/cfg.json"], stdin=subprocess.DEVNULL, stdout=sys.stderr, stderr=sys.stderr, preexec_fn=pdeathsig)
+
+def done(code=0):
+    try: vm.kill(); vm.wait(5)
+    except Exception: pass
+    shutil.rmtree(run, ignore_errors=True)
+    os._exit(code)
+
+signal.signal(signal.SIGTERM, lambda *_: done(143))
+
+# host-initiated vsock: connect to the unix socket and say CONNECT PORT; retry until the guest listens
+s, deadline = None, time.time() + a.boot_timeout
+while time.time() < deadline and vm.poll() is None:
+    try:
+        c = socket.socket(socket.AF_UNIX); c.connect(run + "/v.sock")
+        c.sendall(b"CONNECT %d\n" % a.port)
+        line = b""
+        while not line.endswith(b"\n"):
+            ch = c.recv(1)
+            if not ch: raise OSError("closed")
+            line += ch
+        if line.startswith(b"OK"):
+            s = c; break
+        c.close()
+    except OSError:
+        time.sleep(0.1)
+if s is None:
+    sys.stderr.write("mxp-fc: the guest did not open vsock port %d in %.0f s\n" % (a.port, a.boot_timeout))
+    done(1)
+
+closing = False
+
+def pump_in():
+    global closing
+    try:
+        while (b := os.read(0, 65536)):
+            s.sendall(b)
+    except OSError:
+        pass
+    closing = True
+    done(0)  # our stdin closed (the gateway let go): stop the VM
+
+threading.Thread(target=pump_in, daemon=True).start()
+try:
+    while (b := s.recv(65536)):
+        os.write(1, b)
+except OSError:
+    pass
+done(0 if closing else (vm.poll() or 0))

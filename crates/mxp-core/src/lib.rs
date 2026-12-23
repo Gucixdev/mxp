@@ -1,0 +1,12 @@
+//! mxp core: a lazy MCP gateway. Servers stay cold until a call needs them.
+//!
+//! `config` manifest, `child` one server process (states, deadlines, heartbeat), `catalog` tool names on disk
+//! plus fuzzy search, `hub` the operations, `gateway` the MCP face (4 tools), `rest` the local HTTP face.
+
+pub mod catalog;
+pub mod child;
+pub mod config;
+pub mod gateway;
+pub mod hub;
+pub mod rest;
+pub mod stats;

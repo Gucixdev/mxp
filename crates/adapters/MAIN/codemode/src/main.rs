@@ -1,0 +1,280 @@
+//! codemode: run bash or TypeScript for the model in a sandbox, keep snippets, count what is used.
+//!
+//! Tools: `run`, `snippet`, `stats`. Everything is local: one SQLite file in the state dir.
+
+mod bridge;
+mod db;
+mod dts;
+mod exec;
+mod store;
+
+use std::sync::Arc;
+
+use rmcp::{ServiceExt, handler::server::wrapper::Parameters, model::{CallToolResult, ContentBlock}, tool, tool_handler, tool_router, transport::stdio, ServerHandler};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Deserialize, JsonSchema)]
+struct RunArgs {
+    /// "bash" (default) or "ts" (TypeScript on Deno). Taken from the snippet when `snippet` is given.
+    lang: Option<String>,
+    /// Code to run. Give this or `snippet`.
+    code: Option<String>,
+    /// Name of a saved snippet to run.
+    snippet: Option<String>,
+    /// Arguments: an array becomes $1 $2 ... in bash; an object or array is also JSON in env ARGS (`args` in ts).
+    args: Option<Value>,
+    /// Save the code under this name when it exits 0 (new version if the name exists with other code).
+    save_as: Option<String>,
+    /// One line about the snippet, used with save_as.
+    about: Option<String>,
+    /// Comma separated tags, used with save_as.
+    tags: Option<String>,
+    /// Wall-clock limit in seconds (default 30, max 600).
+    timeout_s: Option<u64>,
+    /// Allow network (default false).
+    net: Option<bool>,
+    /// Writable folder (default: current dir). Everything else is read-only.
+    cwd: Option<String>,
+    /// ts only: have Deno type-check the code against the `tools` declarations (see `types`) before it runs; a type error fails the run with no side effects.
+    check: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct TypesArgs {
+    /// Servers to describe, comma separated (default: all, when the gateway has at most 60 tools; else the server list).
+    servers: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SnippetArgs {
+    /// save | list | get | delete | search | history | rate | score
+    action: String,
+    name: Option<String>,
+    /// For save: bash or ts.
+    lang: Option<String>,
+    code: Option<String>,
+    about: Option<String>,
+    tags: Option<String>,
+    /// For search: words; all must appear in name, about, tags or code.
+    query: Option<String>,
+    /// For get with action=history: version number.
+    version: Option<i64>,
+    /// For rate: who rates, `user` (what the person said) or `model` (your own judgement after using it; the default). The `code` score is computed from runs, failures, spread and recency.
+    by: Option<String>,
+    /// For rate: 1 (bad) to 5 (very useful).
+    score: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ToolArgs {
+    /// save | run | list | get | history | delete
+    action: String,
+    /// Tool name: a-z, 0-9, _ (starts with a letter).
+    name: Option<String>,
+    /// save: ts (default) or bash.
+    lang: Option<String>,
+    /// save: the whole file; its first line is the header `// mxp-tool: {"about":"...","net":["host"],"tags":"a,b"}` (`#` in bash).
+    code: Option<String>,
+    /// save: `args` for the test run, which must exit 0 before the tool is stored and committed. run: the args of the call.
+    args: Option<Value>,
+    /// list: words; all must appear in name, about, tags or hosts.
+    query: Option<String>,
+    /// get: a commit id from `history` (default: the current file).
+    version: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct StatsArgs {
+    /// heatmap | top | recent | fails
+    view: String,
+    /// Look back this many days (default 30).
+    days: Option<i64>,
+    /// For heatmap: "cmd:git" (one command), "snippet:name", or "ts" / "bash". Default: all runs.
+    of: Option<String>,
+}
+
+#[derive(Clone)]
+struct Codemode {
+    db: Arc<db::Db>,
+}
+
+fn text(s: String) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(s)])
+}
+fn fail(s: String) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(s)])
+}
+
+#[tool_router]
+impl Codemode {
+    #[tool(description = "Run bash or TypeScript (Deno) in a bubblewrap sandbox: disk read-only, only cwd writable, no network unless net=true, secrets folders hidden. Bash is for the system (files, processes, pipes); TypeScript is for calling APIs with types: `tools.server.tool(args)` calls any gateway tool (see `types`), bash has `mx server.tool '{json}'`; check=true type-checks ts first. At most 200 tool calls a run; codemode.run is not callable from inside. Use `snippet` to run a saved one, `save_as` to keep a good one. Returns exit code, ms, stdout, stderr (cut at 16 KiB each).")]
+    async fn run(&self, Parameters(a): Parameters<RunArgs>) -> CallToolResult {
+        let (lang, code, snip) = match (&a.snippet, &a.code) {
+            (Some(n), _) => match self.db.get_snippet(n) {
+                Some(s) => (s.lang, s.code, Some(n.clone())),
+                None => return fail(format!("no snippet {n:?}; `snippet` action=list shows the saved ones")),
+            },
+            (None, Some(c)) => (a.lang.clone().unwrap_or_else(|| "bash".into()), c.clone(), None),
+            _ => return fail("give `code` or `snippet`".into()),
+        };
+        if lang != "bash" && lang != "ts" {
+            return fail(format!("lang must be bash or ts, not {lang:?}"));
+        }
+        // the bridge is only made when the code can use it: `tools.x.y()` in ts, `mx x.y` in bash
+        let check = a.check.unwrap_or(false) && lang == "ts";
+        let uses = if lang == "ts" { code.contains("tools.") || code.contains("tools[") } else { code.contains("mx ") };
+        let gw = bridge::Gateway::from_env();
+        let mut dts = None;
+        if check {
+            let Some(g) = &gw else { return fail("check needs the gateway types; codemode was not started by mxp".into()) };
+            let names = match dts::server_names(g).await {
+                Ok(n) => dts::used_servers(&code, n.iter().map(String::as_str)),
+                Err(e) => return fail(e),
+            };
+            match dts::for_servers(g, &names).await {
+                Ok(d) => dts = Some(d),
+                Err(e) => return fail(e),
+            }
+        }
+        let br = if uses || check {
+            match bridge::Bridge::start(gw, true) {
+                Ok(b) => Some(b),
+                Err(e) => return fail(format!("could not make the bridge socket: {e}")),
+            }
+        } else {
+            None
+        };
+        let spec = exec::Spec {
+            bridge: br.as_ref().map(|b| b.dir.clone()),
+            dts,
+            lang: lang.clone(),
+            code: code.clone(),
+            args: a.args.clone().unwrap_or(Value::Null),
+            timeout: std::time::Duration::from_secs(a.timeout_s.unwrap_or(30).clamp(1, 600)),
+            net: a.net.unwrap_or(false),
+            hosts: Vec::new(),
+            cwd: a.cwd.clone().unwrap_or_else(|| ".".into()).into(),
+        };
+        let o = exec::run(spec).await;
+        let ok = o.exit == Some(0);
+        self.db.record_run(&lang, &code, snip.as_deref(), o.ms, o.exit, ok, o.out_total + o.err_total);
+        let mut head = match (o.timed_out, o.exit) {
+            (true, _) => format!("timeout after {} s, killed", a.timeout_s.unwrap_or(30).clamp(1, 600)),
+            (_, Some(c)) => format!("exit {c}  {} ms", o.ms),
+            (_, None) => format!("killed by signal  {} ms", o.ms),
+        };
+        if let (Some(name), true) = (&a.save_as, ok) {
+            match self.db.save_snippet(name, &lang, &code, a.about.as_deref().unwrap_or(""), a.tags.as_deref().unwrap_or("")) {
+                Ok(m) => head += &format!("\nsaved: {m}"),
+                Err(e) => head += &format!("\nnot saved: {e}"),
+            }
+        } else if a.save_as.is_some() {
+            head += "\nnot saved: only a run that exits 0 is saved";
+        }
+        let body = format!("{head}\n--- stdout\n{}\n--- stderr\n{}", o.stdout, o.stderr);
+        if ok { text(body) } else { fail(body) }
+    }
+
+    #[tool(description = "TypeScript declarations (`declare const tools: {...}`) for the gateway's tools, made from their schemas. Read them before writing ts for `run`: `tools.server.tool(args)` is a call through the gateway and returns its text (or structured result). With run check=true Deno proves the code fits them.")]
+    async fn types(&self, Parameters(a): Parameters<TypesArgs>) -> CallToolResult {
+        let Some(g) = bridge::Gateway::from_env() else { return fail("codemode was not started by mxp (MXP_REST is not set)".into()) };
+        let all = match dts::server_names(&g).await {
+            Ok(n) => n,
+            Err(e) => return fail(e),
+        };
+        let names: Vec<String> = match a.servers.as_deref() {
+            Some(l) => l.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+            None => all.clone(),
+        };
+        if a.servers.is_none() {
+            let cat = g.catalog().await.unwrap_or_default();
+            let n: usize = all.iter().map(|s| cat[s]["tools"].as_array().map_or(0, Vec::len)).sum();
+            if n > 60 {
+                return text(format!("{n} tools in {} servers: ask for some with servers=a,b\n{}", all.len(), all.join(", ")));
+            }
+        }
+        match dts::for_servers(&g, &names).await {
+            Ok(d) => text(d),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "Saved snippets: save, list, get, delete, search, history, rate, score. A snippet is bash or TypeScript with a name, one line about it and tags; run it with `run` snippet=name. Every snippet has three scores: `user` and `model` (1-5, set with rate by=user|model; rate a snippet as `model` after it helped or failed you) and `code` (0-100, computed from how often, how reliably, on how many days and how recently it ran). list and search sort by the combined score; `score` name=X shows the numbers.")]
+    async fn snippet(&self, Parameters(a): Parameters<SnippetArgs>) -> CallToolResult {
+        let name = a.name.clone().unwrap_or_default();
+        let r: Result<String, String> = match a.action.as_str() {
+            "save" => match (&a.code, a.name.as_deref()) {
+                (Some(c), Some(n)) => self.db.save_snippet(n, a.lang.as_deref().unwrap_or("bash"), c, a.about.as_deref().unwrap_or(""), a.tags.as_deref().unwrap_or("")),
+                _ => Err("save needs name and code".into()),
+            },
+            "list" => Ok(self.db.list_snippets(None)),
+            "search" => Ok(self.db.list_snippets(a.query.as_deref().or(a.name.as_deref()))),
+            "get" => self.db.get_snippet(&name).map(|s| format!("{} ({}, v{})  {}\ntags: {}\n---\n{}", s.name, s.lang, s.version, s.about, s.tags, s.code)).ok_or(format!("no snippet {name:?}")),
+            "history" => self.db.history(&name, a.version),
+            "rate" => match a.score {
+                Some(sc) => self.db.rate(&name, a.by.as_deref().unwrap_or("model"), sc),
+                None => Err("rate needs score 1-5".into()),
+            },
+            "score" => self.db.score(&name),
+            "delete" => self.db.delete_snippet(&name),
+            x => Err(format!("unknown action {x:?}")),
+        };
+        match r {
+            Ok(s) => text(s),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "Own tools: reusable TypeScript or bash files kept in a git repo of their own (MXP_TOOLS_DIR), one file per tool; the way to wrap an API or a local job once and call it from any run as `tools.own.NAME(args)` (ts) or `mx own.NAME '{json}'` (bash). Actions: save (name, lang, code with the header line, args for a test run that must exit 0; then it is committed, never pushed), run (name, args), list (query), get (name, version), history (name), delete (name; stays in git). The header `// mxp-tool: {\"about\":\"..\",\"net\":[\"host\"],\"tags\":\"..\"}` lists the only hosts a ts tool can reach (none by default); a bash tool has no network. The tool reads `args` (ts) or $ARGS (bash) and prints its result, JSON when it parses. An own tool cannot call another own tool.")]
+    async fn tool(&self, Parameters(a): Parameters<ToolArgs>) -> CallToolResult {
+        let name = a.name.clone().unwrap_or_default();
+        let gw = bridge::Gateway::from_env();
+        let r: Result<String, String> = match a.action.as_str() {
+            "save" => match &a.code {
+                Some(c) => store::save(&name, a.lang.as_deref().unwrap_or("ts"), c, a.args.clone().unwrap_or(Value::Null), gw).await,
+                None => Err("save needs name and code".into()),
+            },
+            "run" => store::run(&name, a.args.clone().unwrap_or(Value::Null), gw, false).await.map(|v| match v {
+                Value::String(s) => s,
+                v => v.to_string(),
+            }),
+            "list" => Ok(store::list(a.query.as_deref())),
+            "get" => store::get(&name, a.version.as_deref()).await,
+            "history" => store::history(&name).await,
+            "delete" => store::delete(&name).await,
+            x => Err(format!("unknown action {x:?}")),
+        };
+        match r {
+            Ok(s) => text(s),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails.")]
+    async fn stats(&self, Parameters(a): Parameters<StatsArgs>) -> CallToolResult {
+        match self.db.stats(&a.view, a.days.unwrap_or(30).clamp(1, 3650), a.of.as_deref()) {
+            Ok(s) => text(s),
+            Err(e) => fail(e),
+        }
+    }
+}
+
+#[tool_handler(
+    name = "codemode",
+    version = "0.0.1",
+    instructions = "Run bash/TypeScript in a sandbox (run), read the typed API of all tools (types), keep snippets (snippet), see what you use (stats)."
+)]
+impl ServerHandler for Codemode {}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let dir = std::env::var_os("MXP_STATE").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state"))).unwrap_or_default().join("mxp")
+    });
+    std::fs::create_dir_all(&dir)?;
+    let db = Arc::new(db::Db::open(&dir.join("codemode.db"))?);
+    Codemode { db }.serve(stdio()).await?.waiting().await?;
+    Ok(())
+}

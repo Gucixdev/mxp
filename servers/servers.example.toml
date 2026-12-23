@@ -1,0 +1,75 @@
+# Copy to ~/.config/mxp/servers.toml and point `command` at your build (cargo build --release).
+# `manifest` is the tool list written by `mxp manifest NAME FILE`; with it the gateway knows the tools without starting the server.
+
+[rest]
+listen = "127.0.0.1:9191"
+
+[limits]
+heartbeat_s = 10
+
+[[server]]
+name = "graphify"
+command = "/path/to/mxp/target/release/graphify"
+about = "code graph for any project: symbols, calls, imports, modules, types"
+tier = "trusted"
+idle_s = 300
+manifest = "/path/to/mxp/crates/adapters/MAIN/graphify/tools.json"
+widget = "/path/to/mxp/crates/adapters/MAIN/graphify/widget.js"
+
+[[server]]
+name = "codemode"
+command = "/path/to/mxp/target/release/codemode"
+about = "run bash or TypeScript in a sandbox, keep snippets, usage stats"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/MAIN/codemode/tools.json"
+widget = "/path/to/mxp/crates/adapters/MAIN/codemode/widget.js"
+
+[[server]]
+name = "mem0"
+command = "/path/to/mxp/target/release/mem0"
+about = "long-term memory like mem0: add short facts, dedupe, search, history"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/MAIN/mem0/tools.json"
+
+[[server]]
+name = "external"
+command = "/path/to/mxp/target/release/external"
+about = "token savers (lean, terse) and checkpoints of files and session"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/MAIN/external/tools.json"
+
+[[server]]
+name = "markitdown"
+command = "/path/to/mxp/target/release/markitdown"
+about = "files, web pages and videos to Markdown: convert (Microsoft's Python markitdown), video (yt-dlp: chapters and transcript)"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/markitdown/tools.json"
+
+[[server]]
+name = "mediactx"
+command = "uv"
+args = ["run", "--script", "/path/to/mxp/crates/adapters/mediactx/mediactx.py"]
+about = "images, video/audio, meshes, fonts, OpenSCAD and Blender (bpy) in one server: probe, image, video, frames, mesh, font, scad, blender; each takes a whole pipeline"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/mediactx/tools.json"
+
+[[server]]
+name = "refs"
+command = "/path/to/mxp/target/release/refs"
+about = "outside references: library docs from Context7 (queries leave the machine) and SPDX license data (lookup, check, choose, compat, text)"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/refs/tools.json"
+
+[[server]]
+name = "llmwiki"
+command = "/path/to/mxp/target/release/llmwiki"
+about = "a wiki of Markdown pages the model keeps up to date (Karpathy's LLM wiki): ingest sources, write linked pages that cite them, search, lint"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/MAIN/llmwiki/tools.json"

@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/mxp-core", "crates/adapters/MAIN/codemode", "crates/adapters/MAIN/graphify", "crates/adapters/MAIN/mem0", "crates/adapters/MAIN/external", "crates/adapters/MAIN/llmwiki", "crates/adapters/markitdown", "crates/adapters/refs"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

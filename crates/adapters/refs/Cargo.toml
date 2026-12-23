@@ -1,0 +1,13 @@
+[package]
+name = "refs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+rmcp = { version = "3.16.0", features = ["server", "macros", "transport-io"] }
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "process", "time"] }

@@ -1,0 +1,135 @@
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>mxp</title>
+<style>
+:root{--bg:#0e1116;--fg:#d6dde6;--dim:#7d8896;--card:#161b22;--line:#252c36;--ok:#5fcf80;--busy:#f2c14e;--bad:#ff6b6b;--cold:#6b7684;--start:#59b8ff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace}
+header{display:flex;gap:1.2em;align-items:baseline;padding:.7em 1em;border-bottom:1px solid var(--line)}header b{font-size:1.1em}
+#sum{color:var(--dim)}nav{display:flex;gap:.2em;padding:0 1em;border-bottom:1px solid var(--line)}
+nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:.6em .9em;font:inherit;cursor:pointer}
+nav button.on{color:var(--fg);border-color:var(--start)}nav button:hover{color:var(--fg)}
+main{padding:1em;max-width:1200px}section{display:none}section.on{display:block}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:.8em}
+.card{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.8em}
+.card h4{margin:0 0 .4em;display:flex;justify-content:space-between;align-items:center}
+.pill{padding:.05em .6em;border-radius:99px;border:1px solid currentColor;font-size:.85em}
+.ready{color:var(--ok)}.busy{color:var(--busy)}.hung,.dead{color:var(--bad);font-weight:700}.cold{color:var(--cold)}.starting{color:var(--start)}
+.kv{color:var(--dim)}.kv b{color:var(--fg);font-weight:400}.err{color:var(--bad);white-space:pre-wrap;margin-top:.4em}
+.logs{color:var(--dim);white-space:pre-wrap;margin-top:.4em;font-size:.9em}
+button.a{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:.2em .7em;font:inherit;cursor:pointer;margin-right:.3em}
+button.a:hover{border-color:var(--start)}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.25em .7em;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:400}
+tr.f td{color:var(--bad)}input[type=text]{width:100%;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:.5em .7em;font:inherit;margin-bottom:.6em}
+pre{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.7em;overflow:auto;max-height:50vh}
+.tool{cursor:pointer}.tool:hover td{background:var(--card)}.grid{display:grid;grid-template-columns:auto repeat(24,1fr);gap:2px;max-width:760px}
+.cell{aspect-ratio:1;border-radius:2px;background:var(--card)}.lab{color:var(--dim);font-size:.8em;align-self:center;padding-right:.5em}
+.desc{color:var(--dim);margin:0 0 .9em;max-width:80ch}.about{margin:.1em 0 .5em}.tier{font-size:.78em;margin-left:.6em;padding:.02em .5em;border-radius:4px;border:1px solid currentColor;font-weight:400}.tier.trusted{color:var(--ok)}.tier.untrusted{color:var(--busy)}.tl{margin:.5em 0;border-top:1px solid var(--line);padding-top:.4em;font-size:.92em}.tl>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#cfgerr{padding:.5em 1em;border-bottom:1px solid var(--line)}iframe.w{width:100%;border:0;min-height:120px;display:block;color-scheme:dark}
+.ok{color:var(--ok)}.warn{color:var(--busy)}.FAIL{color:var(--bad)}small{color:var(--dim)}
+</style>
+<header><b>mxp</b><span id=sum>…</span><span style="margin-left:auto"><small id=rl></small> <button class=a id=reload title="Read the server config again now. Servers that did not change keep running. It also happens by itself within a second of saving the file.">reload config</button></span></header>
+<div id=cfgerr class=err hidden></div>
+<nav id=nav></nav>
+<main>
+<p class=desc id=tabdesc></p>
+<section id=servers><div class=cards id=cards></div></section>
+<section id=calls><label title="Show only calls that failed"><input type=checkbox id=onlyf> only failures</label> <small>newest first; arguments and results are never stored here, only who, how long, how big</small><table id=ct></table></section>
+<section id=tools><input type=text id=q placeholder="search tools: server, name or words from the description"><table id=tt></table><pre id=desc hidden></pre></section>
+<section id=doctor><button class=a id=run title="Checks the config without starting any server">run checks</button><div id=dout></div></section>
+<section id=stats><p>calls per weekday and hour, last 30 days, local time (darker = more)</p><div class=grid id=heat></div><h4>last 24 h per server</h4><table id=st></table></section>
+<section id=events><table id=et></table></section>
+</main>
+<script>
+const T="__TOKEN__",H={"x-mxp-token":T};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const $=id=>document.getElementById(id);
+const get=async p=>(await fetch("/v1/"+p,{headers:H})).json();
+const post=async p=>(await fetch("/v1/"+p,{method:"POST",headers:H})).json();
+const tabs=[["servers","Servers","Every server behind the gateway: what it is for, its state, the last 24 h and start/stop. A cold server costs nothing until its first call."],
+["calls","Calls","The last 300 calls through the gateway: who, how long, how big, the error. Arguments and results are never stored."],
+["tools","Tools","Every tool the servers offer. Servers that were never started are listed if their config has a manifest file or names the tools; click a row for the schema."],
+["doctor","Doctor","Static checks of the config: commands, wrappers and folders exist. Nothing is started."],
+["stats","Stats","How the gateway is used: calls by weekday and hour, and the last 24 h per server."],
+["events","Events","State changes as they happen: starting, ready, hung, stopped."]];
+let cur=location.hash.slice(1).split("/")[0]||"servers";let ARG=location.hash.includes("/")?decodeURIComponent(location.hash.slice(location.hash.indexOf("/")+1)):""; // #w-NAME/ARG: deep link into a widget
+function show(t){cur=t;location.hash=t;for(const[k]of tabs){$(k).classList.toggle("on",k==t);}for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==t);$("tabdesc").textContent=(tabs.find(x=>x[0]==t)||[])[2]||"";if(t=="tools")cat=null;refresh()}
+const nav=()=>{$("nav").innerHTML=tabs.map(([k,l,d])=>`<button data-t="${esc(k)}" title="${esc(d)}">${esc(l)}</button>`).join("")};nav();
+$("nav").onclick=e=>{if(e.target.dataset.t)show(e.target.dataset.t)};
+function mk(k,h){const t=document.createElement("template");t.innerHTML=h;const n=t.content.firstElementChild;n.dataset.k=k;n._h=h;return n}
+function sync(box,items){const have=new Map([...box.children].map(c=>[c.dataset.k,c]));let prev=null;
+ for(const[k,h]of items){let c=have.get(k);have.delete(k);
+  if(!c)c=mk(k,h);else if(c._h!==h&&!c.matches(":hover")){const n=mk(k,h);c.replaceWith(n);c=n}
+  if(c.previousElementSibling!==prev||c.parentNode!==box)box.insertBefore(c,prev?prev.nextSibling:box.firstChild);prev=c}
+ for(const c of have.values())c.remove()}
+const put=(el,h)=>{if(el._h!==h){el._h=h;el.innerHTML=h}};
+const ago=s=>s==null?"":s<60?s+" s":s<3600?Math.floor(s/60)+" min":Math.floor(s/3600)+" h";
+async function servers(){const s=await status(),g=s.gateway;
+ $("sum").textContent=`pid ${g.pid} · up ${ago(g.uptime_s)} · ${g.tools_known} tools known · ${s.servers.length} servers (${s.servers.filter(v=>v.tier=="trusted").length} trusted, ${s.servers.filter(v=>v.tier=="untrusted").length} untrusted)`;
+ sync($("cards"),s.servers.map(v=>{const bad=v.state=="hung"||v.state=="dead",d=v.last_24h||{};
+ return [v.name,`<div class=card><h4><span>${esc(v.name)}<span class="tier ${esc(v.tier)}" title="${v.tier=='untrusted'?"untrusted: third-party or unvetted code, kept in a sandbox":"trusted: vetted code you chose to run"}">${esc(v.tier||"")}</span></span> <span class="pill ${esc(v.state)}" title="${{cold:"not running; the next call starts it",starting:"starting now",ready:"running and answering",busy:"running a call",hung:"did not answer in time and was killed; the next call starts it again",dead:"exited by itself; the next call starts it again"}[v.state]||""}">${esc(v.state)}</span></h4>
+ <div class=about>${v.about?esc(v.about):"<small>no description: set `about` in this server's config</small>"}</div>
+ <div class=kv title="how this server is kept apart from your machine">${esc(v.isolation||"")}</div>
+ ${toolList(v)}
+ <div class=kv>${v.pid?`pid <b>${v.pid}</b> · up <b>${ago(v.uptime_s)}</b> · idle <b>${v.idle_s}</b>/${v.idle_limit_s} s · `:""}tools <b>${v.tools}</b> · calls <b>${v.calls}</b> · errors <b>${v.errors}</b>${v.spawn_ms!=null?` · start <b>${v.spawn_ms} ms</b>`:""}${v.last_call_ms!=null?` · last <b>${v.last_call_ms} ms</b>`:""}</div>
+ <div class=kv>24 h: <b>${d.calls_24h??0}</b> calls · <b>${d.errors_24h??0}</b> errors · avg <b>${d.avg_ms??0} ms</b> · max <b>${d.max_ms??0} ms</b></div>
+ ${(v.inflight||[]).map(f=>`<div>running <b>${esc(f.tool)}</b> for ${f.running_s} s</div>`).join("")}
+ ${bad&&v.last_error?`<div class=err>${esc(v.last_error)}</div>`:""}
+ ${(v.stderr_tail||[]).length?`<div class=logs title="last lines the server wrote to stderr">${esc(v.stderr_tail.slice(-5).join("\n"))}</div>`:""}
+ <p><button class=a data-act="start" data-n="${esc(v.name)}" title="Start it now and read its tool list">start</button><button class=a data-act="stop" data-n="${esc(v.name)}" title="Stop it; the next call starts it again">stop</button></p></div>`]}))}
+$("cards").onclick=async e=>{const b=e.target.closest("button[data-act]");if(!b)return;b.disabled=true;await post("servers/"+encodeURIComponent(b.dataset.n)+"/"+b.dataset.act);servers()};
+async function calls(){const c=await get("calls"),f=$("onlyf").checked;
+ put($("ct"),"<tr><th>time<th>req<th>tool<th>ms<th>bytes<th>"+c.filter(x=>!f||!x.ok).map(x=>`<tr class="${x.ok?"":"f"}"><td>${new Date(x.ts*1000).toLocaleTimeString()}<td>${x.id}<td>${esc(x.server)}.${esc(x.tool)}<td>${x.ms}<td>${x.bytes}<td>${x.ok?"":esc(x.error||"failed")}`).join(""))}
+let cat=null,catSig="";
+const short=(t,n=110)=>{t=String(t||"").replace(/\s+/g," ").trim();return t.length>n?t.slice(0,n-1)+"…":t};
+function toolList(v){const tl=((cat||{})[v.name]||{}).tools||[];
+ if(!tl.length)return `<div class=tl><small>tools: not known yet (no manifest file in the config; press start, or write one with mxp manifest)</small></div>`;
+ return `<div class=tl>${tl.slice(0,8).map(t=>`<div title="${esc(t.about)}"><b>${esc(t.name)}</b> <span class=kv>${esc(short(t.about))}</span></div>`).join("")}${tl.length>8?`<small>+${tl.length-8} more: Tools tab</small>`:""}</div>`}
+async function status(){const s=await get("status"),e=s.gateway.config_error;$("cfgerr").hidden=!e;if(e)$("cfgerr").textContent="config not loaded, still running the previous one: "+e;
+ const sg=s.servers.map(v=>v.name+":"+v.tools).join();if(!cat||sg!==catSig){cat=await get("catalog");catSig=sg}
+ for(const v of s.servers)if(v.widget&&!W[v.name])await newWidgets();return s}
+$("reload").onclick=async()=>{$("rl").textContent="…";try{const r=await post("reload");$("rl").textContent=r.error?r.error:`+${r.added.length} −${r.removed.length} ~${r.changed.length}`;await refresh()}catch(e){$("rl").textContent=String(e)}setTimeout(()=>$("rl").textContent="",6000)};
+async function tools(){if(!cat)cat=await get("catalog");const q=$("q").value.toLowerCase().split(/\s+/).filter(Boolean);let h="",n=0;
+ for(const[s,v]of Object.entries(cat))for(const t of v.tools){const full=s+"."+t.name,hay=(full+" "+t.about).toLowerCase();if(q.every(w=>hay.includes(w))&&n++<200)h+=`<tr class=tool data-t="${esc(full)}"><td>${esc(full)}<td>${esc(t.about)}`}
+ $("tt").innerHTML=h||"<tr><td>nothing (servers that were never started have no tool list yet: press start on the Servers tab)"}
+$("q").oninput=tools;
+$("tt").onclick=async e=>{const r=e.target.closest("tr[data-t]");if(!r)return;const d=await get("describe?tool="+encodeURIComponent(r.dataset.t));$("desc").hidden=false;$("desc").textContent=JSON.stringify(d,null,2)};
+$("run").onclick=async()=>{const d=await get("doctor");$("dout").innerHTML=`<h4 class=${d.ok?"ok":"FAIL"}>${d.ok?"all ok":"problems found"}</h4>`+d.checks.map(l=>`<div class="${esc(l.split(" ")[0])}">${esc(l)}</div>`).join("")};
+async function stats(){const g=await get("heatmap"),max=Math.max(1,...g.flat()),days=["Mon","Tue","Wed","Thu","Fri","Sat","Sun"];
+ let h='<span></span>'+[...Array(24).keys()].map(i=>`<span class=lab>${i%3?"":i}</span>`).join("");
+ g.forEach((row,d)=>{h+=`<span class=lab>${days[d]}</span>`+row.map((n,i)=>`<span class=cell title="${days[d]} ${i}:00 — ${n} calls" style="background:${n?`rgba(89,184,255,${.15+.85*n/max})`:""}"></span>`).join("")});$("heat").innerHTML=h;
+ const s=(await get("status")).servers;$("st").innerHTML="<tr><th>server<th>calls<th>errors<th>avg ms<th>max ms"+s.map(v=>{const d=v.last_24h||{};return `<tr><td>${esc(v.name)}<td>${d.calls_24h??0}<td>${d.errors_24h??0}<td>${d.avg_ms??0}<td>${d.max_ms??0}`}).join("")}
+const ev=[];const es=new EventSource("/v1/events?token="+T);es.onmessage=m=>{const e=JSON.parse(m.data);ev.unshift(e);if(ev.length>200)ev.pop();if(cur=="events")events()};
+function events(){$("et").innerHTML="<tr><th>time<th>server<th>state<th>detail"+ev.map(e=>`<tr><td>${new Date(e.ts*1000).toLocaleTimeString()}<td>${esc(e.server)}<td class="${esc(e.state)}">${esc(e.state)}<td>${esc(e.detail||"")}`).join("")}
+$("onlyf").onchange=calls;
+async function refresh(){try{if(cur.startsWith("w-")){servers_sum();await wshow(cur)}else await({servers,calls,tools,doctor:()=>0,stats,events})[cur]()}catch(e){$("sum").textContent="no answer: "+e}}
+let busy=false;
+const tick=async()=>{if(document.hidden||busy)return;busy=true;try{if(cur=="servers"||cur=="calls")await refresh();else await servers_sum()}finally{busy=false}};
+setInterval(tick,3000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick()});
+async function servers_sum(){try{const g=(await status()).gateway;$("sum").textContent=`pid ${g.pid} · up ${ago(g.uptime_s)} · ${g.tools_known} tools known`}catch(e){$("sum").textContent="no answer: "+e}}
+/* Widgets: a server may bring a JavaScript file; it gets a tab of its own. It is cudzy kod, so it runs in a frame with
+   sandbox=allow-scripts (no access to this page, its token or storage) and a CSP without network. The only way out is
+   postMessage; this side answers `call` and only for the widget's own server. */
+const BOOT=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"><style id=th></style><body><div id=root></div><script>
+const root=document.getElementById("root"),pending=new Map(),hand={};let seq=0;
+const own={server:"",about:"",arg:"",call(tool,args){return new Promise((res,rej)=>{const id=++seq;pending.set(id,{res,rej});parent.postMessage({t:"call",id,tool,args:args||{}},"*")})},on(ev,f){(hand[ev]??=[]).push(f)}};
+addEventListener("error",e=>{root.textContent="widget error: "+e.message});
+addEventListener("message",e=>{if(e.source!==parent)return;const m=e.data;
+ if(m.t=="init"){own.server=m.server;own.about=m.about;own.arg=m.arg;document.getElementById("th").textContent=m.css;const s=document.createElement("script");s.textContent=m.source;document.body.append(s)}
+ else if(m.t=="reply"){const p=pending.get(m.id);pending.delete(m.id);if(p)m.error?p.rej(new Error(m.error)):p.res(m.result)}
+ else (hand[m.t]||[]).forEach(f=>f())});
+let last=0;new ResizeObserver(()=>{const h=Math.ceil(document.body.getBoundingClientRect().height);if(Math.abs(h-last)>2){last=h;parent.postMessage({t:"size",h:h+16},"*")}}).observe(document.body);
+parent.postMessage({t:"ready"},"*");<\/script>`;
+const W={};
+async function wshow(id){const name=id.slice(2),w=W[name];if(!w)return;
+ if(!w.frame){const r=await fetch("/v1/widgets/"+encodeURIComponent(name),{headers:H});if(!r.ok){$(id).textContent="widget: "+(await r.json()).error;return}
+  w.src=await r.text();const f=document.createElement("iframe");f.className="w";f.setAttribute("sandbox","allow-scripts");f.srcdoc=BOOT;w.frame=f;$(id).append(f)}
+ else w.frame.contentWindow.postMessage({t:"show"},"*")}
+const text=r=>(r.content||[]).filter(c=>c.type=="text").map(c=>c.text).join("\n");
+addEventListener("message",async e=>{const name=Object.keys(W).find(n=>W[n].frame&&W[n].frame.contentWindow===e.source);if(!name)return;const w=W[name],m=e.data,reply=x=>e.source.postMessage({t:"reply",id:m.id,...x},"*");
+ if(m.t=="ready")e.source.postMessage({t:"init",server:name,about:w.about,arg:(w.argUsed?"":(w.argUsed=1,ARG)),source:w.src,css:document.querySelector("style").textContent+"html,body{margin:0;padding:0;overflow:hidden}body{padding:8px}pre{max-height:none!important}"},"*");
+ else if(m.t=="size"){const h=Math.max(120,Math.min(+m.h||0,6000));if(Math.abs(h-(parseInt(w.frame.style.height)||0))>2)w.frame.style.height=h+"px"}
+ else if(m.t=="call"){let tool=String(m.tool||"");if(!tool.includes("."))tool=name+"."+tool;
+  if(tool.split(".")[0]!=name)return reply({error:"a widget can only call its own server ("+name+")"});
+  try{const r=await fetch("/v1/call",{method:"POST",headers:{...H,"content-type":"application/json"},body:JSON.stringify({tool,args:m.args||{}})}),j=await r.json();
+   reply(r.ok?{result:{text:text(j),isError:!!j.isError,raw:j}}:{error:j.error||"call failed"})}catch(x){reply({error:String(x)})}}});
+async function newWidgets(){try{for(const w of await get("widgets")){if(W[w.server])continue;const id="w-"+w.server;W[w.server]=w;tabs.push([id,w.server,(w.about?w.about+" ":"")+"(widget of the "+w.server+" server)"]);
+ const sec=document.createElement("section");sec.id=id;document.querySelector("main").append(sec)}nav();for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==cur)}catch(e){}}
+(async()=>{try{await post("reload")}catch(e){}await newWidgets();show(tabs.some(t=>t[0]==cur)?cur:"servers")})();
+</script>
