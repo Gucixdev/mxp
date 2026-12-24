@@ -12,5 +12,6 @@ pub mod config;
 pub mod daemon;
 pub mod gateway;
 pub mod hub;
+pub mod nudge;
 pub mod rest;
 pub mod stats;

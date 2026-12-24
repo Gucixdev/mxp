@@ -340,6 +340,7 @@ impl Hub {
             }
         }
         let dur = Duration::from_secs(timeout_s.unwrap_or(c.cfg.call_timeout_s).clamp(1, 3600));
+        let nudge = crate::nudge::hint(s, t, &args, now());
         let t0 = Instant::now();
         let r = c.call_tool(t, args, dur).await;
         let ms = t0.elapsed().as_millis() as u64;
@@ -360,9 +361,14 @@ impl Hub {
         self.note_call(id, who, s, t, &what, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()), &shown);
         self.stats.record(Row { ts: now(), server: s.into(), tool: t.into(), ms, ok, bytes });
         if ok {
-            return out;
+            return out.map(|mut v| {
+                if let Some(h) = nudge {
+                    crate::nudge::attach(&mut v, h);
+                }
+                v
+            });
         }
-        let sig = || self.catalog.read().unwrap().find(s, t).and_then(|e| e.tool.as_ref().map(|x| crate::catalog::signature(&e.name, x)));
+        let sig =|| self.catalog.read().unwrap().find(s, t).and_then(|e| e.tool.as_ref().map(|x| crate::catalog::signature(&e.name, x)));
         match out {
             Err(e) if bad_params(&e) => Err(with_signature(&e, sig())),
             Ok(mut v) => {

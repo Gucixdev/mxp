@@ -40,13 +40,14 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 
 ## P3 - tidy
 
-- `crates/mxp-core` test count in the main README is stale (12 now, README says 11).
 - The bash wrapper comment "The daemon has its own hub..." is outdated (the wrapper is the user's repo; ask first).
 - Rust warnings in the workspace.
 - The old MCP servers stay until the user chooses to switch them off.
 - Refresh the memory notes with the decisions above.
 
 ## Done (latest first)
+
+- 2026-12-24 Servers answer back: `nudge.rs` in `mxp-core` adds a `hint:` line to `codemode.run` answers (grep/find on code, cat of source, curl, git); 20 tests in `mxp-core`. The Bash tool of the client is out of its reach: that is the prefer-MXP hook (P1, waiting).
 
 - 2026-12-24 `bstruct` (find, get, put, rate; 13 tests) and `dcc` (sessions, find, call; 29 tests; Blender 5.2.6 headless).
 
