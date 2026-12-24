@@ -5,7 +5,7 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash",
+            "description": "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash|audit|scan",
             "type": "string"
           },
           "as": {
@@ -19,12 +19,20 @@
             "description": "stash number",
             "type": "string"
           },
+          "limit": {
+            "description": "audit, scan: rows per page",
+            "type": "integer"
+          },
           "n": {
             "description": "count, default 20",
             "type": "integer"
           },
+          "page": {
+            "description": "audit (newest first), scan: from 1",
+            "type": "integer"
+          },
           "path": {
-            "description": "repo folder, default cwd",
+            "description": "repo folder, default cwd; audit: only this repo",
             "type": "string"
           },
           "ref": {
@@ -177,7 +185,7 @@
             "type": "array"
           },
           "action": {
-            "description": "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert",
+            "description": "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert|run",
             "type": "string"
           },
           "as": {
@@ -192,7 +200,7 @@
             "type": "string"
           },
           "cmd": {
-            "description": "bisect run: test command, RUNS CODE in the checkout",
+            "description": "bisect run: test command, RUNS CODE in the checkout; run: command in bwrap",
             "type": "string"
           },
           "confirm": {
@@ -226,6 +234,10 @@
             "description": "branch: new name",
             "type": "string"
           },
+          "net": {
+            "description": "run: allow network, default off",
+            "type": "boolean"
+          },
           "path": {
             "type": "string"
           },
@@ -256,7 +268,7 @@
             "type": "string"
           },
           "timeout": {
-            "description": "bisect run: seconds per run, default 60",
+            "description": "bisect run, run: seconds, default 60, max 600",
             "type": "integer"
           }
         },

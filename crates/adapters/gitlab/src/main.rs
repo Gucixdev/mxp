@@ -3,6 +3,7 @@
 //! GitLab REST APIs. MCP over stdio is spoken here directly (a few JSON-RPC methods), so there is no async runtime
 //! and no MCP library in the binary.
 
+mod audit;
 mod backup;
 mod bisect;
 mod blame;
@@ -21,12 +22,16 @@ mod http_tests;
 mod local_tests;
 #[cfg(test)]
 mod p2_tests;
+#[cfg(test)]
+mod p3_tests;
 mod net;
 mod pick;
 mod rebase;
 mod remote;
 mod resolve;
 mod repo;
+mod sandbox;
+mod scan;
 mod state;
 mod text;
 mod views;
@@ -88,13 +93,15 @@ fn tool(name: &str, desc: &str, props: &[(&str, &str, &str)]) -> Value {
 pub fn tools() -> Value {
     json!([
         tool("repo", "Local git repo, short lines.", &[
-            ("action", "string", "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash"),
-            ("path", "string", "repo folder, default cwd"),
+            ("action", "string", "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash|audit|scan"),
+            ("path", "string", "repo folder, default cwd; audit: only this repo"),
             ("ref", "string", "commit, branch, a..b; diff, hunks: staged"),
             ("file", "string", ""),
             ("id", "string", "stash number"),
             ("as", "string", "json for structured output"),
             ("n", "integer", "count, default 20"),
+            ("limit", "integer", "audit, scan: rows per page"),
+            ("page", "integer", "audit (newest first), scan: from 1"),
         ]),
         tool("blame", "Who changed what, and when.", &[
             ("action", "string", "lines|history|who|summary"),
@@ -128,7 +135,7 @@ pub fn tools() -> Value {
             ("n", "integer", ""),
         ]),
         tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete. Rewrites save a backup: undo.", &[
-            ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert"),
+            ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert|run"),
             ("confirm", "boolean", "true to do it"),
             ("path", "string", ""),
             ("msg", "string", "commit message, title, comment or stash message"),
@@ -143,8 +150,9 @@ pub fn tools() -> Value {
             ("plan", "array", "rebase: lines like 'reword abc1234 new subject'; actions pick|reword|squash|fixup|drop|edit"),
             ("file", "string", "resolve: the conflicted file"),
             ("take", "string", "resolve: ours|theirs|both"),
-            ("cmd", "string", "bisect run: test command, RUNS CODE in the checkout"),
-            ("timeout", "integer", "bisect run: seconds per run, default 60"),
+            ("cmd", "string", "bisect run: test command, RUNS CODE in the checkout; run: command in bwrap"),
+            ("timeout", "integer", "bisect run, run: seconds, default 60, max 600"),
+            ("net", "boolean", "run: allow network, default off"),
             ("repo", "string", ""),
             ("as", "string", "json for plans and results"),
             ("accept", "array", "push, commit, rebase, pr, issue, comment: reviewed findings to pass; needs reason"),
@@ -253,7 +261,9 @@ mod tests {
         assert_eq!(tools.as_array().unwrap().len(), 6);
         let bytes = tools.to_string().len();
         // P2 added 11 actions and 9 parameters to `change`: 4,028 -> 5,059 bytes; the limit moved from 4,100 to 5,100.
-        assert!(bytes < 5100, "tool list is {bytes} bytes");
+        // P3 added `repo` audit and scan (params limit, page) and `change` run (param net): 5,059 -> 5,346 bytes; the
+        // limit moved from 5,100 to 5,400. The tool count stays 6.
+        assert!(bytes < 5400, "tool list is {bytes} bytes");
         let e = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap();
         assert_eq!(e["error"]["code"], -32601);
     }

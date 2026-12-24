@@ -84,10 +84,12 @@ function tone(r) {
   return "dim";
 }
 
-// Audit rows: the shape `repo action=audit as=json` is meant to have: {entries|rows: [{ts, action, repo, dry_run, ...}]}.
+// Audit rows, as `repo action=audit as=json` returns them, newest first:
+// {view, total, page, limit, next_page, entries: [{ts, time, action, repo, dry_run, blocked, blocked_ids, branch, reason, accepted, detail}]}.
 function auditRows(j) {
   const a = Array.isArray(j.entries) ? j.entries : Array.isArray(j.rows) ? j.rows : [];
-  return a.map((e) => ({ ts: num(e.ts), action: String(e.action ?? ""), repo: String(e.repo ?? ""), dry: !!e.dry_run, blocked: e.blocked === true || (Array.isArray(e.blocked) && e.blocked.length > 0), reason: e.reason ? String(e.reason) : "", accepted: Array.isArray(e.accepted) ? e.accepted.map(String) : [], branch: e.branch ? String(e.branch) : "" }));
+  const ids = (x) => Array.isArray(x) ? x.map(String) : [];
+  return a.map((e) => ({ ts: num(e.ts), action: String(e.action ?? ""), repo: String(e.repo ?? ""), dry: !!e.dry_run, blocked: e.blocked === true || (Array.isArray(e.blocked) && e.blocked.length > 0), blockedIds: ids(e.blocked_ids), reason: e.reason ? String(e.reason) : "", accepted: ids(e.accepted), branch: e.branch ? String(e.branch) : "", detail: e.detail ? String(e.detail) : "" }));
 }
 const when = (ts) => { if (!ts) return "?"; const d = new Date(ts > 1e12 ? ts : ts * 1000); const p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
@@ -374,18 +376,26 @@ function gateNodes(g) {
   return out;
 }
 
-function viewAudit() {
+function viewAudit(page) {
+  page = page > 1 ? page : 1;
   const body = h("div"); box.textContent = ""; box.append(body);
   run(body, async () => {
     let j;
-    try { j = await repo({ action: "audit", n: 40 }); } catch (e) {
+    try { j = await repo({ action: "audit", limit: 20, page }); } catch (e) {
       if (/unknown action/.test(e.message)) return [note("This gitforge build has no audit view: `repo` does not know the action audit, so the tail of audit.jsonl cannot be read from here. The file is written (one JSON line per commit, push and rewrite, dry runs included) in the gitforge state folder.", true)];
       throw e;
     }
-    const rows = auditRows(j).reverse();
-    if (!rows.length) return note("no audit lines yet");
-    return rows.map((r) => h("div", { className: "gf-row" }, h("span", {}, chip(r.action, r.blocked ? "bad" : ""), " ", r.dry ? chip("dry run") : chip("done", "ok"), r.blocked ? [" ", chip("blocked", "bad")] : null, r.accepted.length ? [" ", chip("accepted " + r.accepted.length, "busy")] : null),
-      h("span", { className: "sub", textContent: `${when(r.ts)} · ${r.repo}${r.branch ? " · " + r.branch : ""}${r.reason ? " · reason: " + r.reason : ""}` })));
+    const rows = auditRows(j); // the server sends the newest line first
+    if (!rows.length) return note(page > 1 ? "no audit lines on this page" : "no audit lines yet");
+    const out = rows.map((r) => h("div", { className: "gf-row" }, h("span", {}, chip(r.action, r.blocked ? "bad" : ""), " ", r.dry ? chip("dry run") : chip("done", "ok"), r.blocked ? [" ", chip("blocked", "bad")] : null, r.accepted.length ? [" ", chip("accepted " + r.accepted.length, "busy")] : null),
+      h("span", { className: "sub", textContent: `${when(r.ts)} · ${r.repo}${r.branch ? " · " + r.branch : ""}${r.blockedIds.length ? " · blocked: " + r.blockedIds.join(", ") : ""}${r.accepted.length ? " · accepted: " + r.accepted.join(", ") : ""}${r.reason ? " · reason: " + r.reason : ""}${r.detail ? " · " + r.detail : ""}` })));
+    const total = num(j.total), next = num(j.next_page);
+    out.push(note(`page ${page}, ${rows.length} of ${total || rows.length} lines, newest first`));
+    const nav = h("div", { className: "gf-top" });
+    if (page > 1) nav.append(h("button", { className: "gf-b", textContent: "newer", onclick: () => viewAudit(page - 1) }));
+    if (next) nav.append(h("button", { className: "gf-b", textContent: "older", onclick: () => viewAudit(next) }));
+    if (nav.children.length) out.push(nav);
+    return out;
   });
 }
 

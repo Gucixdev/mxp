@@ -34,6 +34,18 @@ const HOSTILE = '<img src=x onerror=alert(1)>';
 const PATH = 'a"><script>alert(2)</script>.txt';
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 
+// The answer of `repo action=audit limit=3 as=json` from a real gitforge build (a dry run of `change run`, a commit that
+// was accepted with a reason, a commit that was refused), newest first. The token that was in the reason came back as ***.
+// `next_page` is set by hand to 2 here so the paging button can be tested; the real answer had 3 lines in all.
+const AUDIT = JSON.stringify({
+  entries: [
+    { accepted: [], action: "run", blocked: false, blocked_ids: [], branch: null, detail: "cmd=cargo test net=false timeout=60", dry_run: true, reason: null, repo: "/tmp/r", time: "2026-12-24 15:15", ts: 1798125311 },
+    { accepted: ["b.txt:1"], action: "commit", blocked: false, blocked_ids: [], branch: null, detail: "", dry_run: true, reason: "fixture, token ***", repo: "/tmp/r", time: "2026-12-24 15:15", ts: 1798125311 },
+    { accepted: [], action: "commit", blocked: true, blocked_ids: ["b.txt:1"], branch: "main", detail: "", dry_run: true, reason: null, repo: "/tmp/r", time: "2026-12-24 15:15", ts: 1798125311 },
+  ],
+  limit: 3, next_page: 2, older_not_read: false, page: 1, total: 5, view: "audit",
+});
+
 function answers(overrides: Record<string, string | Error> = {}) {
   const j = (o: unknown) => JSON.stringify(o);
   const base: Record<string, string> = {
@@ -48,6 +60,7 @@ function answers(overrides: Record<string, string | Error> = {}) {
     "repo:hunks": j({ view: "hunks", staged: false, total: 1, hunks: [{ id: PATH + "@1234", file: PATH, at: "@@ -1 +1 @@", added: 1, removed: 1, preview: "-old +" + HOSTILE }] }),
     "repo:remotes": j({ view: "remotes", remotes: [{ name: "origin", url: HOSTILE, provider: "github", host: "github.com", path: "o/r" }] }),
     "repo:conflicts": j({ view: "conflicts", files: [{ file: PATH, hunks: 1, markers: [{ line: 3, text: "<<<<<<< x" }] }] }),
+    "repo:audit": AUDIT,
     "change:push": "DRY RUN, nothing was changed.\npush main to origin (https://example.com/x.git), 1 new commits\n  abc1234 " + HOSTILE + "\nBLOCKED: publish-check found 2 problem(s):\n  " + PATH + " looks like a key [secret]\n  README.md:7 [identity]\nFix them and push again.",
     "forge:ci": j({ view: "ci", provider: "github", project: "o/r", ref: "main", runs: [{ id: 7, result: "failure", name: HOSTILE, branch: "main", sha: SHA, created: "2026-12-24" }], latest: { result: "failure" }, checks: { total: 3, counts: { success: 2, failure: 1 }, failed: [HOSTILE] }, spent: "[2 requests, rate limit 57 of 60 left]" }),
   };
@@ -139,7 +152,7 @@ Deno.test("every view renders hostile git text as text only, and calls only read
     if (tab === "Branches" || tab === "Changes" || tab === "CI") {
       for (const r of m.els.filter((e) => e.className === "gf-row" && e.tag === "button")) { click(r); await tick(); }
     }
-    const want: Record<string, string[]> = { Log: ["0123456", "v1"], Branches: ["stash@{0}", "+3"], Changes: [PATH, "1 unstaged hunks"], Gate: ["BLOCKED", "README.md:7"], Audit: ["no audit view"], CI: ["rate limit 57 of 60 left", "latest: failure"] };
+    const want: Record<string, string[]> = { Log: ["0123456", "v1"], Branches: ["stash@{0}", "+3"], Changes: [PATH, "1 unstaged hunks"], Gate: ["BLOCKED", "README.md:7"], Audit: ["cargo test", "blocked: b.txt:1", "accepted: b.txt:1", "page 1, 3 of 5 lines, newest first"], CI: ["rate limit 57 of 60 left", "latest: failure"] };
     for (const w of want[tab]) assertStringIncludes(root.textContent, w);
   }
   click(byText(m.els, "Changes", "button")!); await tick();
@@ -156,12 +169,32 @@ Deno.test("every view renders hostile git text as text only, and calls only read
   assert(m.calls.some((c) => c.tool === "repo" && c.args.action === "diff" && c.args.file === PATH), "patch of the hostile path was asked for");
 });
 
-Deno.test("audit rows are shown when the server has the view; a text answer says the build is old", async () => {
-  const rows = JSON.stringify({ view: "audit", entries: [{ ts: 1766577600, action: "push", repo: "/r", dry_run: true, blocked: true, branch: "main" }, { ts: 1766577700, action: "commit", repo: "/r", dry_run: false, accepted: ["a.rs:1"], reason: HOSTILE }] });
-  const m = mount("/r|audit", answers({ "repo:audit": rows }));
+Deno.test("audit rows are shown in the order the server sends them (newest first) and the older button pages", async () => {
+  const m = mount("/r|audit", answers());
   await tick();
   const t = (m.root as unknown as El).textContent;
-  assertStringIncludes(t, "push"); assertStringIncludes(t, "blocked"); assertStringIncludes(t, "accepted 1"); assertStringIncludes(t, HOSTILE);
+  // the real row shape: blocked_ids, accepted, reason with a masked token, detail of a run
+  assertStringIncludes(t, "blocked: b.txt:1"); assertStringIncludes(t, "accepted 1"); assertStringIncludes(t, "reason: fixture, token ***");
+  assertStringIncludes(t, "cmd=cargo test net=false timeout=60"); assertStringIncludes(t, "dry run");
+  assert(t.indexOf("cargo test") < t.indexOf("fixture, token"), "the first line of the answer is shown first, it is not reversed");
+  assertEquals(m.calls.filter((c) => c.args.action === "audit").map((c) => [c.args.limit, c.args.page]), [[20, 1]]);
+  assert(!byText(m.els, "newer", "button"), "no newer button on page 1");
+  click(byText(m.els, "older", "button")!); await tick();
+  assertEquals(m.calls.filter((c) => c.args.action === "audit").map((c) => [c.args.limit, c.args.page]), [[20, 1], [20, 2]]);
+  assert(byText(m.els, "newer", "button"), "a newer button on page 2");
+  // a hostile reason stays text
+  const h = mount("/r|audit", answers({ "repo:audit": JSON.stringify({ view: "audit", total: 1, page: 1, next_page: null, entries: [{ ts: 1766577700, action: "commit", repo: "/r", dry_run: false, blocked: ["x"], accepted: ["a.rs:1"], reason: HOSTILE }] }) }));
+  await tick();
+  assertStringIncludes((h.root as unknown as El).textContent, HOSTILE);
+  for (const e of h.els) assert(!["script", "img", "iframe", "a", "svg", "object"].includes(e.tag), "element " + e.tag);
+  const empty = mount("/r|audit", answers({ "repo:audit": JSON.stringify({ view: "audit", total: 0, page: 1, next_page: null, entries: [] }) }));
+  await tick();
+  assertStringIncludes((empty.root as unknown as El).textContent, "no audit lines yet");
+  // an older build does not know the action: the tab says so
+  const none = mount("/r|audit", answers({ "repo:audit": new Error('unknown action "audit"') }));
+  await tick();
+  assertStringIncludes((none.root as unknown as El).textContent, "no audit view");
+  // a build without as=json views answers text
   const old = mount("/r|log", answers({ "repo:status": "main -> origin/main, ahead 4 behind 0" }));
   await tick();
   assertStringIncludes((old.root as unknown as El).textContent, "no as=json views");

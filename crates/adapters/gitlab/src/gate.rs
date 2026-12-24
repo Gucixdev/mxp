@@ -177,6 +177,24 @@ pub fn run_check(dir: &Path) -> Verdict {
     }
 }
 
+/// Every string in a JSON value with known tokens and `user:password@` removed; a string that still holds a
+/// secret shape (`find_secret`) is replaced as a whole. Used when an audit line is written and again when it is read,
+/// so a line written by an older build is masked too.
+pub fn mask(v: &mut Value) {
+    match v {
+        Value::String(s) => {
+            let r = crate::text::redact(s);
+            *s = match crate::text::find_secret(&r) {
+                Some(kind) => format!("[masked: {kind}]"),
+                None => r,
+            };
+        }
+        Value::Array(a) => a.iter_mut().for_each(mask),
+        Value::Object(o) => o.values_mut().for_each(mask),
+        _ => {}
+    }
+}
+
 /// One line per call in `audit.jsonl` under the state folder (mode 0600): when, what, the dry-run flag, and the override with its reason.
 pub fn audit(action: &str, dir: &Path, dry: bool, extra: Value) {
     use std::io::Write;
@@ -185,10 +203,11 @@ pub fn audit(action: &str, dir: &Path, dry: bool, extra: Value) {
     if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).is_err() {
         return;
     }
-    let mut v = json!({"ts": now(), "server": "gitforge", "action": action, "repo": dir.display().to_string(), "dry_run": dry});
+    let mut v = json!({"ts": now(), "server": "gitforge", "action": action, "repo": std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()).display().to_string(), "dry_run": dry});
     if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
         o.extend(e.clone());
     }
+    mask(&mut v);
     let _ = std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(d.join("audit.jsonl")).and_then(|mut f| writeln!(f, "{v}"));
 }
 

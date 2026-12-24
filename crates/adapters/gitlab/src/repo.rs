@@ -6,11 +6,17 @@ use crate::git;
 use crate::views;
 use crate::text::{cut_chars, line, ok_ref, ok_rel};
 
-const ACTIONS: &str = "status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash";
+const ACTIONS: &str = "status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash, audit, scan";
 
 pub fn run(a: &crate::Args) -> Result<String, String> {
-    let dir = git::repo_dir(a.s("path"))?;
     let n = a.n("n").unwrap_or(20).clamp(1, 200);
+    let limit = a.n("limit").unwrap_or(n).clamp(1, 200);
+    let page = a.n("page").unwrap_or(1).max(1);
+    // the audit log belongs to the server, not to a repository: it needs no work tree (`path` only filters)
+    if a.s("action") == Some("audit") {
+        return crate::audit::view(a.s("path"), limit, page, a.s("as") == Some("json"));
+    }
+    let dir = git::repo_dir(a.s("path"))?;
     let file = a.s("file").map(ok_rel).transpose()?;
     let rf = a.s("ref").map(|r| if r == "staged" { Ok(r) } else { ok_ref(r) }).transpose()?;
     let jm = a.s("as") == Some("json");
@@ -27,6 +33,7 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         "tags" => tags(&dir, n, jm),
         "remotes" => Ok(remotes(&dir, jm)),
         "stash" => views::stash(&dir, a.s("id"), n, jm),
+        "scan" => crate::scan::view(&dir, limit, page, jm),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
 }

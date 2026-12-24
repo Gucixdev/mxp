@@ -13,7 +13,7 @@ use crate::gate::{self, Finding};
 use crate::git;
 use crate::text::{cut_chars, find_secret, find_secret_line, line, ok_ref, ok_rel};
 
-const ACTIONS: &str = "commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert";
+const ACTIONS: &str = "commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert, run";
 
 pub fn run(a: &crate::Args) -> Result<String, String> {
     let act = a.s("action").ok_or_else(|| format!("`action` is required: {ACTIONS}"))?;
@@ -37,6 +37,7 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         "stash" => crate::pick::stash(a, go),
         "cherry-pick" => crate::pick::pick(a, go, "cherry-pick"),
         "revert" => crate::pick::pick(a, go, "revert"),
+        "run" => crate::sandbox::run(a, go),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
 }
@@ -80,10 +81,10 @@ fn check_msg(m: &str) -> Result<(), String> {
 }
 
 /// Words that stand for "some user" in documentation and are not a person.
-const PLACEHOLDERS: [&str; 14] = ["user", "username", "you", "name", "me", "your", "yourname", "foo", "example", "runner", "ubuntu", "root", "john", "jane"];
+pub const PLACEHOLDERS: [&str; 14] = ["user", "username", "you", "name", "me", "your", "yourname", "foo", "example", "runner", "ubuntu", "root", "john", "jane"];
 
 /// Personal-path shapes (`/home/<name>/`, `/Users/<name>/`, `C:\Users\<name>\`) in a text: the names found.
-fn personal_paths(text: &str) -> Vec<String> {
+pub fn personal_paths(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for pre in ["/home/", "/Users/", "\\Users\\"] {
         let mut rest = text;
@@ -100,7 +101,7 @@ fn personal_paths(text: &str) -> Vec<String> {
     out
 }
 
-fn has_word(text: &str, w: &str) -> bool {
+pub fn has_word(text: &str, w: &str) -> bool {
     let (t, w) = (text.to_lowercase(), w.to_lowercase());
     let mut from = 0;
     while let Some(i) = t[from..].find(&w) {

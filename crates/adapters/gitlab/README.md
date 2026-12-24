@@ -11,8 +11,8 @@ puts it back.
 
 **For engineers.** A single Rust binary (2.7 MB) that calls the system `git` with fixed argument lists and no shell,
 and speaks the GitHub and GitLab REST APIs over `ureq` + rustls. No async runtime, no MCP library: the stdio JSON-RPC
-loop is a few dozen lines in `src/main.rs`. The whole tool list is 5,059 bytes of compact JSON (4,028 before phase P2, 3,212 before the rename); the size test limit moved from 4,100 to 5,100 bytes for the 11 new `change` actions and 9 new parameters. The tool count stays at six. `tools.json` is the same
-list pretty-printed, 8,671 bytes (7,188 before P2), generated from the binary's own `tools/list`.
+loop is a few dozen lines in `src/main.rs`. The whole tool list is 5,346 bytes of compact JSON (5,059 before phase P3, 4,028 before P2, 3,212 before the rename); the size test limit moved from 5,100 to 5,400 bytes for `repo audit` and `scan`, `change run` and the new parameters `limit`, `page` and `net`. The tool count stays at six. `tools.json` is the same
+list pretty-printed, 9,111 bytes (8,671 before P3, 7,188 before P2), generated from the binary's own `tools/list`.
 
 ## Try it
 
@@ -62,25 +62,25 @@ Without `confirm=true` the same call prints `THIS EXECUTES CODE` and the plan, a
 
 ## Tools
 
-Every tool takes `action`. Nothing here assumes a terminal: no prompt, no editor, no colour, no paging. `as=json` works on every `repo` view (status, log, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash), every `blame` view (lines, history, who, summary), `forge` ci, job, issue and pr, and the plans of `change rebase`, `undo` and `bisect`: one object with a `view` field, so a dashboard widget or a phone page can read it without parsing text. `forge` lists take `n` (page size, 1 to 100) and `page` (from 1; a full page ends with `[page 1 is full: page=2 for more]`), and `as=json` returns the same data as `{"view", "items", "next_page", "spent"}` for a program to read. Every `forge` answer ends with what it cost, for example `[2 requests, rate limit 57 of 60 left]`. Paths default to the current folder. Answers are short lines, cut to about 4000 bytes
+Every tool takes `action`. Nothing here assumes a terminal: no prompt, no editor, no colour, no paging. `as=json` works on every `repo` view (status, log, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash, audit, scan), every `blame` view (lines, history, who, summary), `forge` ci, job, issue and pr, and the plans of `change rebase`, `undo` and `bisect`: one object with a `view` field, so a dashboard widget or a phone page can read it without parsing text. `forge` lists take `n` (page size, 1 to 100) and `page` (from 1; a full page ends with `[page 1 is full: page=2 for more]`), and `as=json` returns the same data as `{"view", "items", "next_page", "spent"}` for a program to read. Every `forge` answer ends with what it cost, for example `[2 requests, rate limit 57 of 60 left]`. Paths default to the current folder. Answers are short lines, cut to about 4000 bytes
 (head 60 percent, tail 40 percent); the whole text is saved to a file whose path is printed in the cut marker.
 
 | Tool | Actions | What it does |
 |---|---|---|
-| `repo` | status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash | The local repository. `status` says `in progress: rebase (2 of 5)` (or merge, cherry-pick, revert, bisect) when an operation waits. `diff` gives a per-file summary, or the patch with `file`; `ref=staged` for the index. `graph` draws the ASCII lanes of every branch (`n` commits). `branches` adds ahead/behind against `origin/HEAD`, else `main`, else `master`. `compare ref=a..b` gives ahead/behind, the commits and the changed files since the fork point. `conflicts` lists the files, their hunk counts and the marker lines. `hunks` lists the unstaged (or `ref=staged`) hunks with ids. `stash id=0` shows one entry. |
+| `repo` | status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash, audit, scan | The local repository. `audit` and `scan` are described under "Audit, scan and run (phase P3)" below. `status` says `in progress: rebase (2 of 5)` (or merge, cherry-pick, revert, bisect) when an operation waits. `diff` gives a per-file summary, or the patch with `file`; `ref=staged` for the index. `graph` draws the ASCII lanes of every branch (`n` commits). `branches` adds ahead/behind against `origin/HEAD`, else `main`, else `master`. `compare ref=a..b` gives ahead/behind, the commits and the changed files since the fork point. `conflicts` lists the files, their hunk counts and the marker lines. `hunks` lists the unstaged (or `ref=staged`) hunks with ids. `stash id=0` shows one entry. |
 | `blame` | lines, history, who, summary | GitLens in text: who changed each line with the age of the change (`lines=10-20` or `:function`), the history of a range (`git log -L`) or file, ownership of a file or, with `lines`, of that range (lines per author and the last commit that changed it), a file summary. |
 | `find` | code, added, changed, msg, author, path | `code` searches the working tree; `added` is `git log -S` (when did this text appear or vanish), `changed` is `-G`, `msg` and `author` search the log. `ref=all` searches every branch. |
 | `forge` | info, tree, log, contributors, issues, issue, prs, pr, ci, job, releases | Reads GitHub or GitLab without cloning, chosen from the remote's host. `info` gives stars, forks, watchers, open issues and PRs, licence, language, archived, topics, dates. `tree` lists a folder at a ref (`file=`, `ref=`, `recursive=true`), `log` pages the commits (`ref`, `file`), `contributors` ranks by commits. `pr` bundles the PR, checks, reviews and comments; `ci ref=main` gives the latest runs of a branch and, on GitHub, the check runs of its newest commit (`checks on main: 7 success`); GitLab gives the latest pipelines; `ci id=N` bundles the jobs and the tail of the first failing log. |
-| `change` | commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert | The only writer. Plan first, `confirm=true` to do it. `push` runs the publish gate (below). `stage` and `unstage` move one hunk (`id` from `repo hunks`) into or out of the index with `git apply --cached`; the file on disk is not touched. `amend` rewrites the last commit only while it is on no remote branch; `fixup id=<commit>` makes a `fixup!` commit. The P2 actions are described under "Rewrites, backups and undo" below. |
+| `change` | commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert, run | The only writer. Plan first, `confirm=true` to do it. `push` runs the publish gate (below). `stage` and `unstage` move one hunk (`id` from `repo hunks`) into or out of the index with `git apply --cached`; the file on disk is not touched. `amend` rewrites the last commit only while it is on no remote branch; `fixup id=<commit>` makes a `fixup!` commit. The P2 actions are described under "Rewrites, backups and undo" below; `run` (a command in a sandbox) under "Audit, scan and run (phase P3)". |
 | `grab` | file, dir, asset | Fetch one file, a folder or the whole repo, or a release asset, without cloning. |
 
 ### Dashboard widget
 
-`widget.js` is the tab of this server in the dashboard: one file, 445 lines, 32.7 KB, no framework and no network (the
+`widget.js` is the tab of this server in the dashboard: one file, 455 lines, 33.7 KB, no framework and no network (the
 dashboard runs it in a sandboxed frame with no storage and no token). It is read only. It shows the status of a
 repository (branch, ahead and behind, the operation in progress, counts), the log as a list or as the graph, branches with
 ahead and behind against the base, compare and stashes, the changed files with their patches, the push gate (a `change
-push` without `confirm`, which writes one dry-run line to the audit), the tail of the audit, and the CI runs of a ref
+push` without `confirm`, which writes one dry-run line to the audit), the audit (newest first, 20 lines a page, with an older button), and the CI runs of a ref
 with the log of the failing job. Everything git sends is shown as text, never as markup. Buttons, inputs and rows are
 44 px high, nothing needs a hover, and it fits 360 px. Writes stay with agents and `confirm=true`.
 
@@ -88,8 +88,8 @@ Turn it on with `widget = "/path/to/mxp/crates/adapters/gitlab/widget.js"` in th
 config has the line). It needs a build that has `as=json` on the views; an older binary answers text and the widget
 says to rebuild. Open `#w-gitforge/<absolute path>` to start on a repository. Tests:
 `deno test --no-config --no-check --allow-read=. crates/adapters/gitlab/widget.test.ts` (8 tests, a fake DOM that refuses
-`innerHTML`). The Audit tab calls `repo action=audit as=json`, which this server does not have yet: until it does the tab
-says so.
+`innerHTML`). The Audit tab calls `repo action=audit as=json`; its test uses a row sample taken from this binary. On a build
+without the view the tab says so.
 
 `forge` and `grab` take `repo`: `owner/name` (GitHub), `gitlab:group/project`, `host/group/project` or a URL. Without it
 they read the remotes of `path` (`origin` first). Numbers may be sent as numbers or as text.
@@ -157,6 +157,49 @@ Reading a repository you did not choose
   fixed `tar` arguments (`--no-same-owner --no-same-permissions --keep-old-files`), never overwrites a file, and a refused
   archive creates nothing. Release assets are saved, never opened or run.
 
+Audit, scan and run (phase P3)
+- `repo action=audit` reads `audit.jsonl` in the state folder, newest line first, 20 rows by default (`limit` 1 to 200, `page` from 1; `n` still works as the count). `path` keeps one repository and the view also works outside a repository. It is read only and masks every string once more when it reads, so a line that an older build wrote with a token in it comes out as `[masked: ...]` or `***`; the writer now masks too. `as=json` gives `{view, total, page, limit, next_page, entries: [{ts, time, action, repo, dry_run, blocked, blocked_ids, branch, reason, accepted, detail}]}` and always stays under the 4000 byte cut by dropping rows from the end (`omitted` and `hint` say so). Real output, three lines of a throwaway repository:
+
+```
+2026-12-24 15:16 run         done  /tmp/demo  cmd=sleep 30 net=false timeout=1
+2026-12-24 15:16 run         done  /tmp/demo  cmd=echo hi > out.txt; cat out.txt; touch /etc/x; echo rc=$? net=false timeout=60
+2026-12-24 15:16 run         dry   /tmp/demo  cmd=cargo test net=false timeout=60
+```
+
+- `repo action=scan` looks for what `publish-check` looks for, in this binary, without that script: the working tree (tracked and untracked files that are not ignored; binaries, files over 1 MB, `*.lock`, `*.min.js`, `*.svg`, `vendor/` and `node_modules/` are counted as not read) and the commits that are not pushed (`@{u}..HEAD`, else the newest 2000). It reports secret shapes, `key = literal` assignments, a password in a URL, sensitive file names (`.env`, `*.pem`), personal paths, this machine's login name and this repository's `user.email`, comment lines with the marks of generated text, and in each unpushed commit an author or committer e-mail that is not a noreply address (shown as `d***@domain`), the login name in names and messages, and secret shapes in the lines the commit added (also when a later commit removed them). A line that contains `publish-check: ok` is skipped. Findings are `kind id what`, ids as `change push` takes them in `accept` (`src/a.rs:3`, `commit:c1eb0cc`, `commit:c1eb0cc:src/a.rs:3`). A value is never printed. `limit` and `page` page the findings; `as=json` gives `{view, clean, files, skipped, commits, range, total, page, next_page, findings: [{kind, id, text}]}`. Real output, with `MXP_PUBCHECK` pointing at nothing:
+
+```
+5 finding(s): 1 files read, 0 not read (binary, over 1 MB, lock or vendored), 1 unpushed commits (no upstream: the newest 2000 commits)
+secret    commit:c1eb0cc:src/a.rs:3 added a line with a github token
+secret    src/a.rs:3 contains a github token
+filler    src/a.rs:2 comment with the mark of generated text (robust)
+commit    commit:c1eb0cc author and committer e-mail d***@corp.example.com is not a noreply address
+commit    commit:c1eb0cc author name, committer name or message holds the login name of this machine
+a reviewed false positive is passed to `change push` by id: accept=["<id>"] and reason
+```
+
+  `scan` does not replace the push gate: `change push` still runs the external `publish-check` and still refuses a public remote when it is missing. Teaching the gate to fall back to this scan is not done.
+- `change action=run cmd=... [timeout=60] [net=true] [confirm=true]` runs a command through `sh -c` inside bubblewrap. Without `confirm=true` it prints the exact `bwrap` argument list and runs nothing. Rules of the sandbox: the whole disk is bound read-only, `/tmp` and the home folder (and `/root`) are empty, only the repository's top folder is writable and its `.git` is read-only again (the command cannot plant a hook or change the config), the environment is cleared (only `PATH`, `HOME=/tmp`, `TMPDIR`, `LANG`, `TERM` are set, so a token in this server's environment is not visible), all namespaces are unshared so there is no network unless `net=true`, a new session, and the sandbox dies with this server. `timeout` is 1 to 600 seconds (default 60); a command over the limit is killed and the answer starts with `STOPPED`. Output is at most 30 lines (the first 10 and the last 20, with a marker for the cut) and goes through the redaction step. If `bwrap` is not found on `PATH` (or `MXP_BWRAP` does not point at an executable), the call is an error, also for a dry run, and nothing runs unsandboxed. If bubblewrap cannot start (an outer sandbox that forbids a nested one), the answer says the command did not run. The command, the dry-run flag, `net` and `timeout` are audited. Real output on a throwaway repository, run with the sandbox on and the command writing inside the repository and outside it:
+
+```
+run in sandbox (no network): sh -c "echo hi > out.txt; cat out.txt; touch /etc/x; echo rc=$?"
+exit 0 in 0.0 s
+hi
+touch: cannot touch '/etc/x': Read-only file system
+rc=1
+```
+
+  and the dry run of `cargo test` (`PATH` and `HOME` were set short for this output):
+
+```
+DRY RUN, nothing was run.
+sandbox: no network; the disk is read-only, home and /tmp are empty, only /tmp/demo is writable (its .git is read-only), the environment is cleared, 60 s limit
+argv: /usr/bin/bwrap --die-with-parent --new-session --unshare-all --clearenv --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /root --bind /tmp/demo /tmp/demo --ro-bind /tmp/demo/.git /tmp/demo/.git --chdir /tmp/demo --setenv PATH /usr/bin:/bin --setenv HOME /tmp --setenv TMPDIR /tmp --setenv LANG C.UTF-8 --setenv TERM dumb -- sh -c 'cargo test'
+THIS EXECUTES CODE, inside the sandbox. To do it, call again with confirm=true.
+```
+
+  The command may still do harm inside the repository (it can delete or rewrite files in the work tree, and `net=true` lets it send them out); the sandbox limits where, it does not make the command safe to run.
+
 ## What it needs
 
 | Dependency | Why |
@@ -190,7 +233,7 @@ both answer the same tools, and agents then see `forge.*` and `gitforge.*`. Remo
 Cargo prints one warning for it (`main.rs` is present in multiple build targets); the alias has `test = false`, so tests run once.
 
 Files: `src/gate.rs` is the publish gate (parsing `publish-check` output, the accept rules, the audit line);
-`src/remote.rs` is `forge tree`, `log` and `contributors`; `src/hunks.rs` parses `git diff` into hunks with ids (file plus a 32-bit FNV-1a hash of the hunk lines, so ids survive staging a neighbour; `~2` marks a duplicate) and applies one; `src/views.rs` is the graph, branches, compare, conflicts, stash and hunk list; `src/backup.rs` is the backup refs, their log and `undo`; `src/state.rs` reads which operation is in progress and builds the conflict report; `src/rebase.rs` is the rebase plan and the continue, abort and skip steps shared with cherry-pick and revert; `src/resolve.rs` settles conflict hunks; `src/bisect.rs` is the bisect steps and the one-call run; `src/pick.rs` is reset, stash writes, cherry-pick and revert; `src/p2_tests.rs` tests all of those on throwaway repositories; `src/local_tests.rs` tests them and the hunk, amend and fixup writes against throwaway repositories; `src/net.rs` also counts requests and reads the rate limit headers.
+`src/remote.rs` is `forge tree`, `log` and `contributors`; `src/hunks.rs` parses `git diff` into hunks with ids (file plus a 32-bit FNV-1a hash of the hunk lines, so ids survive staging a neighbour; `~2` marks a duplicate) and applies one; `src/views.rs` is the graph, branches, compare, conflicts, stash and hunk list; `src/backup.rs` is the backup refs, their log and `undo`; `src/state.rs` reads which operation is in progress and builds the conflict report; `src/rebase.rs` is the rebase plan and the continue, abort and skip steps shared with cherry-pick and revert; `src/resolve.rs` settles conflict hunks; `src/bisect.rs` is the bisect steps and the one-call run; `src/audit.rs` is the audit view and the JSON size fit; `src/scan.rs` is the native scan; `src/sandbox.rs` is `change run` (the bubblewrap argument list, the time limit, the output cut); `src/p3_tests.rs` tests those three on throwaway repositories, with a real bubblewrap when the machine allows one; `src/pick.rs` is reset, stash writes, cherry-pick and revert; `src/p2_tests.rs` tests all of those on throwaway repositories; `src/local_tests.rs` tests them and the hunk, amend and fixup writes against throwaway repositories; `src/net.rs` also counts requests and reads the rate limit headers.
 
 ## Measured
 
@@ -209,7 +252,7 @@ Real calls, anonymous (no token, `FORGE_NO_CLI=1`), one `info` per host: GitHub 
 bucket, core 60 an hour) and GitLab `gitlab.com/gitlab-org/gitlab-runner` (3 requests, 497 of 500 left). Both answered with stars, forks,
 language and dates. Nothing else was sent to a real forge.
 One more real anonymous read for P2: `forge ci repo=octocat/Hello-World ref=master` returned `checks on master: 7 success` and two workflow runs (2 requests, rate limit 58 of 60 left); GitLab pipelines were not read for real.
-Test run: 85 tests (66 before P2, 43 before the gate, the remote reads and the local views), about 8 s. They use throwaway repositories in the temp folder, a local bare repository as the push
+Test run: 93 tests (85 before P3, 66 before P2, 43 before the gate, the remote reads and the local views), about 8 s. They use throwaway repositories in the temp folder, a local bare repository as the push
 target, and a fake HTTP server on 127.0.0.1 that plays GitHub and GitLab: every `forge` action on both providers, every
 `change` write, `grab` file, dir and asset, token headers, token never in output, token dropped on redirect, a symlink
 in an archive, no overwrite.
@@ -236,10 +279,15 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 | list a folder or the log of a repo you have not cloned | - | api | api | - | yes |
 | fetch one file or folder without cloning | - | api | api | - | yes |
 | check for secrets before a push | hooks | - | - | - | yes (publish-check, named override, audit line) |
+| scan the tree and unpushed commits for secrets, personal paths, author e-mails | hooks | - | - | - | yes (`repo scan`, no external script; values masked) |
+| run a command with no network and a read-only disk | bwrap by hand | - | - | - | yes (`change run`, needs bubblewrap, confirm, time limit) |
+| read the log of what this server changed | - | - | - | - | yes (`repo audit`) |
 | Gitea, Bitbucket, Gerrit, other forges | - | - | - | - | no |
 | search issues across a whole org, projects, gists, workflows, secrets, auth login | - | yes | part | - | no |
 
 ## Not covered, not verified
+
+- Phase P3 (`repo audit`, `repo scan`, `change run`, the audit view of the widget) was tested on throwaway repositories in a temp folder, with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at `/dev/null`, a fake login name, a local bare remote for the unpushed range, and secret-shaped strings built at run time. `change run` was exercised for real with bubblewrap: the write inside the repository, the refused writes to `/etc` and `.git`, no network (only `lo` in `/proc/net/dev`), the cleared environment, the 30 line cut and the kill at the time limit. Those tests skip with a message when bubblewrap cannot start, so on a machine that forbids a nested sandbox only the argument list and the refusals run. `net=true` was shown in the dry run only; a real call with the network on was not made. A command that starts many processes or writes gigabytes was not tried. `scan` was run on small repositories only (the limit is 20,000 files and 500 findings); on a large history the `git log -p` pass is the likely slow part (not timed). The real `publish-check` was not compared with `scan` on the same repository, so a shape one finds and the other misses is possible. The scan does not look at the author e-mails of pushed commits.
 
 - Phase P2 (rebase, resolve, bisect, stash, cherry-pick, revert, reset, undo, the text gate, `ci` of a ref, the JSON views) was tested on throwaway repositories in a temp folder, with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` pointing at `/dev/null`, a local bare repository for the published-commit check, and the fake HTTP servers for the forge writes and reads. The release binary was also run once over stdio on a throwaway repository (bisect dry run and run, hard reset, undo list). Nothing was written to a real forge. `bisect run` was tried with `sh`, `grep` and `sleep` commands only; a test suite that runs for minutes, a command that spawns background processes, or a repository with submodules or hooks that matter was not tried. Rebase was tried on linear history only; the tests apply `reword`, `fixup` and `drop` and refuse a leading `squash`; `squash` and `edit` applied for real are not tested (they go through the same generated todo file).
 - `undo` of a rebase or reset moves the branch with `reset --keep`; if the same files changed since, git refuses and the answer says so. Backups are never pruned: `git for-each-ref refs/gitforge/backup` shows them and `git update-ref -d` removes one by hand.
@@ -252,7 +300,7 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 - The publish gate was tested with a fake `publish-check` script and a local bare remote; the real `publish-check` was not run
   through it. A remote on a forge is treated as public or unknown without asking the forge whether it is private.
 - The local views and hunk writes were tested on small throwaway repositories (nine-line files, two branches), not on a large or binary-heavy one; binary files and mode-only changes have no hunk and are skipped. `repo graph` uses `git log --graph --all`, so it shows every branch, capped at `n` commits. `blame` age is computed from author time at the moment of the call. Merge is not offered.
-- The commit check for a wrong author e-mail is not in `commit`; `publish-check -H` covers unpushed commits at push time.
+- The commit check for a wrong author e-mail is not in `commit` itself; `repo scan` (and `publish-check -H` at push time) covers the unpushed commits.
 - `push` over ssh or https relies on your own git credential setup; only a local bare remote was tested.
 - GitHub `tree` pages locally (the contents API answers a whole folder at once); `recursive=true` uses the git trees API and GitHub may truncate huge trees. Very large repositories may make `blame summary` slow
   (it blames the whole file).
