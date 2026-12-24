@@ -170,7 +170,10 @@ pub fn hist(project: Option<&str>, target: Option<&str>, from: Option<&str>, to:
     history::t_history(project, t.as_deref(), from.map(str::trim).filter(|x| !x.is_empty()), to.map(str::trim).filter(|x| !x.is_empty()))
 }
 
-pub fn projects(path: Option<&str>, force: Option<bool>) -> Result<String> {
+pub fn projects(path: Option<&str>, force: Option<bool>, remove: Option<&str>) -> Result<String> {
+    if let Some(r) = remove.map(str::trim).filter(|r| !r.is_empty()) {
+        return tools::t_remove(r);
+    }
     match path.map(str::trim).filter(|p| !p.is_empty()) {
         Some(p) => tools::t_index(p, force.unwrap_or(false)),
         None => tools::t_projects(),

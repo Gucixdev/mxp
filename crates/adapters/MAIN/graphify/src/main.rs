@@ -41,7 +41,7 @@ struct FindArgs {
     /// Max rows, default 15.
     #[serde(alias = "limit")]
     n: Option<usize>,
-    /// Folder or name; omit if one project.
+    /// Folder, name or number; omit if one project.
     project: Option<String>,
 }
 
@@ -65,9 +65,9 @@ struct LinksArgs {
     #[serde(alias = "file")]
     #[serde(alias = "from")]
     target: String,
-    /// Second end: returns the shortest chain from target to it.
+    /// Second end; returns the chain.
     to: Option<String>,
-    /// in (who uses target, default) or out (what it uses).
+    /// in (default) or out.
     dir: Option<String>,
     /// Hops, default 3.
     #[serde(alias = "max_hops")]
@@ -122,6 +122,7 @@ struct ProjectsArgs {
     path: Option<String>,
     /// Reparse everything.
     force: Option<bool>,
+    remove: Option<String>,
 }
 
 #[derive(Clone)]
@@ -178,9 +179,9 @@ impl Graphify {
     async fn history(&self, Parameters(a): Parameters<HistoryArgs>) -> CallToolResult {
         out(api::hist(a.project.as_deref(), a.target.as_deref(), a.from.as_deref(), a.to.as_deref()))
     }
-    #[tool(description = "List indexed projects, or index a folder (others index on first use).")]
+    #[tool(description = "List numbered projects, or index a folder; remove= takes one off.")]
     async fn projects(&self, Parameters(a): Parameters<ProjectsArgs>) -> CallToolResult {
-        out(api::projects(a.path.as_deref(), a.force))
+        out(api::projects(a.path.as_deref(), a.force, a.remove.as_deref()))
     }
 }
 

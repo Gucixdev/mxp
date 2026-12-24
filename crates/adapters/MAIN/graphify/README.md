@@ -24,9 +24,9 @@ Rust) and your own rules from `.graphify/rules.toml`.
 | `map` | project views: `overview`, `arch`, `flow`, `report`, `god`, `surprising`, `questions`, `env`, `diagram`, `secrets`, `check` |
 | `sql` | one read-only `SELECT`; empty `q` prints the schema |
 | `history` | commits that touched a target, the target at an older commit, or what changed between two |
-| `projects` | list indexed projects, or index a folder (others index on first use) |
+| `projects` | list indexed projects with a number and a name (any tool's `project` takes the number, the name or a path), `path` indexes a folder (others index on first use), `remove` takes one off the list: its index moves to `removed/` in the data folder, nothing is deleted |
 
-The tool list the model has to read is 3984 bytes (a test caps it at 4000). Values of secrets are masked in every
+The tool list the model has to read is 3965 bytes (a test caps it at 4000). Values of secrets are masked in every
 tool. The first call of a project indexes it; later calls only reparse files that changed. Files without an extension
 whose first line is a `#!` line (sh, bash, python, node, ruby, perl, lua) are indexed as well.
 

@@ -161,6 +161,7 @@ pub fn open_rw(root: &Path) -> Result<Connection> {
     Ok(c)
 }
 
+#[derive(Debug)]
 pub struct Project {
     pub root: PathBuf,
     pub db: PathBuf,

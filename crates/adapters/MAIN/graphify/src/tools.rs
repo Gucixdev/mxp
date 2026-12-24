@@ -75,19 +75,14 @@ pub(crate) fn open_waiting(project: Option<&str>, first: Duration) -> Result<Sha
         Some(p) if Path::new(p).is_dir() => Path::new(p).canonicalize()?,
         Some(p) => {
             let all = store::projects();
-            let hit: Vec<_> = all.iter().filter(|x| x.root.file_name().is_some_and(|n| n.to_string_lossy() == p) || x.root.to_string_lossy().ends_with(p)).collect();
-            match hit.len() {
-                1 => hit[0].root.clone(),
-                0 => bail!("no project '{p}'. Known: {}. Pass a folder path to index a new one.", names(&all)),
-                _ => bail!("'{p}' matches {} projects, pass the full path: {}", hit.len(), names(&all)),
-            }
+            pick_project(&all, p)?.root.clone()
         }
         None => {
             let all = store::projects();
             match all.len() {
                 1 => all[0].root.clone(),
                 0 => bail!("nothing indexed yet. Pass `project` = a folder path to index it."),
-                _ => bail!("several projects, pass `project`: {}", names(&all)),
+                _ => bail!("several projects, pass `project` (a number, a name or a path):\n{}", names(&all)),
             }
         }
     };
@@ -103,8 +98,58 @@ pub(crate) fn open_waiting(project: Option<&str>, first: Duration) -> Result<Sha
     Ok(Shard { root, c: store::open_ro(&db)? })
 }
 
+/// One project out of the list: a name (the last folder), a number from `projects`, or the end of a path.
+pub(crate) fn pick_project<'a>(all: &'a [store::Project], p: &str) -> Result<&'a store::Project> {
+    let named: Vec<&store::Project> = all.iter().filter(|x| x.root.file_name().is_some_and(|n| n.to_string_lossy() == p)).collect();
+    match named.len() {
+        1 => return Ok(named[0]),
+        0 => {}
+        n => bail!("{n} projects are called '{p}' (matches {n}), pass the number or the full path:\n{}", names(all)),
+    }
+    if let Ok(n) = p.parse::<usize>() {
+        if (1..=all.len()).contains(&n) {
+            return Ok(&all[n - 1]);
+        }
+        bail!("no project number {n}, the list has {}:\n{}", all.len(), names(all));
+    }
+    let loose: Vec<&store::Project> = all.iter().filter(|x| x.root.to_string_lossy().ends_with(p)).collect();
+    match loose.len() {
+        1 => Ok(loose[0]),
+        0 => bail!("no project '{p}'. Known:\n{}\nPass a folder path to index a new one.", names(all)),
+        n => bail!("'{p}' matches {n} projects, pass the number or the full path:\n{}", names(all)),
+    }
+}
+
+/// Take a project off the list: its index files move to `removed/`, nothing is deleted, the sources are not touched.
+pub fn t_remove(which: &str) -> Result<String> {
+    let all = store::projects();
+    let p = pick_project(&all, which.trim())?;
+    let Some(_lock) = store::lock_shard(&p.root, Duration::ZERO)? else {
+        bail!("{} is being indexed right now, try again in a minute", p.root.display());
+    };
+    let dir = store::data_dir().join("removed");
+    std::fs::create_dir_all(&dir)?;
+    let base = p.db.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = index::now();
+    for suffix in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{suffix}", p.db.display()));
+        if from.exists() {
+            std::fs::rename(&from, dir.join(format!("{stamp}-{base}{suffix}")))?;
+        }
+    }
+    Ok(format!("removed {} from the list. Its index is kept in {} (the sources were not touched); `projects path={}` adds it again.", p.root.display(), dir.display(), p.root.display()))
+}
+
+/// Numbered, one per line: the number is what `project` accepts, as printed by `projects` just before.
 fn names(all: &[store::Project]) -> String {
-    if all.is_empty() { "none".into() } else { all.iter().map(|p| p.root.to_string_lossy().into_owned()).collect::<Vec<_>>().join(", ") }
+    if all.is_empty() {
+        return "none".into();
+    }
+    all.iter()
+        .enumerate()
+        .map(|(i, p)| format!("{} {} {}", i + 1, p.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), p.root.display()))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn t_index(path: &str, force: bool) -> Result<String> {
@@ -114,17 +159,19 @@ pub fn t_index(path: &str, force: bool) -> Result<String> {
 }
 
 pub fn t_projects() -> Result<String> {
-    let mut s = String::from("root\tfiles\tnodes\tedges\tindexed\n");
-    for p in store::projects() {
+    let mut s = String::from("root\tfiles\tnodes\tedges\tindexed\tn\tname\n");
+    for (i, p) in store::projects().into_iter().enumerate() {
         let c = store::open_ro(&p.db)?;
         let at: i64 = c.query_row("SELECT v FROM meta WHERE k='indexed_at'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         s += &format!(
-            "{}\t{}\t{}\t{}\t{}s ago\n",
+            "{}\t{}\t{}\t{}\t{}s ago\t{}\t{}\n",
             p.root.display(),
             one::<i64>(&c, "SELECT count(*) FROM files"),
             one::<i64>(&c, "SELECT count(*) FROM nodes"),
             one::<i64>(&c, "SELECT count(*) FROM edges"),
-            index::now() - at
+            index::now() - at,
+            i + 1,
+            p.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
         );
     }
     Ok(s)

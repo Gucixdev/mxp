@@ -273,3 +273,47 @@ fn a_busy_shard_is_read_as_it_is_or_reported_as_in_progress() {
     drop(held);
     assert!(crate::tools::open_waiting(fresh.to_str(), std::time::Duration::from_millis(150)).is_ok());
 }
+
+fn fake(paths: &[&str]) -> Vec<store::Project> {
+    paths.iter().map(|p| store::Project { root: PathBuf::from(p), db: PathBuf::from(format!("{p}.db")) }).collect()
+}
+
+#[test]
+fn a_project_is_picked_by_name_number_or_end_of_path() {
+    use crate::tools::pick_project;
+    let all = fake(&["/a/mxp", "/a/mxp-core", "/b/2048"]);
+    let root = |p: &str| pick_project(&all, p).unwrap().root.to_string_lossy().into_owned();
+    assert_eq!(root("mxp"), "/a/mxp", "the exact last folder wins over a longer name");
+    assert_eq!(root("1"), "/a/mxp", "a number is the row of `projects`");
+    assert_eq!(root("2"), "/a/mxp-core");
+    assert_eq!(root("2048"), "/b/2048", "a folder called like a number is a name before it is a row");
+    assert_eq!(root("core"), "/a/mxp-core", "the end of a path still works");
+}
+
+#[test]
+fn a_wrong_pick_lists_the_numbered_choices() {
+    use crate::tools::pick_project;
+    let all = fake(&["/a/mxp", "/a/mxp-core", "/c/mxp"]);
+    let e = pick_project(&all, "7").unwrap_err().to_string();
+    assert!(e.contains("1 mxp /a/mxp") && e.contains("3 mxp /c/mxp"), "{e}");
+    let e = pick_project(&all, "mxp").unwrap_err().to_string();
+    assert!(e.contains("2 matches") || e.contains("matches 2"), "two folders called mxp: {e}");
+    assert!(pick_project(&all, "nope").unwrap_err().to_string().contains("2 mxp-core /a/mxp-core"));
+}
+
+#[test]
+fn a_removed_project_leaves_the_list_and_its_index_is_kept() {
+    let root = project("removeme-zq", &[("a.py", "def f():\n    return 1\n")]);
+    let db = store::shard_path(&root);
+    assert!(db.exists());
+    let said = crate::tools::t_remove("removeme-zq").unwrap();
+    assert!(said.contains("removed") && said.contains("not touched"), "{said}");
+    assert!(!db.exists(), "the index file is gone from the data folder");
+    assert!(!store::projects().iter().any(|p| p.root == root), "and from the list");
+    let kept: Vec<_> = std::fs::read_dir(store::data_dir().join("removed")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("removeme-zq")).collect();
+    assert!(!kept.is_empty(), "the index moved to removed/");
+    assert!(root.join("a.py").exists(), "the sources are untouched");
+    index::index(&root, true).unwrap();
+    assert!(store::projects().iter().any(|p| p.root == root), "adding it again works");
+    assert!(crate::tools::t_remove("no-such-project-zz").is_err());
+}
