@@ -1,4 +1,4 @@
-use mxp_core::{config, gateway::Gateway, hub::Hub, rest};
+use mxp_core::{config, daemon, gateway::{Backend, Gateway}, hub::Hub, rest};
 use rmcp::{ServiceExt, transport::stdio};
 
 #[tokio::main]
@@ -27,8 +27,32 @@ async fn main() -> anyhow::Result<()> {
         args.remove(0);
     }
     let path = args.first().map(Into::into).unwrap_or_else(config::config_path);
+    let dir = config::state_dir();
+    // A client session's gateway is a thin client of the one daemon (started on demand), so every session shares
+    // the same servers, call log and dashboard. MXP_INPROCESS=1 keeps the hub in this process instead.
+    if !serve_only && std::env::var_os("MXP_INPROCESS").is_none() {
+        let given = args.first().map(std::path::PathBuf::from);
+        if let Some(link) = daemon::Link::ensure(&dir, given.as_deref()).await {
+            let svc = Gateway { backend: Backend::Remote(std::sync::Arc::new(daemon::Remote::new(dir, given, link))) }.serve(stdio()).await?;
+            svc.waiting().await?;
+            return Ok(());
+        }
+        eprintln!("mxp: no daemon could be started, serving from this process");
+    }
+    // two daemons would be two memories: the first one holds the lock, the second leaves
+    let _lock = if serve_only {
+        match daemon::lock_daemon(&dir) {
+            Some(l) => Some(l),
+            None => {
+                eprintln!("mxp: a daemon already runs");
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
     let cfg = config::Config::load(&path)?;
-    let hub = Hub::new(cfg, config::state_dir());
+    let hub = Hub::new(cfg, dir);
     hub.watch_config(path.clone());
     hub.start_background();
     if let Some(p) = rest::serve(hub.clone()).await {
@@ -37,7 +61,7 @@ async fn main() -> anyhow::Result<()> {
     if serve_only {
         std::future::pending::<()>().await;
     }
-    let svc = Gateway { hub }.serve(stdio()).await?;
+    let svc = Gateway { backend: Backend::Local(hub) }.serve(stdio()).await?;
     svc.waiting().await?;
     Ok(())
 }

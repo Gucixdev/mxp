@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_stream::wrappers::BroadcastStream;
 
+use crate::activity::Who;
 use crate::hub::Hub;
 
 #[derive(Clone)]
@@ -85,6 +86,10 @@ async fn status(State(a): State<App>) -> Json<Value> {
     Json(a.hub.status())
 }
 
+async fn status_txt(State(a): State<App>) -> String {
+    a.hub.status_text()
+}
+
 async fn search(State(a): State<App>, Query(q): Query<SearchQ>) -> Json<Value> {
     let r = a.hub.search(q.q.as_deref().unwrap_or(""), q.server.as_deref(), q.limit.unwrap_or(20)).await;
     Json(json!({"total_tools": r.total_tools, "notes": r.notes,
@@ -98,9 +103,16 @@ async fn describe(State(a): State<App>, Query(q): Query<DescribeQ>) -> Response 
     }
 }
 
-async fn call(State(a): State<App>, Json(b): Json<CallBody>) -> Response {
+/// The session a gateway speaks for, from its headers; a request without them (the dashboard) has none.
+fn who(h: &HeaderMap) -> Option<Who> {
+    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(Who::clean).unwrap_or_default();
+    let id = get("x-mxp-session");
+    (!id.is_empty()).then(|| Who { id, client: get("x-mxp-client"), project: get("x-mxp-project") })
+}
+
+async fn call(State(a): State<App>, h: HeaderMap, Json(b): Json<CallBody>) -> Response {
     let args = if b.args.is_null() { json!({}) } else { b.args };
-    match a.hub.call(&b.tool, args, b.timeout_s).await {
+    match a.hub.call_as(who(&h).as_ref(), &b.tool, args, b.timeout_s).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
     }
@@ -116,6 +128,24 @@ async fn readyz(State(a): State<App>) -> Response {
     let bad: Vec<String> = a.hub.status()["servers"].as_array().into_iter().flatten().filter(|s| matches!(s["state"].as_str(), Some("hung" | "dead"))).filter_map(|s| s["name"].as_str().map(String::from)).collect();
     let code = if bad.is_empty() { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (code, Json(json!({"ready": bad.is_empty(), "not_ready": bad}))).into_response()
+}
+
+#[derive(serde::Deserialize, Default)]
+struct AuditQ {
+    after: Option<i64>,
+    before: Option<i64>,
+    limit: Option<usize>,
+    session: Option<String>,
+    q: Option<String>,
+    failed: Option<bool>,
+}
+
+async fn audit(State(a): State<App>, axum::extract::Query(q): axum::extract::Query<AuditQ>) -> Json<Value> {
+    Json(a.hub.audit_page(q.after.unwrap_or(-1), q.before.unwrap_or(i64::MAX), q.limit.unwrap_or(100).clamp(1, 500), q.session.as_deref().unwrap_or(""), q.q.as_deref().unwrap_or(""), q.failed.unwrap_or(false)))
+}
+
+async fn sessions(State(a): State<App>) -> Json<Value> {
+    Json(a.hub.sessions_json())
 }
 
 async fn calls(State(a): State<App>) -> Json<Value> {
@@ -197,8 +227,11 @@ pub async fn serve(hub: Arc<Hub>) -> Option<u16> {
     let router = Router::new()
         .route("/", get(dashboard))
         .route("/v1/status", get(status))
+        .route("/v1/status.txt", get(status_txt))
         .route("/v1/doctor", get(doctor))
         .route("/v1/calls", get(calls))
+        .route("/v1/sessions", get(sessions))
+        .route("/v1/audit", get(audit))
         .route("/v1/heatmap", get(heatmap))
         .route("/v1/catalog", get(catalog))
         .route("/v1/widgets", get(widgets))

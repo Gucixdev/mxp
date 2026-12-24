@@ -7,11 +7,19 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::daemon::{enc, Remote};
 use crate::hub::Hub;
+
+/// Where the four tools are answered: by a hub in this process, or by the daemon that holds the one hub.
+#[derive(Clone)]
+pub enum Backend {
+    Local(Arc<Hub>),
+    Remote(Arc<Remote>),
+}
 
 #[derive(Clone)]
 pub struct Gateway {
-    pub hub: Arc<Hub>,
+    pub backend: Backend,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -53,45 +61,120 @@ fn fail(s: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(s)])
 }
 
+fn search_text(total: usize, notes: &[String], hits: &[(String, String, String)]) -> String {
+    let mut s = format!("{} of {} tools\n", hits.len(), total);
+    for n in notes {
+        s += &format!("note: {n}\n");
+    }
+    for (tool, about, state) in hits {
+        s += &format!("{tool} - {about} [{state}]\n");
+    }
+    s
+}
+
+fn doctor_text(ok: bool, lines: &[String]) -> String {
+    format!("--- check: {}\n{}\n", if ok { "all ok" } else { "problems" }, lines.join("\n"))
+}
+
+fn err_of(body: &str) -> String {
+    serde_json::from_str::<Value>(body).ok().and_then(|v| v["error"].as_str().map(String::from)).unwrap_or_else(|| body.to_string())
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect()
+}
+
 #[tool_router]
 impl Gateway {
     #[tool(description = "Find tools of the servers behind this gateway by words. Returns `server.tool - about [state]`. Start here.")]
     async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> CallToolResult {
-        let r = self.hub.search(&a.query, a.server.as_deref(), a.limit.unwrap_or(8)).await;
-        let mut s = format!("{} of {} tools\n", r.hits.len(), r.total_tools);
-        for n in &r.notes {
-            s += &format!("note: {n}\n");
+        let limit = a.limit.unwrap_or(8);
+        match &self.backend {
+            Backend::Local(hub) => {
+                let r = hub.search(&a.query, a.server.as_deref(), limit).await;
+                let hits: Vec<_> = r.hits.iter().map(|h| (h.tool.clone(), h.about.clone(), h.state.to_string())).collect();
+                text(search_text(r.total_tools, &r.notes, &hits))
+            }
+            Backend::Remote(r) => {
+                let mut path = format!("/v1/search?q={}&limit={limit}", enc(&a.query));
+                if let Some(s) = &a.server {
+                    path += &format!("&server={}", enc(s));
+                }
+                match r.req("GET", &path, None).await {
+                    Ok((200, b)) => {
+                        let v: Value = serde_json::from_str(&b).unwrap_or_default();
+                        let hits: Vec<_> = v["hits"].as_array().into_iter().flatten().map(|h| (h["tool"].as_str().unwrap_or("").to_string(), h["about"].as_str().unwrap_or("").to_string(), h["state"].as_str().unwrap_or("").to_string())).collect();
+                        text(search_text(v["total_tools"].as_u64().unwrap_or(0) as usize, &strings(&v["notes"]), &hits))
+                    }
+                    Ok((_, b)) => fail(err_of(&b)),
+                    Err(e) => fail(e),
+                }
+            }
         }
-        for h in &r.hits {
-            s += &format!("{} - {} [{}]\n", h.tool, h.about, h.state);
-        }
-        text(s)
     }
 
     #[tool(description = "Signature and JSON schema of one tool (`server.tool`). Read it before the first call.")]
     async fn describe(&self, Parameters(a): Parameters<DescribeArgs>) -> CallToolResult {
-        match self.hub.describe(&a.tool).await {
-            Ok(v) => text(v.to_string()),
-            Err(e) => fail(e),
+        match &self.backend {
+            Backend::Local(hub) => match hub.describe(&a.tool).await {
+                Ok(v) => text(v.to_string()),
+                Err(e) => fail(e),
+            },
+            Backend::Remote(r) => match r.req("GET", &format!("/v1/describe?tool={}", enc(&a.tool)), None).await {
+                Ok((200, b)) => text(b),
+                Ok((_, b)) => fail(err_of(&b)),
+                Err(e) => fail(e),
+            },
         }
     }
 
     #[tool(description = "Call a tool `server.tool` with an args object. The server starts on first use and stops when idle. Long output is cut and saved to a file whose path is in the answer.")]
     async fn call(&self, Parameters(a): Parameters<CallArgs>) -> CallToolResult {
-        match self.hub.call(&a.tool, a.args.unwrap_or_else(|| Value::Object(Default::default())), a.timeout_s).await {
-            Ok(v) => serde_json::from_value::<CallToolResult>(v.clone()).unwrap_or_else(|_| text(v.to_string())),
-            Err(e) => fail(e),
+        let args = a.args.unwrap_or_else(|| Value::Object(Default::default()));
+        let done = |v: Value| serde_json::from_value::<CallToolResult>(v.clone()).unwrap_or_else(|_| text(v.to_string()));
+        match &self.backend {
+            Backend::Local(hub) => match hub.call(&a.tool, args, a.timeout_s).await {
+                Ok(v) => done(v),
+                Err(e) => fail(e),
+            },
+            Backend::Remote(r) => {
+                let body = serde_json::json!({"tool": a.tool, "args": args, "timeout_s": a.timeout_s}).to_string();
+                match r.req("POST", "/v1/call", Some(&body)).await {
+                    Ok((200, b)) => done(serde_json::from_str(&b).unwrap_or_default()),
+                    Ok((_, b)) => fail(err_of(&b)),
+                    Err(e) => fail(e),
+                }
+            }
         }
     }
 
     #[tool(description = "State of every server: cold, starting, ready, busy, hung, dead; pid, idle time, start time, calls, errors, running calls. With check=true also runs the config checks (commands exist, paths, state dir) without starting anything.")]
     async fn status(&self, Parameters(a): Parameters<StatusArgs>) -> CallToolResult {
-        let mut s = self.hub.status_text();
-        if a.check.unwrap_or(false) {
-            let (ok, lines) = self.hub.doctor();
-            s += &format!("--- check: {}\n{}\n", if ok { "all ok" } else { "problems" }, lines.join("\n"));
+        let check = a.check.unwrap_or(false);
+        match &self.backend {
+            Backend::Local(hub) => {
+                let mut s = hub.status_text();
+                if check {
+                    let (ok, lines) = hub.doctor();
+                    s += &doctor_text(ok, &lines);
+                }
+                text(s)
+            }
+            Backend::Remote(r) => {
+                let mut s = match r.req("GET", "/v1/status.txt", None).await {
+                    Ok((200, b)) => b,
+                    Ok((_, b)) => return fail(err_of(&b)),
+                    Err(e) => return fail(e),
+                };
+                if check {
+                    if let Ok((200, b)) = r.req("GET", "/v1/doctor", None).await {
+                        let v: Value = serde_json::from_str(&b).unwrap_or_default();
+                        s += &doctor_text(v["ok"].as_bool().unwrap_or(false), &strings(&v["checks"]));
+                    }
+                }
+                text(s)
+            }
         }
-        text(s)
     }
 }
 

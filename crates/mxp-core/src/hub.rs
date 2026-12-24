@@ -10,6 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
+use crate::activity::{brief_args, brief_err, brief_out, Who};
 use crate::catalog::{Catalog, describe_json};
 use crate::child::{CallErr, Child, State};
 use crate::config::{Config, Tier, fnv};
@@ -39,6 +40,8 @@ pub struct Hub {
     pub rest_port: Mutex<Option<u16>>,
     /// Last calls, metadata only (no arguments, no results): what the dashboard shows.
     recent: Mutex<VecDeque<Value>>,
+    sessions: Mutex<crate::activity::Sessions>,
+    audit: crate::audit::Audit,
     req_seq: AtomicU64,
     started: Instant,
 }
@@ -74,7 +77,8 @@ impl Hub {
             .collect();
         let catalog = Catalog::load(&dir.join("catalog.json"), &cfg.server);
         let stats = Stats::open(&dir.join("calls.db"));
-        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), req_seq: AtomicU64::new(1), started: Instant::now() })
+        let audit = crate::audit::Audit::new(&dir);
+        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), sessions: Mutex::new(Default::default()), audit, req_seq: AtomicU64::new(1), started: Instant::now() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -317,15 +321,21 @@ impl Hub {
 
     /// Forward one call. `Err` is a gateway-level failure; a tool that fails by itself comes back as `Ok` with isError.
     pub async fn call(self: &Arc<Self>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
+        self.call_as(None, qualified, args, timeout_s).await
+    }
+
+    /// `call`, noted under the client session that made it.
+    pub async fn call_as(self: &Arc<Self>, who: Option<&Who>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
         let (s, t) = split(qualified).ok_or("tool must be written server.tool")?;
         let c = self.child(s).ok_or_else(|| format!("no server {s:?}"))?.clone();
         let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
+        let what = brief_args(&args);
         {
             let cat = self.catalog.read().unwrap();
             if cat.servers.get(s).is_some_and(|x| x.indexed) && cat.find(s, t).is_none() {
                 let e = self.unknown_tool(&cat, s, t);
                 drop(cat);
-                self.note_call(id, s, t, 0, false, 0, Some(&e));
+                self.note_call(id, who, s, t, &what, 0, false, 0, Some(&e), &brief_err(&e));
                 return Err(format!("{e} [req {id}]"));
             }
         }
@@ -343,17 +353,37 @@ impl Hub {
             }
             Err(e) => (false, 0, Err(format!("{s}.{t}: {e} [req {id}]"))),
         };
-        self.note_call(id, s, t, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()));
+        let shown = match &out {
+            Ok(v) => brief_out(v),
+            Err(e) => brief_err(e),
+        };
+        self.note_call(id, who, s, t, &what, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()), &shown);
         self.stats.record(Row { ts: now(), server: s.into(), tool: t.into(), ms, ok, bytes });
         out
     }
 
-    fn note_call(&self, id: u64, server: &str, tool: &str, ms: u64, ok: bool, bytes: usize, error: Option<&str>) {
+    #[allow(clippy::too_many_arguments)]
+    fn note_call(&self, id: u64, who: Option<&Who>, server: &str, tool: &str, what: &str, ms: u64, ok: bool, bytes: usize, error: Option<&str>, out: &str) {
+        let ts = now();
+        if let Some(w) = who {
+            self.sessions.lock().unwrap().note(w, ts, &format!("{server}.{tool}"), what, ok);
+        }
+        let (sid, client, project) = who.map(|w| (w.id.as_str(), w.client.as_str(), w.project.as_str())).unwrap_or(("", "", ""));
+        let entry = json!({"t": now_ms(), "id": id, "ts": ts, "server": server, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "error": error, "session": sid, "client": client, "project": project, "args": what, "out": out});
+        self.audit.add(&entry, ts);
         let mut r = self.recent.lock().unwrap();
         if r.len() >= 300 {
             r.pop_front();
         }
-        r.push_back(json!({"id": id, "ts": now(), "server": server, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "error": error}));
+        r.push_back(json!({"id": id, "ts": ts, "server": server, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "error": error, "session": sid, "client": client, "project": project, "args": what, "out": out}));
+    }
+
+    pub fn audit_page(&self, after: i64, before: i64, limit: usize, session: &str, q: &str, only_failed: bool) -> Value {
+        self.audit.page(after, before, limit, session, q, only_failed)
+    }
+
+    pub fn sessions_json(&self) -> Value {
+        self.sessions.lock().unwrap().json(now())
     }
 
     /// Newest first.
@@ -586,4 +616,8 @@ fn sig(s: &crate::config::ServerCfg, wrap: &[String]) -> String {
 fn disk_stamp(servers: &[crate::config::ServerCfg]) -> u64 {
     let keys: Vec<u64> = servers.iter().map(crate::catalog::cache_key).collect();
     fnv(format!("{keys:?}").as_bytes()).max(1)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
