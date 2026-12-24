@@ -71,7 +71,7 @@ function fill(p, r) {
 // ---- state shared by the tabs ----
 const VIEWS = { overview: 'what is in the wiki: pages, links, orphans, lint findings by kind, the 5 newest edits', pages: 'every page with size, links in and out and date, a search box, the text and backlinks of one page on click', lint: 'what lint found, with the page each finding refers to' };
 const arg = own.arg || '', cut0 = arg.indexOf('|'), arg00 = cut0 < 0 ? arg : arg.slice(0, cut0), arg1 = cut0 < 0 ? '' : arg.slice(cut0 + 1).trim();
-let view = Object.keys(VIEWS).includes(arg00) ? arg00 : 'overview', wiki = (arg00 !== 'pages' && arg1) || 'default', pq = arg00 === 'pages' ? arg1 : '', bn = PAGE, bopen = '', cache = null, seq = 0;
+let view = Object.keys(VIEWS).includes(arg00) ? arg00 : 'overview', wiki = (arg00 !== 'pages' && arg1) || 'default', pq = arg00 === 'pages' ? arg1 : '', bn = PAGE, bopen = '', cache = null, gen = 0;
 
 const navEl = h('div', { id: 'nav', style: 'display:flex;flex-wrap:wrap;gap:.4em;margin-bottom:.6em;align-items:center' }), scopeEl = h('div', { id: 'scope', style: 'display:flex;flex-wrap:wrap;gap:.4em;margin-bottom:.4em' }), hintEl = h('div', { className: 'kv', style: 'margin-bottom:.8em' }), viewEl = h('div', { id: 'view' });
 root.append(navEl, scopeEl, hintEl, viewEl);
@@ -92,7 +92,7 @@ const reread = () => { wiki = wikiIn.value.trim() || 'default'; cache = null; bn
 wikiIn.onchange = reread; wikiIn.onkeydown = (e) => { if (e && e.key === 'Enter') reread(); };
 scopeEl.append(wikiIn, h('button', { className: 'a', textContent: 'load', title: 'Read this wiki again', style: `${TOUCH};padding:0 .9em`, onclick: reread }));
 hintEl.textContent = 'read only. The server has no tool that lists wikis, counts links or gives sizes and dates: type the wiki name; links, sizes and backlinks are counted by reading the newest ' + READ_MAX + ' pages, dates come from the log.';
-function go(k) { view = k; seq++; for (const b of navEl.children) b.style.opacity = b.textContent === k ? 1 : 0.55; viewEl.textContent = ''; ({ overview, pages: pagesTab, lint: lintTab })[k](viewEl); }
+function go(k) { view = k; gen++; for (const b of navEl.children) b.style.opacity = b.textContent === k ? 1 : 0.55; viewEl.textContent = ''; ({ overview, pages: pagesTab, lint: lintTab })[k](viewEl); }
 const open = (name) => { bopen = name; pq = ''; go('pages'); };
 own.on('show', () => { cache = null; go(view); });
 
@@ -116,16 +116,16 @@ async function load(w) {
   return { wiki: w, pages, byName, events, lint, links, brokenSeen, partial: pages.length > READ_MAX };
 }
 
-const fail = (body, mine, e) => { if (mine !== seq) return; body.textContent = ''; body.append(note(e.message, 1)); };
+const fail = (body, mine, e) => { if (mine !== gen) return; body.textContent = ''; body.append(note(e.message, 1)); };
 const partialNote = (d) => note('Links, sizes and backlinks are counted over the newest ' + READ_MAX + ' of ' + d.pages.length + ' pages: the server has no tool that counts them.');
 
 // ---- overview ----
 const tile = (key, label, value, title) => h('div', { className: 'card', dataset: { stat: key }, title: title || '', style: 'min-width:0' }, h('div', { className: 'kv', textContent: label }), h('div', { style: 'font-size:1.6em', textContent: String(value) }));
 function overview(v) {
-  const mine = seq, body = h('div');
+  const mine = gen, body = h('div');
   v.append(body); body.append(note('…'));
   ensure().then((d) => {
-    if (mine !== seq) return;
+    if (mine !== gen) return;
     body.textContent = '';
     if (d.empty) { body.append(emptyNote(d.wiki)); return; }
     const L = d.lint, total = (k) => (L.kinds.find((x) => x.key === k) || { total: 0 }).total;
@@ -167,7 +167,7 @@ function detail(p, d) {
   return box;
 }
 function pagesTab(v) {
-  const mine = seq, want = bopen; bopen = '';
+  const mine = gen, want = bopen; bopen = '';
   const q = h('input', { type: 'search', placeholder: 'search the pages (empty: newest edit first)', value: pq, style: `margin:0;flex:1 1 200px;min-width:0;${TOUCH}` });
   const info = h('div', { className: 'kv', style: 'margin:.4em 0', textContent: '…' }), list = h('div'), more = h('div', { style: 'margin-top:.6em' });
   v.append(h('div', { style: 'display:flex;gap:.5em;flex-wrap:wrap' }, q), info, list, more);
@@ -175,7 +175,7 @@ function pagesTab(v) {
   const load2 = () => {
     const my = ++lseq; info.textContent = '…';
     Promise.all([ensure(), pq ? call('search', { query: pq, limit: FIND, wiki }).then((t) => ({ t }), (e) => ({ e })) : null]).then(([d, s]) => {
-      if (mine !== seq || my !== lseq) return;
+      if (mine !== gen || my !== lseq) return;
       list.textContent = ''; more.textContent = ''; info.textContent = '';
       if (d.empty) { list.append(emptyNote(d.wiki)); return; }
       let rows;
@@ -198,7 +198,7 @@ function pagesTab(v) {
         draw(); list.append(card);
       }
       if (d.partial && !pq) list.append(partialNote(d));
-    }).catch((e) => { if (mine !== seq || my !== lseq) return; info.textContent = ''; list.textContent = ''; list.append(note(e.message, 1)); });
+    }).catch((e) => { if (mine !== gen || my !== lseq) return; info.textContent = ''; list.textContent = ''; list.append(note(e.message, 1)); });
   };
   let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { pq = q.value.trim(); bn = PAGE; load2(); }, 300); };
   load2();
@@ -211,10 +211,10 @@ function finding(k, it) {
   return h('button', { className: 'a', dataset: { id: pg, kind: k.key }, title: 'Open this page', style: BTN, onclick: () => open(pg) }, pill(k.label, '--busy'), h('span', { textContent: k.key === 'broken' ? T(pg, 60) + ' links to ' + T(target || '', 60) + ', which does not exist' : T(pg, 80) }));
 }
 function lintTab(v) {
-  const mine = seq, body = h('div');
+  const mine = gen, body = h('div');
   v.append(body); body.append(note('…'));
   ensure().then((d) => {
-    if (mine !== seq) return;
+    if (mine !== gen) return;
     body.textContent = '';
     if (d.empty) { body.append(emptyNote(d.wiki)); return; }
     const L = d.lint;

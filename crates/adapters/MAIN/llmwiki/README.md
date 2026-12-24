@@ -56,6 +56,7 @@ bubblewrap	2	The sandbox that [[codemode]] runs code in: disk read-only, no netw
   that names the page (the log has dates, no times).
 - Every text is masked for token-like strings and key=value secrets, and drawn as text, never as markup.
 - `deno test --no-check --allow-all widget.test.ts` runs 9 tests against a fake DOM and a fake wiki server.
+- A widget runs as a second script in the frame of the shell, so its top-level names must not repeat `root`, `pending`, `hand`, `seq`, `own` or `last` (the first version declared `let seq` and the browser refused it). `deno test --no-check --allow-all ../widget-scope.test.ts` runs the five widgets of the repo in one vm context with those names declared; it failed on this widget before the rename to `gen`.
 
 ## Good to know
 
