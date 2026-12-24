@@ -5,6 +5,7 @@
 //! the link from a client session's gateway to the one background process that holds the hub.
 
 pub mod activity;
+pub mod agents;
 pub mod audit;
 pub mod catalog;
 pub mod chain;

@@ -76,9 +76,14 @@ impl Link {
     }
 
     pub async fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), Fail> {
+        self.request_as(method, path, body, "").await
+    }
+
+    /// `request` with more header lines (whole lines ending in CRLF), e.g. `agent_line`.
+    pub async fn request_as(&self, method: &str, path: &str, body: Option<&str>, more: &str) -> Result<(u16, String), Fail> {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).await.map_err(|e| Fail::Connect(e.to_string()))?;
         let body = body.unwrap_or("");
-        let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-mxp-token: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", self.port, self.token, self.extra, body.len());
+        let req = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nx-mxp-token: {}\r\n{}{more}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", self.port, self.token, self.extra, body.len());
         s.write_all(req.as_bytes()).await.map_err(|e| Fail::Io(e.to_string()))?;
         let mut raw = Vec::new();
         s.read_to_end(&mut raw).await.map_err(|e| Fail::Io(e.to_string()))?;
@@ -117,14 +122,25 @@ pub fn lock_daemon(dir: &Path) -> Option<std::fs::File> {
     Some(f)
 }
 
-/// Header lines naming this session: the gateway's process id, the program that started it (its parent's name, e.g.
-/// `claude`) and the folder it works in. Names only, nothing from the conversation.
+/// Header lines naming this session: a random UUID drawn now (a process id is reused and says nothing across restarts),
+/// the process id for debugging, the program that started it (its parent's name, e.g. `claude`) and the folder it works
+/// in. Names only, nothing from the conversation. If `/dev/urandom` cannot be read the session is `p<pid>-<nanos>`: a
+/// session label does not fail closed, only the agent ids do.
 fn identity() -> String {
     let ppid = std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| s.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1).map(String::from))).unwrap_or_default();
     let client = std::fs::read_to_string(format!("/proc/{ppid}/comm")).unwrap_or_default();
     let project = std::env::current_dir().ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
     let c = crate::activity::Who::clean;
-    format!("x-mxp-session: {}\r\nx-mxp-client: {}\r\nx-mxp-project: {}\r\n", std::process::id(), c(client.trim()), c(&project))
+    let pid = std::process::id();
+    let session = crate::agents::uuid_v4().unwrap_or_else(|| format!("p{pid}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
+    format!("x-mxp-session: {}\r\nx-mxp-pid: {pid}\r\nx-mxp-client: {}\r\nx-mxp-project: {}\r\n", c(&session), c(client.trim()), c(&project))
+}
+
+/// The header line for an agent id a call carries, or nothing. The value is cut to plain visible ASCII (40 characters),
+/// so a value from a model cannot add a header line; whether it is a registered id is the daemon's business.
+pub fn agent_line(agent: Option<&str>) -> String {
+    let a = agent.map(crate::activity::Who::clean).unwrap_or_default();
+    if a.is_empty() { String::new() } else { format!("x-mxp-agent: {a}\r\n") }
 }
 
 /// What a gateway holds when it is a client of the daemon.
@@ -142,8 +158,14 @@ impl Remote {
 
     /// One request; if the daemon is gone (connect refused) it is started again and the request goes out once more.
     pub async fn req(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), String> {
+        self.req_as(method, path, body, None).await
+    }
+
+    /// `req` on behalf of an agent id the caller states (sent as `x-mxp-agent`).
+    pub async fn req_as(&self, method: &str, path: &str, body: Option<&str>, agent: Option<&str>) -> Result<(u16, String), String> {
+        let more = agent_line(agent);
         let l = self.link.lock().await.clone();
-        match l.request(method, path, body).await {
+        match l.request_as(method, path, body, &more).await {
             Ok(r) => Ok(r),
             Err(Fail::Io(e)) => Err(e),
             Err(Fail::Connect(_)) => {
@@ -151,7 +173,7 @@ impl Remote {
                 let mut n = n;
                 n.extra = l.extra.clone();
                 *self.link.lock().await = n.clone();
-                n.request(method, path, body).await.map_err(|e| match e {
+                n.request_as(method, path, body, &more).await.map_err(|e| match e {
                     Fail::Connect(e) | Fail::Io(e) => e,
                 })
             }
@@ -184,6 +206,30 @@ mod tests {
         assert_eq!(info(&d), Some((7, 9192, "ab".into())));
         std::fs::write(d.join("rest.json"), r#"{"pid":7,"port":99999,"token":"ab"}"#).unwrap();
         assert!(info(&d).is_none());
+    }
+
+    fn header(id: &str, name: &str) -> String {
+        let p = format!("{name}: ");
+        id.lines().find_map(|l| l.strip_prefix(p.as_str())).unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn a_gateway_session_is_a_random_uuid_and_the_pid_stays_for_debugging() {
+        let (a, b) = (identity(), identity());
+        let (sa, sb) = (header(&a, "x-mxp-session"), header(&b, "x-mxp-session"));
+        assert_eq!(sa.len(), 36, "{a}");
+        assert!(crate::agents::valid_uuid(&sa) && crate::agents::valid_uuid(&sb));
+        assert_ne!(sa, sb, "every gateway start draws its own");
+        assert_eq!(header(&a, "x-mxp-pid"), std::process::id().to_string());
+    }
+
+    #[test]
+    fn the_agent_header_is_one_clean_line() {
+        assert_eq!(agent_line(None), "");
+        assert_eq!(agent_line(Some("  ")), "");
+        assert_eq!(agent_line(Some("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")), "x-mxp-agent: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\r\n");
+        let s = agent_line(Some("x\r\nx-mxp-token: stolen\r\n\r\nGET /"));
+        assert_eq!(s.matches("\r\n").count(), 1, "a value cannot add a header line: {s:?}");
     }
 
     #[test]

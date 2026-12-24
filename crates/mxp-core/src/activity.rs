@@ -7,12 +7,18 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-/// A client session as the gateway knows it: its process id, the program that started it and the project folder.
+/// A caller as the gateway reports it. `id` is the session: a random UUID the gateway draws when it starts (a process
+/// id is reused and says nothing across restarts), with the process id in `pid` for debugging. `client` is the program
+/// that started it, `project` its folder. `agent` is the agent UUID the call carried (what the caller says, not proof)
+/// and `agent_state` what the daemon found: live, ended, unknown, missing, or empty when the gate is off.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Who {
     pub id: String,
     pub client: String,
     pub project: String,
+    pub pid: String,
+    pub agent: String,
+    pub agent_state: String,
 }
 
 impl Who {
@@ -80,6 +86,8 @@ pub struct Sess {
     pub errors: u64,
     pub last_tool: String,
     pub last_what: String,
+    /// The agent id of the latest call that carried one.
+    pub last_agent: String,
 }
 
 #[derive(Default)]
@@ -88,7 +96,10 @@ pub struct Sessions(HashMap<String, Sess>);
 impl Sessions {
     pub fn note(&mut self, who: &Who, now: i64, tool: &str, what: &str, ok: bool) {
         self.0.retain(|_, s| now - s.last < 86400);
-        let s = self.0.entry(who.id.clone()).or_insert_with(|| Sess { who: who.clone(), first: now, last: now, calls: 0, errors: 0, last_tool: String::new(), last_what: String::new() });
+        let s = self.0.entry(who.id.clone()).or_insert_with(|| Sess { who: who.clone(), first: now, last: now, calls: 0, errors: 0, last_tool: String::new(), last_what: String::new(), last_agent: String::new() });
+        if !who.agent.is_empty() {
+            s.last_agent = who.agent.clone();
+        }
         s.last = now;
         s.calls += 1;
         s.errors += u64::from(!ok);
@@ -100,7 +111,7 @@ impl Sessions {
     pub fn json(&self, now: i64) -> Value {
         let mut v: Vec<&Sess> = self.0.values().collect();
         v.sort_by_key(|s| std::cmp::Reverse(s.last));
-        Value::Array(v.iter().map(|s| json!({"id": s.who.id, "client": s.who.client, "project": s.who.project, "first_ts": s.first, "last_ts": s.last, "active": now - s.last < 300, "calls": s.calls, "errors": s.errors, "last_tool": s.last_tool, "last_what": s.last_what})).collect())
+        Value::Array(v.iter().map(|s| json!({"id": s.who.id, "pid": s.who.pid, "last_agent": s.last_agent, "client": s.who.client, "project": s.who.project, "first_ts": s.first, "last_ts": s.last, "active": now - s.last < 300, "calls": s.calls, "errors": s.errors, "last_tool": s.last_tool, "last_what": s.last_what})).collect())
     }
 }
 
@@ -127,7 +138,7 @@ mod tests {
 
     #[test]
     fn sessions_count_and_expire() {
-        let w = Who { id: "41".into(), client: "claude".into(), project: "mxp".into() };
+        let w = Who { id: "41".into(), client: "claude".into(), project: "mxp".into(), ..Default::default() };
         let mut s = Sessions::default();
         s.note(&w, 1000, "external.sys", "action=mem", true);
         s.note(&w, 1010, "graphify.find", "q=x", false);
@@ -137,6 +148,16 @@ mod tests {
         assert_eq!(s.json(1500)[0]["active"].as_bool(), Some(false));
         s.note(&Who { id: "42".into(), ..Default::default() }, 1000 + 90000, "a.b", "", true);
         assert_eq!(s.json(1000 + 90000).as_array().unwrap().len(), 1, "a day old session is dropped");
+    }
+
+    #[test]
+    fn a_session_shows_its_pid_and_the_last_agent() {
+        let w = Who { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(), client: "qwen".into(), project: "mxp".into(), pid: "4242".into(), agent: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(), ..Default::default() };
+        let mut s = Sessions::default();
+        s.note(&w, 1000, "a.b", "", true);
+        s.note(&Who { agent: String::new(), ..w.clone() }, 1001, "a.b", "", true);
+        let j = s.json(1002);
+        assert_eq!((j[0]["pid"].as_str(), j[0]["last_agent"].as_str()), (Some("4242"), Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")), "a call without an id does not erase the last one: {j}");
     }
 
     #[test]

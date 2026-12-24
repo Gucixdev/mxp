@@ -69,7 +69,7 @@ ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio se
 ## Honest status
 
 It runs every day on one machine (Linux). The adapters have 503 tests between them (graphify 116, codemode 27 in Rust plus 91 in Deno, external 40,
-mediactx 116, gitforge 66, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 27. Windows and macOS are not
+mediactx 116, gitforge 66, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 57. Windows and macOS are not
 tried. Nothing here has a stable API promise yet.
 
 ## For engineers: the crates
@@ -78,7 +78,7 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 
 | crate | state |
 |---|---|
-| `mxp-core` | works: gateway `mxp` (tools `search`, `describe`, `call`, `status`); `src/chain.rs` keeps the calls that servers make to other servers through the gateway (a trusted child's token is `token.name`, so the audit shows `via codemode`) and refuses a call to the caller's own server, a loop, or a chain more than 4 deep; `src/nudge.rs` adds one `hint:` line to a `codemode.run` answer when the bash code does by hand what graphify, mediactx or forge does better (grep or find on code, cat of a source file, curl, git), at most once per two minutes per line; `hooks/prefer-mxp` is the client-side twin: a Claude Code PreToolUse hook (matcher `Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*`) that never blocks, adds a `prefer-mxp:` reminder through `additionalContext` for raw Bash, Grep, Glob and MCP servers that MXP fronts, once per 90 s per line, and logs each reminder to `~/.local/state/mxp/nudges.log`; lazy child spawn, idle stop, hang detection, catalog on disk with fuzzy search, big results spilled to a file, call stats in SQLite, REST API and dashboard; the config, the server binaries and the manifests are polled, so a rebuilt adapter or a new `tools.json` is picked up while the gateway runs (the child restarts on its next call, the catalog is refreshed) |
+| `mxp-core` | works: gateway `mxp` (tools `search`, `describe`, `call`, `status`); `src/chain.rs` keeps the calls that servers make to other servers through the gateway (a trusted child's token is `token.name`, so the audit shows `via codemode`) and refuses a call to the caller's own server, a loop, or a chain more than 4 deep; `src/agents.rs` keeps the agent registry and the `mxp.agents` tool answers from it (section Agents and the gate); `src/nudge.rs` adds one `hint:` line to a `codemode.run` answer when the bash code does by hand what graphify, mediactx or forge does better (grep or find on code, cat of a source file, curl, git), at most once per two minutes per line; `hooks/prefer-mxp` is the client-side twin: a Claude Code PreToolUse hook (matcher `Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*`) that never blocks, adds a `prefer-mxp:` reminder through `additionalContext` for raw Bash, Grep, Glob and MCP servers that MXP fronts, once per 90 s per line, and logs each reminder to `~/.local/state/mxp/nudges.log`; lazy child spawn, idle stop, hang detection, catalog on disk with fuzzy search, big results spilled to a file, call stats in SQLite, REST API and dashboard; the config, the server binaries and the manifests are polled, so a rebuilt adapter or a new `tools.json` is picked up while the gateway runs (the child restarts on its next call, the catalog is refreshed) |
 | `crates/adapters/MAIN/codemode` | works: `run` (bash or TypeScript on Deno, in bubblewrap), `snippet` (save, list, get, search, history, delete; versions kept), `stats` (heatmap, top, recent, fails), `types` (TypeScript declarations of every gateway tool, from their schemas). Code in the sandbox calls the gateway's other tools: `await tools.graphify.find({name: "main"})` in TypeScript, `mx graphify.find '{"name":"main"}'` in bash; `check=true` makes Deno type-check the code against the declarations before it runs. Every snippet has three scores: `user` and `model` (1-5, `snippet action=rate by=user|model score=N`) and `code` (0-100, computed from runs, share that worked, days used and how recent); `list` and `search` sort by the combined score (user 50%, code 30%, model 20%, only what exists), `score` shows the numbers. Source files: `main.rs` (the four-plus-one tools), `exec.rs` (the bubblewrap and Deno or bash launch, per-run host list), `bridge.rs` (the socket that lets sandboxed code call gateway tools and `own.*`), `dts.rs` (TypeScript declarations made from the tools' schemas), `db.rs` (snippets, runs, scores), `store.rs` (own tools). `tool` keeps own tools: one `.ts` or `.sh` file each in a git repo of their own (`MXP_TOOLS_DIR`, default `~/.local/share/mxp/codemode/tools`), with a first-line header `// mxp-tool: {"about":"..","net":["host"],"tags":".."}`; a tool is saved and committed (never pushed) only after a test run exits 0, can reach only its listed hosts (none by default; bash tools have no network), and is called as `tools.own.NAME(args)` or `mx own.NAME '{json}'`; commit identity comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL` |
 | `crates/adapters/MAIN/graphify` | works: code graph of any project in one SQLite shard per project; 7 tools (`find`, `show`, `links`, `map`, `sql`, `history`, `projects`); tree-sitter for 84 languages plus Markdown and SQL DDL; `map view=check` runs 50 static rules and your own from `.graphify/rules.toml`; secrets in code are masked; has its own dashboard widget. 104 tests |
 | `crates/adapters/MAIN/mem0` | works: long-term memory with the semantics of mem0, SQLite + FTS5, no model inside. `add` (the same text is NONE, a near duplicate of a fact updates the old one, else ADD), `search` (BM25 over word stems, scored 0..1), `get`, `get_all`, `update`, `delete`, `delete_all`, `history`. Three kinds: `fact` (merged), `experience` (raw, never merged, a `seen` counter, a `trigger`) and `note` (keyed by `name`; the cheap `brief` index can replace a file-based memory). `mem0 recall` and `hooks/recall.sh` feed earlier experiences to a hook (3000 entries: 3 to 9 ms a query). 4 tests |
@@ -97,8 +97,8 @@ Servers are listed in `~/.config/mxp/servers.toml` (or `$MXP_CONFIG`); state in 
 (or `$MXP_STATE`).
 
 Cost of the gateway itself, measured on a 12-core machine: the idle daemon holds 8 MB and 4 threads (two tokio
-workers; 12 workers meant 14 threads), each client session another 6 MB, and the four tools take 1,704 bytes of
-`tools/list`. A warm call adds about 5 ms over the server's own time; 16 parallel calls to one server ran at 206 calls/s,
+workers; 12 workers meant 14 threads), each client session another 6 MB, and the four tools take 1,749 bytes of
+`tools/list` (measured after the optional `agent` field was added to `call`). A warm call adds about 5 ms over the server's own time; 16 parallel calls to one server ran at 206 calls/s,
 the limit of that server, not of the daemon.
 A call whose arguments do not fit the tool comes back with the tool's signature behind the error, so the next try
 needs no `describe`.
@@ -106,6 +106,9 @@ needs no `describe`.
 ```toml
 [rest]
 listen = "127.0.0.1:9191"      # "off" to disable
+
+[gate]
+agents = "log"                 # "off", "log" (default) or "require": see Agents and the gate
 
 [[server]]
 name = "codemode"
@@ -148,6 +151,7 @@ loopback address (DNS rebinding) and a foreign Origin is refused.
 Routes: `/v1/status`, `/v1/doctor`, `/v1/readyz` (503 while a server is hung or dead), `/v1/calls` (last 300 calls: who, how
 long, how big, the error, and a shortened form of the arguments and of the first line of the answer; every failure
 carries `[req N]`), `/v1/sessions` (who called, from which client and project), `/v1/audit` (the whole trail, see below),
+`/v1/agents` (GET the registry, POST to register, `POST /v1/agents/{uuid}/end`; see Agents and the gate),
 `/v1/heatmap`, `/v1/catalog`, `/v1/search`,
 `/v1/describe`, `POST /v1/call`, `POST /v1/servers/{name}/start` and `/stop`, `/v1/events` (SSE).
 
@@ -175,17 +179,90 @@ gets a 401 and reloads itself once. A page load by another local process also st
 open as the loopback port; see [docs/PHONE.md](docs/PHONE.md) for what that means for remote access.
 
 **Audit trail** (`crates/mxp-core/src/audit.rs`): one JSON line per call in `audit.jsonl` of the state dir (mode 0600),
-kept across restarts and across sessions: time, server, tool, milliseconds, ok, session, client, project, the arguments and
-the first line of the answer. Both are cut (arguments to 220 characters, the answer to 200) and a value under a key named
+kept across restarts and across sessions: time, server, tool, milliseconds, ok, session, pid, agent and agent_state, client,
+project, the arguments and the first line of the answer. Both are cut (arguments to 220 characters, the answer to 200) and a value under a key named
 token, secret, password, apikey, authorization, credential or private_key is stored as `***`; the full arguments and
 results are not stored, but what is stored can still contain what a caller put in a short, unnamed value, so treat the file
 like a shell history. At 8 MB the file is moved aside as `audit-<time>.jsonl`; nothing is deleted. `GET /v1/audit` takes
 `limit` (default 100, at most 500), `before` and `after` (the `t` of a row, in ms), `session`, `q` (text) and `failed`;
 it reads the files from their end in 64 KB blocks, so a poll for new rows reads one block, not the file.
 
+## Agents and the gate
+
+Why: a gateway process is one per client session, and every agent that session starts (a Claude Code subagent, a second
+CLI pointed at the same config) calls through it, so the audit saw one caller. Now each agent can have its own UUID.
+
+**Model.** The daemon keeps a registry (`crates/mxp-core/src/agents.rs`): in memory and in `agents.json` of the state dir
+(mode 0600, written whole to a temp name and moved into place). An entry is a UUID v4 (16 bytes from `/dev/urandom`; if
+that cannot be read, no id is made), the session that registered it, the client name (claude, codex, qwen, kimi, any name
+up to 40 characters), a short task name (required), times and a call count. An ended entry stays listed 1 hour, marked
+ended; an entry with no call for 24 hours goes; at most 1,000 entries (the one unseen longest goes first). Counters are
+written to disk at most once a minute, register, end and expiry at once.
+
+**Using it.**
+- Tool `mxp.agents` (the daemon answers it itself, no child process; found by `search` like any tool; the server name `mxp`
+  is reserved in the config): `action=register task="review the diff" [client=codex] [session=...]` returns the UUID;
+  `action=list` shows the gate mode and the entries; `action=end uuid=...` retires one. The same over REST: `GET /v1/agents`,
+  `POST /v1/agents` (`{"task": "...", "client": "...", "session": "..."}`), `POST /v1/agents/{uuid}/end`.
+- The gateway tool `call` takes an optional `agent` field. It travels as the header `x-mxp-agent` (cut to visible ASCII,
+  40 characters, so it cannot add a header line). Session and client of a registration default to the caller's own.
+- `[gate] agents = "off" | "log" | "require"` in the daemon config (read again on a config reload):
+  `off` does not look at the id. `log` (default) lets every call through and marks it in the audit: `live`, `ended`,
+  `unknown` (sent, but not registered or expired, or not shaped like a UUID) or `missing`. `require` refuses a call whose
+  id is not live with HTTP 403 and a message that says how to register; the refusal is itself an audit line. `mxp.agents`
+  is never refused, since that is how an id is got.
+- The session id of a gateway is now a random UUID drawn at its start (it was the process id, which is reused and says
+  nothing after a restart); the process id travels as `x-mxp-pid` and shows next to it for debugging.
+- Where the id shows: audit lines and `GET /v1/audit` (`agent`, `agent_state`, `session`, `pid`; `q` also searches the agent),
+  `GET /v1/calls`, `GET /v1/sessions` (`pid`, `last_agent`), `status` (the gate mode, then every live agent with its client,
+  task and call count) and the dashboard (an `agent` column in Audit with the first 8 characters, the whole id on hover, and
+  the state when it is not `live`; session and agent columns in Sessions). mem0 and the other servers are unchanged.
+
+**Limits, to be read before relying on it.**
+- The UUID is a label the caller states, not proof. An agent that knows another agent's UUID (`mxp.agents action=list`
+  shows them all) can send it. The record of an agent is found by its exact UUID only, never by the session header, so a
+  forged `x-mxp-session` cannot move or read another agent's record (a test sends agent A's id with agent B's session: only A
+  counts a call); but nothing binds an id to the process that registered it.
+- The gate runs on calls that arrive with the REST token and are not made by a trusted child. The dashboard (cookie) is not
+  turned away, and a call that codemode makes from inside a `codemode.run` is already inside a gated call, so it is
+  attributed to the run's server, not to the agent. A script that calls REST with the token and no headers is a caller
+  with no id: in `require` it is refused like any other. A gateway started with `MXP_INPROCESS=1` has no identity and no gate.
+- The wall is the sandbox and the block list that comes next (docs/ROADMAP.md, row Block list), which can target an agent
+  UUID. This step names callers; it blocks nothing by itself except in `require`, and `require` only turns away honest
+  forgetfulness.
+
+**Per client (read in docs, 2026-12-24; the Codex, Qwen Code and Kimi answers come from DeepWiki summaries of the sources,
+not from running those clients).**
+- Claude Code: checked in docs: stdio servers in `.mcp.json` take `env` and `${VAR}` / `${VAR:-default}` expansion in
+  `command`, `args`, `env`, `url`, `headers`
+  ([MCP](https://code.claude.com/docs/en/mcp)); a subagent's `mcpServers` entry given by name reuses the parent session's
+  connection ([subagents](https://code.claude.com/docs/en/sub-agents)), which is why subagents share one gateway and one
+  session. NOT CHECKED: whether Claude Code puts a session or subagent id into the `_meta` of an MCP `tools/call`; a DeepWiki
+  question to `anthropics/claude-code` found no evidence either way
+  ([answer](https://deepwiki.com/search/ff49ffa9-c368-4ed9-ab2b-0a9c2baac42c)). Until it is, the `agent` field is the way.
+- Codex: stdio servers take `env` and `env_vars` in `[mcp_servers.NAME]`; headers are for HTTP servers only; Codex attaches
+  thread and session ids to the MCP request `_meta` of tool calls, no subagent id
+  ([answer](https://deepwiki.com/search/5dd07296-fd32-4c18-9410-f3548c5d2c9e)). The gateway does not read `_meta` yet.
+- Qwen Code: stdio servers take `env` with `$VAR` / `${VAR}`; `headers` are for HTTP and SSE only; for some stdio clients with
+  invocation context on it adds `_meta["qwen-code/invocation"]` with a session id and prompt id, no subagent id
+  ([answer](https://deepwiki.com/search/8e3181a9-025b-4bae-9ef8-c0486d9cbb76)). NOT CHECKED: whether the clients it makes for
+  a config entry like ours have that on.
+- Kimi (`kimi-cli`): `~/.kimi/mcp.json` or `kimi mcp add --env KEY=VALUE`, `--mcp-config-file`; headers for HTTP only; the call
+  site passes no session id, subagent id or `_meta`
+  ([answer](https://deepwiki.com/search/bedfe4f5-a62b-4a41-b658-8c5309b02e6d)). NOT CHECKED: Kimi Code, the product, as
+  opposed to this CLI.
+- So all four can pass an env var to a stdio server, and none was shown to name a subagent. The gateway does not read an agent
+  id from its environment yet (an env var is per process, so it would name a session, not a subagent); a follow-up could read
+  `MXP_AGENT` at start, and `_meta` ids from Codex and Qwen Code as the session label.
+
 ## Checked
 
 By real runs over stdio, debug build:
+
+- agent gate, over a real daemon (loopback port 19291, temp state dir, `[gate] agents = "require"`) and two stdio gateway
+  sessions: a call with no id was refused with the register message, `mxp.agents register` worked without one, the second
+  session got its own random session UUID and its call with the id passed the gate (`no server "forge"`, past the gate), an
+  unknown id on `mxp.agents list` was marked `unknown`, `agents.json` was mode 600, `status` listed the live agent.
 
 - gateway tool list is 4 tools, 1811 bytes; first `search` indexes a cold server in ~15 ms; a warm call ~20 ms;
   a cold start ~7 ms.

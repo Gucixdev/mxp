@@ -216,19 +216,58 @@ async fn describe(State(a): State<App>, Query(q): Query<DescribeQ>) -> Response 
     }
 }
 
-/// The session a gateway speaks for, from its headers; a request without them (the dashboard) has none.
+/// The caller a request speaks for, from its headers: the gateway's session, process id, client and project, and the
+/// agent id the call carries. A request without any of them (the dashboard) has none. The agent id is only what the
+/// caller wrote; the daemon looks it up by its exact value and never by the session.
 fn who(h: &HeaderMap) -> Option<Who> {
     let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(Who::clean).unwrap_or_default();
-    let id = get("x-mxp-session");
-    (!id.is_empty()).then(|| Who { id, client: get("x-mxp-client"), project: get("x-mxp-project") })
+    let w = Who { id: get("x-mxp-session"), client: get("x-mxp-client"), project: get("x-mxp-project"), pid: get("x-mxp-pid"), agent: get("x-mxp-agent"), agent_state: String::new() };
+    (!w.id.is_empty() || !w.agent.is_empty()).then_some(w)
 }
 
 async fn call(State(a): State<App>, h: HeaderMap, Json(b): Json<CallBody>) -> Response {
     let args = if b.args.is_null() { json!({}) } else { b.args };
     let via = h.get("x-mxp-token").and_then(|v| v.to_str().ok()).and_then(|p| presented(p, &a.token)).flatten();
-    match a.hub.call_via(via, who(&h).as_ref(), &b.tool, args, b.timeout_s).await {
+    let mut caller = who(&h);
+    // The gate is for what comes in with the token and speaks for itself: a gateway, a script. The dashboard (cookie)
+    // is a person at a page, and a trusted child (`token.name`) is inside a call that was gated already.
+    if h.contains_key("x-mxp-token") && via.is_none() {
+        caller = match a.hub.gate(caller.as_ref(), &b.tool) {
+            Ok(c) => c,
+            Err(e) => return err(StatusCode::FORBIDDEN, e),
+        };
+    }
+    match a.hub.call_via(via, caller.as_ref(), &b.tool, args, b.timeout_s).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+async fn agents(State(a): State<App>) -> Json<Value> {
+    Json(a.hub.agents_json())
+}
+
+#[derive(Deserialize, Default)]
+struct AgentBody {
+    task: Option<String>,
+    client: Option<String>,
+    session: Option<String>,
+}
+
+/// Register an agent. Session and client default to the headers of the request, as they do for the tool.
+async fn agent_register(State(a): State<App>, h: HeaderMap, Json(b): Json<AgentBody>) -> Response {
+    let w = who(&h).unwrap_or_default();
+    let pick = |given: Option<String>, own: &str| given.filter(|g| !g.trim().is_empty()).unwrap_or_else(|| own.to_string());
+    match a.hub.agents.register(&pick(b.session, &w.id), &pick(b.client, &w.client), b.task.as_deref().unwrap_or(""), crate::stats::now()) {
+        Ok(ag) => Json(json!({"agent": ag})).into_response(),
+        Err(e) => err(StatusCode::UNPROCESSABLE_ENTITY, e),
+    }
+}
+
+async fn agent_end(State(a): State<App>, Path(uuid): Path<String>) -> Response {
+    match a.hub.agents.end(&uuid, crate::stats::now()) {
+        Some(ag) => Json(json!({"ended": ag})).into_response(),
+        None => err(StatusCode::NOT_FOUND, "no agent is registered under that uuid (it may have expired)".into()),
     }
 }
 
@@ -330,6 +369,8 @@ fn router(app: App) -> Router {
         .route("/v1/doctor", get(doctor))
         .route("/v1/calls", get(calls))
         .route("/v1/sessions", get(sessions))
+        .route("/v1/agents", get(agents).post(agent_register))
+        .route("/v1/agents/{uuid}/end", post(agent_end))
         .route("/v1/audit", get(audit))
         .route("/v1/heatmap", get(heatmap))
         .route("/v1/catalog", get(catalog))
@@ -447,8 +488,12 @@ mod tests {
 
     /// A daemon on a free loopback port with an empty config and its own state dir; returns the port.
     async fn up() -> u16 {
+        up_with(Config::default()).await
+    }
+
+    async fn up_with(cfg: Config) -> u16 {
         let dir = std::env::temp_dir().join(format!("mxp-rest-{}-{}", std::process::id(), random_token()));
-        let hub = Hub::new(Config::default(), dir);
+        let hub = Hub::new(cfg, dir);
         let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = l.local_addr().unwrap().port();
         let app = App::new(hub, token(), port);
@@ -482,9 +527,13 @@ mod tests {
 
     /// One HTTP/1.1 request on the wire; `extra` is whole header lines ending in CRLF.
     async fn http(port: u16, method: &str, path: &str, host: &str, extra: &str) -> Reply {
+        http_body(port, method, path, host, extra, "").await
+    }
+
+    async fn http_body(port: u16, method: &str, path: &str, host: &str, extra: &str, body: &str) -> Reply {
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let host = host.replace("PORT", &port.to_string());
-        let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n");
+        let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         s.write_all(req.as_bytes()).await.unwrap();
         let mut raw = Vec::new();
         s.read_to_end(&mut raw).await.unwrap();
@@ -608,5 +657,93 @@ mod tests {
         let r = http(port, "GET", "/v1/status", HOST, &format!("Cookie: {cookie}\r\nx-mxp-token: nope\r\n")).await;
         assert_eq!(r.code, 401, "a wrong token is not rescued by a cookie");
         assert_eq!(http(port, "GET", "/v1/status", "evil.example", &format!("x-mxp-token: {t}\r\n")).await.code, 403, "Host is checked for the token too");
+    }
+
+    #[test]
+    fn who_reads_session_client_project_pid_and_agent() {
+        let mut h = HeaderMap::new();
+        assert_eq!(who(&h), None);
+        h.insert("x-mxp-session", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap());
+        h.insert("x-mxp-client", "codex".parse().unwrap());
+        h.insert("x-mxp-pid", "4242".parse().unwrap());
+        h.insert("x-mxp-agent", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap());
+        let w = who(&h).unwrap();
+        assert_eq!((w.id.len(), w.client.as_str(), w.pid.as_str(), w.agent.as_str()), (36, "codex", "4242", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"));
+        let mut only = HeaderMap::new();
+        only.insert("x-mxp-agent", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap());
+        assert_eq!(who(&only).map(|w| w.agent), Some("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string()), "an id without a session is still a caller");
+    }
+
+    fn gate_cfg(mode: crate::config::AgentMode) -> Config {
+        let mut c = Config::default();
+        c.gate.agents = mode;
+        c
+    }
+
+    #[tokio::test]
+    async fn agents_are_registered_listed_and_ended_over_rest() {
+        let port = up().await;
+        let t = format!("x-mxp-token: {}\r\n", token());
+        assert_eq!(http(port, "GET", "/v1/agents", HOST, "").await.code, 401, "a credential is needed");
+        let r = http(port, "GET", "/v1/agents", HOST, &t).await;
+        assert_eq!(r.code, 200);
+        let v: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!((v["mode"].as_str(), v["agents"].as_array().map(|a| a.len())), (Some("log"), Some(0)), "{v}");
+        let sess = "x-mxp-session: s-reg\r\nx-mxp-client: codex\r\n";
+        let r = http_body(port, "POST", "/v1/agents", HOST, &format!("{t}{sess}"), r#"{"task":"review the diff"}"#).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        let v: Value = serde_json::from_str(&r.body).unwrap();
+        let id = v["agent"]["uuid"].as_str().unwrap().to_string();
+        assert_eq!((v["agent"]["client"].as_str(), v["agent"]["session"].as_str(), v["agent"]["task"].as_str()), (Some("codex"), Some("s-reg"), Some("review the diff")));
+        assert_eq!(http_body(port, "POST", "/v1/agents", HOST, &t, "{}").await.code, 422, "a task name is required");
+        let r = http(port, "GET", "/v1/agents", HOST, &t).await;
+        assert!(r.body.contains(&id));
+        let r = http(port, "POST", &format!("/v1/agents/{id}/end"), HOST, &t).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        assert_eq!(http(port, "POST", "/v1/agents/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/end", HOST, &t).await.code, 404);
+        let r = http(port, "GET", "/v1/agents", HOST, &t).await;
+        let v: Value = serde_json::from_str(&r.body).unwrap();
+        assert!(v["agents"][0]["ended"].is_number(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn require_refuses_over_rest_and_a_live_id_passes_the_gate() {
+        let port = up_with(gate_cfg(crate::config::AgentMode::Require)).await;
+        let t = format!("x-mxp-token: {}\r\n", token());
+        let call = r#"{"tool":"nosuch.tool","args":{}}"#;
+        let r = http_body(port, "POST", "/v1/call", HOST, &format!("{t}x-mxp-session: s1\r\n"), call).await;
+        assert_eq!(r.code, 403, "{}", r.body);
+        assert!(r.body.contains("mxp.agents") && r.body.contains("register"), "the refusal says how to register: {}", r.body);
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &t, call).await.code, 403, "no session header, no id: refused too");
+        let r = http_body(port, "POST", "/v1/call", HOST, &format!("{t}x-mxp-session: s1\r\nx-mxp-agent: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\r\n"), call).await;
+        assert_eq!(r.code, 403, "an unknown id: {}", r.body);
+        let r = http_body(port, "POST", "/v1/call", HOST, &format!("{t}x-mxp-session: s1\r\n"), r#"{"tool":"mxp.agents","args":{"action":"register","task":"t"}}"#).await;
+        assert_eq!(r.code, 200, "registering needs no id: {}", r.body);
+        let said: Value = serde_json::from_str(r.body.trim()).unwrap();
+        let id = serde_json::from_str::<Value>(said["content"][0]["text"].as_str().unwrap()).unwrap()["agent"]["uuid"].as_str().unwrap().to_string();
+        let h = format!("{t}x-mxp-session: s1\r\nx-mxp-agent: {id}\r\n");
+        let r = http_body(port, "POST", "/v1/call", HOST, &h, call).await;
+        assert_eq!(r.code, 502, "past the gate, then no such server: {}", r.body);
+        let r = http_body(port, "POST", "/v1/call", HOST, &h, r#"{"tool":"mxp.agents","args":{"action":"list"}}"#).await;
+        assert_eq!(r.code, 200);
+        let r = http(port, "GET", "/v1/calls", HOST, &t).await;
+        let v: Value = serde_json::from_str(&r.body).unwrap();
+        assert_eq!((v[0]["agent"].as_str(), v[0]["agent_state"].as_str()), (Some(id.as_str()), Some("live")), "the activity view carries the id: {v}");
+        let r = http(port, "GET", "/v1/audit", HOST, &t).await;
+        assert!(r.body.contains(&id), "and the audit");
+        let r = http(port, "GET", "/v1/status.txt", HOST, &t).await;
+        assert!(r.body.contains(&id), "and status: {}", r.body);
+        // the dashboard (cookie, no token) is not a gateway: it is not turned away
+        let (cookie, csrf) = load(port).await;
+        let r = http_body(port, "POST", "/v1/call", HOST, &format!("Cookie: {cookie}\r\n{}x-mxp-csrf: {csrf}\r\n", origin(port)), call).await;
+        assert_eq!(r.code, 502, "the page's own calls pass: {}", r.body);
+    }
+
+    #[tokio::test]
+    async fn the_page_has_an_agent_column() {
+        let port = up().await;
+        let r = http(port, "GET", "/", HOST, "").await;
+        assert!(r.body.contains("<th>agent"), "the activity list shows the agent");
+        assert!(!r.body.contains(&token()));
     }
 }

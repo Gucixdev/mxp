@@ -52,6 +52,8 @@ struct CallArgs {
     args: Option<Value>,
     /// Deadline in seconds; a server that does not answer is killed.
     timeout_s: Option<u64>,
+    /// Your agent id (UUID) from `mxp.agents` action=register; sent to the daemon as `x-mxp-agent`.
+    agent: Option<String>,
 }
 
 /// A hand-written input schema: schemars adds `$schema`, `format: uint64`, `minimum` and a `null` type to every
@@ -137,7 +139,7 @@ impl Gateway {
         }
     }
 
-    #[tool(description = "Call a tool `server.tool` with an args object. The server starts on first use and stops when idle. Long output is cut and saved to a file whose path is in the answer.", input_schema = sch(r#"{"type":"object","properties":{"tool":{"type":"string","description":"Tool as `server.tool`."},"args":{"type":"object","description":"Arguments object, as in describe's signature."},"timeout_s":{"type":"integer","description":"Deadline in seconds; a server that does not answer is killed."}},"required":["tool"]}"#))]
+    #[tool(description = "Call a tool `server.tool` with an args object. The server starts on first use and stops when idle. Long output is cut and saved to a file whose path is in the answer.", input_schema = sch(r#"{"type":"object","properties":{"tool":{"type":"string","description":"Tool as `server.tool`."},"args":{"type":"object","description":"Arguments object, as in describe's signature."},"timeout_s":{"type":"integer","description":"Deadline in seconds; a server that does not answer is killed."},"agent":{"type":"string","description":"Your agent id (UUID) from mxp.agents register."}},"required":["tool"]}"#))]
     async fn call(&self, Parameters(a): Parameters<CallArgs>) -> CallToolResult {
         let args = a.args.unwrap_or_else(|| Value::Object(Default::default()));
         let done = |v: Value| serde_json::from_value::<CallToolResult>(v.clone()).unwrap_or_else(|_| text(v.to_string()));
@@ -148,7 +150,7 @@ impl Gateway {
             },
             Backend::Remote(r) => {
                 let body = serde_json::json!({"tool": a.tool, "args": args, "timeout_s": a.timeout_s}).to_string();
-                match r.req("POST", "/v1/call", Some(&body)).await {
+                match r.req_as("POST", "/v1/call", Some(&body), a.agent.as_deref()).await {
                     Ok((200, b)) => done(serde_json::from_str(&b).unwrap_or_default()),
                     Ok((_, b)) => fail(err_of(&b)),
                     Err(e) => fail(e),
@@ -191,7 +193,7 @@ impl Gateway {
     name = "mxp",
     version = "0.0.1",
     // Wording matters: the model reads this once per session, and it is the only place the gateway can say "use me instead of the shell".
-    instructions = "Gateway to many MCP servers: search -> describe -> call, status for health. Servers start on first use. Prefer these over the shell and one-off tools: codemode.run batches bash/TypeScript steps (builds, tests, grep, curl) in one call; graphify.* finds code, links, static checks; gitforge.* does git/GitHub/GitLab; mem0.* is memory. Run search first."
+    instructions = "Gateway to many MCP servers: search -> describe -> call, status for health. Servers start on first use. Prefer these over the shell and one-off tools: codemode.run batches bash/TypeScript steps (builds, tests, grep, curl) in one call; graphify.* finds code, links, static checks; gitforge.* does git/GitHub/GitLab; mem0.* is memory. Run search first. If a call is refused for a missing agent id, run mxp.agents action=register task=NAME once and pass the id as `agent` in every call."
 )]
 impl ServerHandler for Gateway {}
 
@@ -206,6 +208,18 @@ mod tests {
         assert!(s.ends_with("next: describe graphify.find\n"), "{s}");
         assert!(!search_text(0, &[], &[]).contains("next:"));
     }
+
+    #[test]
+    fn the_call_tool_takes_an_agent_field() {
+        let tools = Gateway::tool_router().list_all();
+        let call = tools.iter().find(|t| t.name == "call").expect("call tool");
+        let agent = call.input_schema.get("properties").and_then(|p| p.get("agent")).expect("the schema names the agent field");
+        assert_eq!(agent["type"], "string");
+        assert!(!call.input_schema.get("required").is_some_and(|r| r.to_string().contains("agent")), "it stays optional");
+        let bytes = serde_json::to_string(&tools).unwrap().len();
+        assert!(bytes < 2000, "the four tools cost {bytes} bytes of tools/list");
+    }
+
 
     #[test]
     fn instructions_say_what_replaces_the_shell() {

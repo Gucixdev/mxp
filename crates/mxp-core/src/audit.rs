@@ -63,7 +63,7 @@ impl Audit {
                 if t >= before || (only_failed && v["ok"] == true) || (!session.is_empty() && v["session"] != session) {
                     continue;
                 }
-                if !q.is_empty() && !["tool", "server", "args", "out", "project", "client"].iter().any(|k| v[*k].as_str().is_some_and(|s| s.to_lowercase().contains(&q))) {
+                if !q.is_empty() && !["tool", "server", "args", "out", "project", "client", "agent"].iter().any(|k| v[*k].as_str().is_some_and(|s| s.to_lowercase().contains(&q))) {
                     continue;
                 }
                 out.push(v);

@@ -8,7 +8,7 @@ use nucleo_matcher::{Config as MConfig, Matcher};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::config::{ServerCfg, fnv};
+use crate::config::{BUILTIN, ServerCfg, fnv};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ToolEntry {
@@ -115,6 +115,22 @@ pub fn manifest_tools(cfg: &ServerCfg) -> Vec<Value> {
     list.into_iter().filter(|t| t.get("name").and_then(|n| n.as_str()).is_some()).collect()
 }
 
+/// The tools of the server `mxp`, which the daemon answers itself (see `Hub::call_builtin`).
+pub fn builtin_entries() -> Vec<ToolEntry> {
+    let t = json!({
+        "name": "agents",
+        "description": "Agent ids. register (task, optional client and session) returns a UUID to pass as the `agent` field of mxp calls; list shows the live agents and the gate mode; end (uuid) retires one. An id is a label in the audit, not proof of who you are.",
+        "inputSchema": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["register", "list", "end"]},
+            "task": {"type": "string", "description": "register: a few words on what this agent does (required)."},
+            "client": {"type": "string", "description": "register: claude, codex, qwen, kimi ... (default: the caller's program)."},
+            "session": {"type": "string", "description": "register: the parent session (default: the caller's)."},
+            "uuid": {"type": "string", "description": "end: the id to retire."}
+        }, "required": ["action"]}
+    });
+    vec![ToolEntry { name: "agents".into(), about: about_of(&t), tool: Some(t) }]
+}
+
 /// What a cold server shows: the `tools` hints of the config, then the manifest file (full schemas).
 fn hints(c: &ServerCfg) -> Vec<ToolEntry> {
     let mut v: Vec<ToolEntry> = manifest_tools(c).into_iter().map(|t| ToolEntry { name: t["name"].as_str().unwrap_or_default().to_string(), about: about_of(&t), tool: Some(t) }).collect();
@@ -142,12 +158,13 @@ impl Catalog {
             };
             servers.insert(c.name.clone(), st);
         }
+        servers.insert(BUILTIN.to_string(), ServerTools { key: 0, indexed: true, tools: builtin_entries() });
         Self { servers, path: path.to_path_buf() }
     }
 
     /// After a config reload: forget servers that are gone, add hints for new or changed ones, keep the rest.
     pub fn sync(&mut self, cfgs: &[ServerCfg]) {
-        self.servers.retain(|k, _| cfgs.iter().any(|c| &c.name == k));
+        self.servers.retain(|k, _| k == BUILTIN || cfgs.iter().any(|c| &c.name == k));
         for c in cfgs {
             let key = cache_key(c);
             if self.servers.get(&c.name).is_some_and(|d| d.key == key) {
