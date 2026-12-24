@@ -23,7 +23,7 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 | Everything through codemode | running | User, 2026-12-24 (asked five times): builds, tests, greps and reads go through `codemode.run` and the MXP servers, not plain shell. Shell only for git push, the daemon wrapper and what MXP cannot do. A prefer-MXP hook (below) would enforce it. |
 | graphify to llmwiki seed | ready | DeepWiki-style pages from the code graph, as a codemode snippet: one page per folder with links to symbols. llmwiki is empty today. |
 | Backbone ideas from dcc-mcp-core | ready | Done: `next: describe <tool>` line after search, instructions that name codemode, graphify, forge, mem0. Open: long calls with progress and resume (crate `dcc-mcp-job`), skill lint, semantic search; sizes come with the teardown. |
-| Prefer-MXP hook | waiting | A PreToolUse hook that tells the model to use codemode or graphify when it reaches for grep, cat, find, curl or cargo in Bash. Needs the user's yes to touch client settings (same as recall.sh). |
+| Prefer-MXP hook | running | Wired 2026-12-24 on the user's word ("it should nag you when you use raw tools or Bash too"): `hooks/prefer-mxp` in `~/.claude/settings.json`, non-blocking, log in `~/.local/state/mxp/nudges.log`. Open: read the log after a few sessions and tune the rules (too noisy or too quiet), add a count to the dashboard. |
 
 ## P2 - soon
 
