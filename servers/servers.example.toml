@@ -42,29 +42,13 @@ idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/MAIN/external/tools.json"
 
 [[server]]
-name = "markitdown"
-command = "/path/to/mxp/target/release/markitdown"
-about = "files, web pages and videos to Markdown: convert (Microsoft's Python markitdown), video (yt-dlp: chapters and transcript)"
-tier = "trusted"
-idle_s = 120
-manifest = "/path/to/mxp/crates/adapters/markitdown/tools.json"
-
-[[server]]
 name = "mediactx"
 command = "uv"
 args = ["run", "--script", "/path/to/mxp/crates/adapters/mediactx/mediactx.py"]
-about = "images, video/audio, meshes, fonts, OpenSCAD and Blender (bpy) in one server: probe, image, video, frames, mesh, font, scad, blender; each takes a whole pipeline"
+about = "documents, web pages and videos to Markdown (read), library docs (docs), SPDX licences (license), images, video, meshes, fonts (probe, edit), OpenSCAD and Blender (make)"
 tier = "trusted"
 idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/mediactx/tools.json"
-
-[[server]]
-name = "refs"
-command = "/path/to/mxp/target/release/refs"
-about = "outside references: library docs from Context7 (queries leave the machine) and SPDX license data (lookup, check, choose, compat, text)"
-tier = "trusted"
-idle_s = 120
-manifest = "/path/to/mxp/crates/adapters/refs/tools.json"
 
 [[server]]
 name = "llmwiki"
@@ -73,3 +57,11 @@ about = "a wiki of Markdown pages the model keeps up to date (Karpathy's LLM wik
 tier = "trusted"
 idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/MAIN/llmwiki/tools.json"
+
+[[server]]
+name = "forge"
+command = "/path/to/mxp/target/release/forge"
+about = "git, GitHub and GitLab: repo, blame, find, forge (issues, PRs, CI), change (writes need confirm=true), grab"
+tier = "trusted"
+idle_s = 120
+manifest = "/path/to/mxp/crates/adapters/gitlab/tools.json"
