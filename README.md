@@ -15,6 +15,8 @@ start on first use, stop when idle, and are watched for hangs.
 | `crates/adapters/mediactx` | works: one Python server (single file, `uv run --script`) for media, each tool takes a whole pipeline: `probe` (image, video/audio, mesh, font), `image` (Pillow steps), `video` (ffmpeg: cut, scale, fps, speed, audio), `frames` (stills from a video through PyAV), `mesh` (trimesh, assimp CLI for the rest), `font` (fontTools subset), `scad` (OpenSCAD CLI), `blender` (headless bpy in a child, fetched on first use); libraries load on first use |
 | `crates/adapters/refs` | works, two kinds of outside reference in one server. `resolve` (library name to Context7 id) and `docs` (current docs and examples for one question) are a small client of the hosted Context7 API (`/v2/libs/search`, `/v2/context`; the index is not open source, so nothing is indexed locally; the query leaves the machine; `CONTEXT7_API_KEY` raises the rate limit, `CONTEXT7_API_URL` points at another compatible API; HTTP through `curl`). `license` is offline: the SPDX list (740 ids and 86 exceptions, embedded) with `action` lookup, search (words, family, OSI), check (validate and normalize an SPDX expression), choose (a license for your own code from a few answers), compat (can inbound code go into my license; yes/no/check with the reason; static or process linking) and text (the LICENSE text with holder and year, fetched once from spdx/license-list-data, only the id leaves the machine). The family and compatibility rules are written by hand: a quick check, not legal advice |
 
+Each adapter has its own README with a real example, the tool list and the limits: [graphify](crates/adapters/MAIN/graphify/README.md), [codemode](crates/adapters/MAIN/codemode/README.md), [mem0](crates/adapters/MAIN/mem0/README.md), [llmwiki](crates/adapters/MAIN/llmwiki/README.md), [external](crates/adapters/MAIN/external/README.md), [markitdown](crates/adapters/markitdown/README.md), [mediactx](crates/adapters/mediactx/README.md), [refs](crates/adapters/refs/README.md).
+
 Build: `cargo build --release`. Every binary speaks MCP on stdio.
 
 ## Gateway
@@ -135,5 +137,4 @@ Secrets in code (known token shapes, `password = "..."`-style assignments, long 
 - Accuracy limits: names are matched, not type-checked, inside one language family; a name with more than 3 candidates
   is skipped; `receiver.method()` matches by name only (`conf = name`); C# namespaces and Ruby/PHP autoloading do not
   map to files, so imports there link only when the path names a file. A call that has several candidates in the same
-  folder tree goes to the nearest one (`conf = near`). Not covered: Swift, Scala, YAML/JSON/TOML; no type inference, no
-  macro expansion.
+  folder tree goes to the nearest one (`conf = near`). No type inference, no macro expansion.
