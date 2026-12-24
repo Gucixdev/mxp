@@ -1,6 +1,6 @@
 # omniapi
 
-Plan and status of the TypeScript rewrite of the Python server `openapi` (repository Gucixdev/openapi, 38 tools,
+Plan and status of the TypeScript rewrite of the Python server `openapi` (repository Gucixdev/openapi, 18 tools: models, media, REST bridge, graphics starters; no services,
 3.5 s cold start). `omniapi` is a library inside codemode: scripts call `omni.llm.ask(...)` instead of an MCP tool.
 The old folder `crates/adapters/openapi` is now `crates/adapters/omniapi` and keeps the manifest of the old server
 until the user switches that server off.
@@ -16,17 +16,10 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 |---|---|---|
 | ask, council, best, list_models | `adapters.models.ask`, `council`, `best`, `list` (free providers, 6 rows); `omni.llm.ask`, `council`, `models`, `providers` (every provider) | `adapters.models`: failover over groq, gemini, openrouter, sambanova, cerebras, nvidia in table order, per-call timeout, answer cap with a `[cut: ...]` footer, question checked by `privacy.ts`. `omni.llm`: every provider that has a key or needs none; 180 rows in `providers.json`. |
 | research | `adapters.models.research` | `adapters.websearch.search`, then one `ask` over the snippets with `[n]` citations; if the search fails it asks alone and says so. The old search-grounded alternative stays: `omni.llm.ask({model: "perplexity"})`. |
-| gmail_search/read/draft/send | `adapters.gmail.*` | OAuth refresh happens on the host side. |
-| outlook_search/read/draft/send | `adapters.outlook.*` | Same. |
 | (new, no openapi tool) slack, Google calendar/drive/docs/sheets, Microsoft calendar/OneDrive | `adapters.slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive` | Reads first (search, list, read); writes are plans until `confirm: true`. Same Google and Microsoft variables as gmail and outlook; `SLACK_TOKEN`. Fake servers only. See `crates/adapters/MAIN/codemode/adapters/README.md`. |
 | (new, no openapi tool) gitforge | `tools.gitforge.*` (not an adapter) | gitforge is its own gateway server; a script calls it through the run's bridge (`tools.gitforge.repo({action: "log", path})`). It was a codemode adapter `forge` for a day and was removed by the user on 2026-12-24. See "From codemode" in `crates/adapters/gitlab/README.md`. |
-| obsidian_search/read/write | `adapters.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
-| notion_search/read/create | `adapters.notion.*` | |
-| hosting_plans/servers/create/delete | `adapters.hosting.*`, `adapters.hetzner` ... | Create and remove: Hetzner and DigitalOcean; Vultr and Linode read only. |
 | image, speak, transcribe | `omni.media.*` | Files go to `./omniapi-out/` in the run's folder. |
 | api, services | `omni.api(service, ...)` | The 20 `rest:*` rows left in `providers.json`. |
-| coderabbit | `adapters.coderabbit.get` | Read only, `/v1/` paths only (stricter than the old tool). |
-| jev | `adapters.jev.ask` | One POST to `/v1/systemone`; the request shape is from the Python code, not checked live. |
 | (new) web search | `adapters.websearch` | ddg (no key, scraping), searxng (self-hosted), brave (key). |
 | (moved) license | `adapters.license` | TypeScript port of the `license` tool of mediactx; the Python original is in `crates/adapters/MAIN/codemode/adapters/license/py`. |
 | (moved) docs | `adapters.context7` | The `docs` tool of mediactx (Context7 library docs); the Python original is in `crates/adapters/MAIN/codemode/adapters/context7/py`. |
