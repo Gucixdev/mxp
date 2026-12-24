@@ -75,6 +75,9 @@ fn search_text(total: usize, notes: &[String], hits: &[(String, String, String)]
     for (tool, about, state) in hits {
         s += &format!("{tool} - {about} [{state}]\n");
     }
+    if let Some((tool, _, _)) = hits.first() {
+        s += &format!("next: describe {tool}\n");
+    }
     s
 }
 
@@ -187,6 +190,28 @@ impl Gateway {
 #[tool_handler(
     name = "mxp",
     version = "0.0.1",
-    instructions = "Gateway to many MCP servers through 4 tools: search -> describe -> call, status for health. Servers start on first use."
+    // Wording matters: the model reads this once per session, and it is the only place the gateway can say "use me instead of the shell".
+    instructions = "Gateway to many MCP servers: search -> describe -> call, status for health. Servers start on first use. Prefer these over the shell and one-off tools: codemode.run batches bash/TypeScript steps (builds, tests, grep, curl) in one call; graphify.* finds code, links, static checks; forge.* does git/GitHub/GitLab; mem0.* is memory. Run search first."
 )]
 impl ServerHandler for Gateway {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_points_at_the_next_call() {
+        let hits = vec![("graphify.find".to_string(), "find symbols".to_string(), "ready".to_string())];
+        let s = search_text(1, &[], &hits);
+        assert!(s.ends_with("next: describe graphify.find\n"), "{s}");
+        assert!(!search_text(0, &[], &[]).contains("next:"));
+    }
+
+    #[test]
+    fn instructions_say_what_replaces_the_shell() {
+        let i = include_str!("gateway.rs").lines().find(|l| l.trim_start().starts_with("instructions = ")).expect("instructions line");
+        for w in ["codemode.run", "graphify", "forge", "mem0"] {
+            assert!(i.contains(w), "{w} missing: {i}");
+        }
+    }
+}
