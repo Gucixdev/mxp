@@ -636,6 +636,21 @@ impl Hub {
         self.sessions.lock().unwrap().json(now())
     }
 
+    /// The Sessions answer: the list, this daemon, the other hubs of the state folder (ports only), and when the list is
+    /// empty the reason. A session lives in the memory of the daemon that served the call, so an empty list on one
+    /// dashboard can mean the clients talk to another daemon.
+    pub fn sessions_view(&self, port: u16) -> Value {
+        let list = self.sessions_json();
+        let others = crate::daemon::other_daemons(&self.dir, std::process::id());
+        let ports = others.iter().map(|(_, p)| p.to_string()).collect::<Vec<_>>().join(", ");
+        let reason = match (list.as_array().is_some_and(|a| a.is_empty()), others.is_empty()) {
+            (false, _) => Value::Null,
+            (true, true) => json!(format!("no client has called through this daemon (port {port}) yet")),
+            (true, false) => json!(format!("no client connected to this daemon (port {port}); other daemons: {ports}")),
+        };
+        json!({"sessions": list, "daemon": {"pid": std::process::id(), "port": port}, "other_daemons": others.iter().map(|(pid, p)| json!({"pid": pid, "port": p})).collect::<Vec<_>>(), "reason": reason})
+    }
+
     /// Newest first.
     pub fn recent_calls(&self, limit: usize) -> Value {
         Value::Array(self.recent.lock().unwrap().iter().rev().take(limit).cloned().collect())

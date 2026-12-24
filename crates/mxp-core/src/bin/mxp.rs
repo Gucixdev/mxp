@@ -46,8 +46,8 @@ async fn main() -> anyhow::Result<()> {
         match daemon::lock_daemon(&dir) {
             Some(l) => Some(l),
             None => {
-                eprintln!("mxp: a daemon already runs");
-                return Ok(());
+                let held = daemon::live_rest(&dir).map(|(pid, port)| format!(" (pid {pid}, REST on port {port})")).unwrap_or_default();
+                anyhow::bail!("a daemon already runs for the state folder {}{held}; not starting a second one (two daemons would be two memories)", dir.display());
             }
         }
     } else {
@@ -57,7 +57,7 @@ async fn main() -> anyhow::Result<()> {
     let hub = Hub::new(cfg, dir);
     hub.watch_config(path.clone());
     hub.start_background();
-    if let Some(p) = rest::serve(hub.clone()).await {
+    if let Some(p) = rest::serve_as(hub.clone(), serve_only).await {
         eprintln!("mxp: REST on http://127.0.0.1:{p}/");
     }
     if serve_only {

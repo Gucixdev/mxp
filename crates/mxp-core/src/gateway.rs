@@ -144,7 +144,7 @@ impl Gateway {
         let args = a.args.unwrap_or_else(|| Value::Object(Default::default()));
         let done = |v: Value| serde_json::from_value::<CallToolResult>(v.clone()).unwrap_or_else(|_| text(v.to_string()));
         match &self.backend {
-            Backend::Local(hub) => match hub.call(&a.tool, args, a.timeout_s).await {
+            Backend::Local(hub) => match hub.call_as(Some(crate::daemon::local_who()), &a.tool, args, a.timeout_s).await {
                 Ok(v) => done(v),
                 Err(e) => fail(e),
             },
@@ -227,5 +227,18 @@ mod tests {
         for w in ["codemode.run", "graphify", "gitforge", "mem0"] {
             assert!(i.contains(w), "{w} missing: {i}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_call_through_an_in_process_gateway_is_a_session() {
+        let dir = std::env::temp_dir().join(format!("mxp-gw-{}", std::process::id()));
+        let hub = Hub::new(Default::default(), dir);
+        let g = Gateway { backend: Backend::Local(hub.clone()) };
+        let r = g.call(Parameters(CallArgs { tool: "mxp.rules".into(), args: None, timeout_s: None, agent: None })).await;
+        assert_ne!(r.is_error, Some(true), "{r:?}");
+        let v = hub.sessions_json();
+        let list = v.get("sessions").unwrap_or(&v).as_array().unwrap().clone();
+        assert_eq!(list.len(), 1, "the dashboard of this process lists the client that called: {v}");
+        assert_eq!(list[0]["pid"].as_str(), Some(std::process::id().to_string().as_str()), "{v}");
     }
 }

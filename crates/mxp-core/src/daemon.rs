@@ -31,6 +31,47 @@ fn info(dir: &Path) -> Option<(u32, u16, String)> {
     Some((v["pid"].as_u64()? as u32, u16::try_from(v["port"].as_u64()?).ok()?, v["token"].as_str()?.to_string()))
 }
 
+fn alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// The pid and port `rest.json` names, if that process still exists. The token in the file is not read out.
+pub fn live_rest(dir: &Path) -> Option<(u32, u16)> {
+    info(dir).filter(|(pid, _, _)| alive(*pid)).map(|(pid, port, _)| (pid, port))
+}
+
+/// Every hub of this state folder is told by one small file, `hub-<pid>.port` (the port, no token), so a dashboard can
+/// name the others. Files of processes that are gone are dropped here.
+pub fn announce(dir: &Path, port: u16) {
+    let _ = std::fs::create_dir_all(dir);
+    for (pid, _) in listed(dir) {
+        if !alive(pid) {
+            let _ = std::fs::remove_file(dir.join(format!("hub-{pid}.port")));
+        }
+    }
+    let _ = std::fs::write(dir.join(format!("hub-{}.port", std::process::id())), port.to_string());
+}
+
+fn listed(dir: &Path) -> Vec<(u32, u16)> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
+    rd.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let pid = name.strip_prefix("hub-")?.strip_suffix(".port")?.parse::<u32>().ok()?;
+            let port = std::fs::read_to_string(e.path()).ok()?.trim().parse::<u16>().ok()?;
+            Some((pid, port))
+        })
+        .collect()
+}
+
+/// Other live hubs on this state folder (pid, port) besides `own`: the one `rest.json` names and the announced ones.
+pub fn other_daemons(dir: &Path, own: u32) -> Vec<(u32, u16)> {
+    let mut v: Vec<(u32, u16)> = live_rest(dir).into_iter().chain(listed(dir).into_iter().filter(|(p, _)| alive(*p))).filter(|(p, _)| *p != own).collect();
+    v.sort_by_key(|(p, port)| (*port, *p));
+    v.dedup();
+    v
+}
+
 pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
@@ -127,13 +168,24 @@ pub fn lock_daemon(dir: &Path) -> Option<std::fs::File> {
 /// in. Names only, nothing from the conversation. If `/dev/urandom` cannot be read the session is `p<pid>-<nanos>`: a
 /// session label does not fail closed, only the agent ids do.
 fn identity() -> String {
+    let w = identity_who();
+    format!("x-mxp-session: {}\r\nx-mxp-pid: {}\r\nx-mxp-client: {}\r\nx-mxp-project: {}\r\n", w.id, w.pid, w.client, w.project)
+}
+
+/// This process as a caller: what a gateway that keeps its hub in-process reports for its own calls.
+pub fn local_who() -> &'static crate::activity::Who {
+    static W: std::sync::OnceLock<crate::activity::Who> = std::sync::OnceLock::new();
+    W.get_or_init(identity_who)
+}
+
+fn identity_who() -> crate::activity::Who {
     let ppid = std::fs::read_to_string("/proc/self/stat").ok().and_then(|s| s.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().nth(1).map(String::from))).unwrap_or_default();
     let client = std::fs::read_to_string(format!("/proc/{ppid}/comm")).unwrap_or_default();
     let project = std::env::current_dir().ok().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
     let c = crate::activity::Who::clean;
     let pid = std::process::id();
     let session = crate::agents::uuid_v4().unwrap_or_else(|| format!("p{pid}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
-    format!("x-mxp-session: {}\r\nx-mxp-pid: {pid}\r\nx-mxp-client: {}\r\nx-mxp-project: {}\r\n", c(&session), c(client.trim()), c(&project))
+    crate::activity::Who { id: c(&session), client: c(client.trim()), project: c(&project), pid: pid.to_string(), ..Default::default() }
 }
 
 /// The header line for an agent id a call carries, or nothing. The value is cut to plain visible ASCII (40 characters),

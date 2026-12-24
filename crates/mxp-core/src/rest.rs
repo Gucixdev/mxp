@@ -384,7 +384,7 @@ async fn audit(State(a): State<App>, axum::extract::Query(q): axum::extract::Que
 }
 
 async fn sessions(State(a): State<App>) -> Json<Value> {
-    Json(a.hub.sessions_json())
+    Json(a.hub.sessions_view(a.port))
 }
 
 async fn calls(State(a): State<App>) -> Json<Value> {
@@ -481,6 +481,11 @@ fn router(app: App) -> Router {
 
 /// Bind the first free port from the configured one, write `rest.json`, serve in the background.
 pub async fn serve(hub: Arc<Hub>) -> Option<u16> {
+    serve_as(hub, true).await
+}
+
+/// `serve`; `daemon` is true for the process that holds the daemon lock.
+pub async fn serve_as(hub: Arc<Hub>, daemon: bool) -> Option<u16> {
     let listen = hub.cfg().rest.listen.clone();
     if listen == "off" {
         return None;
@@ -505,10 +510,16 @@ pub async fn serve(hub: Arc<Hub>) -> Option<u16> {
     let info = json!({"pid": std::process::id(), "port": port, "token": *app.token}).to_string();
     let path = hub.dir.join("rest.json");
     let _ = std::fs::create_dir_all(&hub.dir);
-    if std::fs::write(&path, info).is_ok() {
+    // Only the daemon (it holds the lock) publishes itself over a live one: a hub kept in a client process must not
+    // become the address every other client reads.
+    let other = crate::daemon::live_rest(&hub.dir).filter(|(pid, _)| *pid != std::process::id());
+    if let (false, Some((pid, p))) = (daemon, other) {
+        eprintln!("mxp: the daemon (pid {pid}, port {p}) keeps rest.json; this hub on port {port} is not published");
+    } else if std::fs::write(&path, info).is_ok() {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
+    crate::daemon::announce(&hub.dir, port);
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
@@ -583,7 +594,10 @@ mod tests {
     }
 
     async fn up_with(cfg: Config) -> u16 {
-        let dir = std::env::temp_dir().join(format!("mxp-rest-{}-{}", std::process::id(), random_token()));
+        up_dir(cfg, std::env::temp_dir().join(format!("mxp-rest-{}-{}", std::process::id(), random_token()))).await
+    }
+
+    async fn up_dir(cfg: Config, dir: std::path::PathBuf) -> u16 {
         let hub = Hub::new(cfg, dir);
         let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = l.local_addr().unwrap().port();
@@ -971,5 +985,92 @@ mod tests {
         let js = &js[..js.find("// end rules tab").expect("and ends")];
         assert!(!js.contains("innerHTML"), "rows come from textContent, not from markup built out of data");
         assert!(!r.body.contains(&token()));
+    }
+
+    async fn sessions_of(port: u16) -> Value {
+        let r = http(port, "GET", "/v1/sessions", HOST, &format!("x-mxp-token: {}\r\n", token())).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        serde_json::from_str(&r.body).unwrap()
+    }
+
+    fn temp_state(n: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mxp-sess-{n}-{}-{}", std::process::id(), random_token()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    async fn free_port() -> u16 {
+        tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn a_call_with_session_headers_is_a_session_of_the_daemon_that_served_it() {
+        let (one, two) = (up().await, up().await);
+        let h = format!("x-mxp-token: {}\r\nx-mxp-session: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\r\nx-mxp-client: codex\r\nx-mxp-project: demo\r\nx-mxp-pid: 4242\r\n", token());
+        let r = http_body(one, "POST", "/v1/call", HOST, &h, r#"{"tool":"mxp.rules","args":{}}"#).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        let v = sessions_of(one).await;
+        let list = v.get("sessions").unwrap_or(&v).as_array().unwrap().clone();
+        assert_eq!(list.len(), 1, "{v}");
+        let s = &list[0];
+        assert_eq!((s["client"].as_str(), s["project"].as_str(), s["pid"].as_str(), s["calls"].as_u64()), (Some("codex"), Some("demo"), Some("4242"), Some(1)), "{s}");
+        let v = sessions_of(two).await;
+        assert_eq!(v.get("sessions").unwrap_or(&v).as_array().map(|a| a.len()), Some(0), "a second daemon keeps its own memory: {v}");
+    }
+
+    #[tokio::test]
+    async fn an_empty_sessions_answer_says_why() {
+        let v = sessions_of(up().await).await;
+        assert_eq!(v["sessions"].as_array().map(|a| a.len()), Some(0), "{v}");
+        let reason = v["reason"].as_str().unwrap_or("");
+        assert!(reason.contains("no client"), "an empty list carries a reason: {v}");
+        assert_eq!(v["other_daemons"], json!([]), "{v}");
+    }
+
+    #[tokio::test]
+    async fn sessions_name_the_other_daemons_of_the_state_folder_and_never_a_token() {
+        let dir = temp_state("other");
+        let secret = format!("tok{}", "q".repeat(20));
+        std::fs::write(dir.join("rest.json"), format!(r#"{{"pid":1,"port":45678,"token":"{secret}"}}"#)).unwrap();
+        std::fs::write(dir.join("hub-4294967295.port"), "45679").unwrap();
+        let port = up_dir(Config::default(), dir).await;
+        let r = http(port, "GET", "/v1/sessions", HOST, &format!("x-mxp-token: {}\r\n", token())).await;
+        assert!(!r.body.contains(&secret), "a token left the daemon: {}", r.body);
+        let v: Value = serde_json::from_str(&r.body).unwrap();
+        let ports: Vec<u64> = v["other_daemons"].as_array().unwrap().iter().filter_map(|d| d["port"].as_u64()).collect();
+        assert_eq!(ports, vec![45678], "the live one is named, the dead pid is not: {v}");
+        assert!(v["reason"].as_str().unwrap_or("").contains("45678"), "{v}");
+    }
+
+    #[tokio::test]
+    async fn a_hub_that_is_not_the_daemon_leaves_a_live_daemons_rest_json_alone() {
+        let dir = temp_state("own");
+        let first = r#"{"pid":1,"port":45678,"token":"keep"}"#;
+        std::fs::write(dir.join("rest.json"), first).unwrap();
+        let mut cfg = Config::default();
+        cfg.rest.listen = format!("127.0.0.1:{}", free_port().await);
+        let port = serve_as(Hub::new(cfg, dir.clone()), false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("rest.json")).unwrap(), first, "another daemon's rest.json was overwritten");
+        let mine = std::fs::read_to_string(dir.join(format!("hub-{}.port", std::process::id()))).unwrap_or_default();
+        assert_eq!(mine.trim(), port.to_string(), "every hub says where it listens, without a token");
+    }
+
+    #[tokio::test]
+    async fn the_daemon_replaces_the_rest_json_of_a_dead_one() {
+        let dir = temp_state("dead");
+        std::fs::write(dir.join("rest.json"), r#"{"pid":4294967295,"port":45678,"token":"old"}"#).unwrap();
+        let mut cfg = Config::default();
+        cfg.rest.listen = format!("127.0.0.1:{}", free_port().await);
+        let port = serve_as(Hub::new(cfg, dir.clone()), true).await.unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("rest.json")).unwrap()).unwrap();
+        assert_eq!((v["pid"].as_u64(), v["port"].as_u64()), (Some(u64::from(std::process::id())), Some(u64::from(port))), "{v}");
+    }
+
+    #[tokio::test]
+    async fn the_sessions_section_explains_an_empty_list_and_links_the_other_daemons() {
+        let r = http(up().await, "GET", "/", HOST, "").await;
+        for need in ["r.other_daemons", "no client connected to this daemon; other daemons: ", "r.reason"] {
+            assert!(r.body.contains(need), "the page lacks {need:?}");
+        }
     }
 }
