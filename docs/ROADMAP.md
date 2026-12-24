@@ -10,7 +10,7 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 | Item | Status | Notes |
 |---|---|---|
 | graphify flow-aware static analysis | running | Control-flow graph and interval domain per function; integer overflow, narrowing casts, division by zero, size arithmetic; C/C++ memory state (use after free, double free, leak, null, uninitialised); taint source to sink; rules for Go, Java, C#, Kotlin, PHP, Ruby, Lua, Zig, Swift. Proof: labelled corpus of 80+ good/bad cases, comparison with clang-tidy, clang analyzer, gcc -fanalyzer, clippy, shellcheck. It is a "may" analysis, not formal verification. Tool list stays under 4,000 bytes: new views are `focus` values of `map view=check`. |
-| DCC-MCP teardown and bridge | running | `dcc-mcp-core` and its adapters (Blender, Maya, Houdini, Godot, Unreal, Photoshop, Unity, GIMP, Krita) are MIT. Teardown report, list of backbone ideas with sizes, then one `dcc` server in `crates/adapters/dcc` (Blender first). The user's own running Blender is never driven by tests. |
+| DCC adapters beyond Blender, backbone ideas | ready | Done: teardown (steal/adapt/avoid per item), `dcc` server with Blender tested headless in a sandbox (29 tests). Open: Maya, Houdini, Godot, Unreal, GIMP, Krita adapters not run; gateway path tested only against a fake gateway; job status/cancel, `call_batch`, live `servers.toml` entry. Backbone ideas with rough sizes: error envelope with kind, hint and candidates (60 lines), dry-run guard from risk metadata (150), tool annotations and aliases (200), weighted ranker with fuzzy fallback (250), async job model (300), audit with read-only switch (200), `mxp lint` for `tools.json` (150), byte counter on answers (40). Not worth taking: embeddings, workflow engine, marketplace, tunnel, OAuth. The user's own running Blender is never driven by tests. |
 
 ## P1 - next
 
@@ -18,7 +18,9 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 |---|---|---|
 | Cross-use of tools | ready | Trusted servers already get `MXP_REST` and `MXP_TOKEN`; only codemode uses them. Plan: small `mxp-client` crate extracted from the codemode bridge, nesting depth limit (about 4) and refusal of calls to the caller's own server in `mxp-core`, caller name in the audit row, then a shared result shape (`file:line`, symbol ids). First pair to prove it: forge to graphify. |
 | mem0 replaces harness memory | waiting | Kinds fact / experience / note are done. The hook `crates/adapters/MAIN/mem0/hooks/recall.sh` (SessionStart and PostToolUseFailure on Bash) is written and tested on simulated input; it is NOT wired into the client settings until the user says yes. |
-| `omniapi` (was `openapi`) in TypeScript | waiting | User decision: rename to `omniapi` and port to TypeScript as a library of codemode, for fewer errors and no 3.5 s Python cold start. Needs: per-script host allowlist in codemode (own tools have it), API keys kept outside the sandbox. Touches the folder `crates/adapters/openapi`, the `openapi` entry of the live `servers.toml` and the separate repo; the repo rename on GitHub is not part of it unless asked. Long term: 1000+ providers (shops, dropshipping, Shopify, email, SaaS LLM, image and video generation). |
+| graphify: project list instead of a path | ready | User, 2026-12-24: pick from a list of projects, and add or remove entries, instead of passing a path every time. Plan: a registry file (name, root, added) kept by graphify, tools `projects list|add|remove`, every other graphify tool takes `project=<name>` and still accepts a path. |
+| `omniapi` (was `openapi`) in TypeScript, inside codemode | ready | User decision (asked twice): the integrations (Gmail, Outlook, Obsidian, Notion, LLM providers, hosting and the rest) are rewritten in TypeScript as a library of codemode, not a separate server, for fewer errors and no 3.5 s Python cold start. Everything of codemode except mediactx. Each provider carries its licence (SPDX, terms link) next to its code. Needs: per-script host allowlist in codemode (own tools have it), API keys kept outside the sandbox. Touches the folder `crates/adapters/openapi`, the `openapi` entry of the live `servers.toml` and the separate repo; the repo rename on GitHub is not part of it unless asked. Long term: 1000+ providers (shops, dropshipping, Shopify, email, SaaS LLM, image and video generation). |
+| Everything through codemode | running | User, 2026-12-24 (asked five times): builds, tests, greps and reads go through `codemode.run` and the MXP servers, not plain shell. Shell only for git push, the daemon wrapper and what MXP cannot do. A prefer-MXP hook (below) would enforce it. |
 | graphify to llmwiki seed | ready | DeepWiki-style pages from the code graph, as a codemode snippet: one page per folder with links to symbols. llmwiki is empty today. |
 | Backbone ideas from dcc-mcp-core | ready | Done: `next: describe <tool>` line after search, instructions that name codemode, graphify, forge, mem0. Open: long calls with progress and resume (crate `dcc-mcp-job`), skill lint, semantic search; sizes come with the teardown. |
 | Prefer-MXP hook | waiting | A PreToolUse hook that tells the model to use codemode or graphify when it reaches for grep, cat, find, curl or cargo in Bash. Needs the user's yes to touch client settings (same as recall.sh). |
@@ -31,7 +33,7 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 | Dashboard in a real browser | ready | Overview, Sessions, Audit and the graph widget were not looked at in a real browser; the widget's retry with a smaller `n` is untested. Separate Firefox profile only, never the user's own window. |
 | forge: GitLens extras | later | Inline blame view and heatmap, commit graph widget, branch compare, worktrees, reflog. Not covered: Gitea, Bitbucket, Gerrit, org-wide issue search, merge/rebase/reset, rerun CI, pagination past 100. GitLab only tested on a fake server. |
 | external: clean frees RAM, more modules | later | `clean` is designed for fake homes and temp dirs only; metadata-only rule for every `sys` report. |
-| `bstruct` | later | Does not exist yet, not even a design (user, 2026-12-24). Idea: typed, versioned, indexed skills, playbooks, hooks, evals loaded lazily; v1 would be find, get, put, rate. |
+| `bstruct` next steps | ready | Built and live (entry in `servers.toml`, 175 skills imported). Open: `run` for hooks and evals, export back to SKILL.md, wiring to the client in place of loading skills from files (needs the user's yes). |
 | codemode `score` as its own tool | waiting | Today `snippet action=score\|rate`. User decision pending. |
 | Lazy loading in mediactx and openapi | later | mediactx starts in 317 ms, openapi in 3,549 ms (Python, cold). |
 | MXP cleaner for its own data | later | Audit database, spill files, with protect rules. |
@@ -45,6 +47,8 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 - Refresh the memory notes with the decisions above.
 
 ## Done (latest first)
+
+- 2026-12-24 `bstruct` (find, get, put, rate; 13 tests) and `dcc` (sessions, find, call; 29 tests; Blender 5.2.6 headless).
 
 - 2026-12-24 `next:` line after search and tool-naming instructions in the gateway (tests: 14 in `mxp-core`).
 - 2026-12-24 `6677357` graphify `graph.json` view, shard lock, `target-*` skipped, `sql` chars.

@@ -1,0 +1,91 @@
+{
+  "tools": [
+    {
+      "description": "Live DCC hosts (Blender, Maya, Houdini, ...) known to the dcc-mcp gateway.",
+      "inputSchema": {
+        "properties": {
+          "dcc": {
+            "description": "only this type, e.g. blender",
+            "type": "string"
+          },
+          "url": {
+            "description": "gateway or host adapter, default http://127.0.0.1:9765",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "sessions"
+    },
+    {
+      "description": "Find the tool or skill for a job in the hosts; says what to call next.",
+      "inputSchema": {
+        "properties": {
+          "dcc": {
+            "type": "string"
+          },
+          "n": {
+            "description": "hits, default 8",
+            "type": "integer"
+          },
+          "q": {
+            "description": "words, e.g. render frame",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "q"
+        ],
+        "type": "object"
+      },
+      "name": "find"
+    },
+    {
+      "description": "Use a host tool by its slug from find. A destructive tool or a script runner first answers with a plan.",
+      "inputSchema": {
+        "properties": {
+          "action": {
+            "description": "describe|run|load|unload",
+            "type": "string"
+          },
+          "args": {
+            "description": "run: tool arguments",
+            "type": "object"
+          },
+          "confirm": {
+            "description": "run: true to do a planned call",
+            "type": "boolean"
+          },
+          "dcc": {
+            "description": "load",
+            "type": "string"
+          },
+          "session": {
+            "description": "load: host id from sessions or find",
+            "type": "string"
+          },
+          "skill": {
+            "description": "load: skill name",
+            "type": "string"
+          },
+          "slug": {
+            "description": "dcc.id.skill__tool",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "call"
+    }
+  ]
+}

@@ -21,6 +21,8 @@ What comes in the box:
 | The ability to do many steps in one go, safely, in a locked box | [codemode](crates/adapters/MAIN/codemode/README.md) |
 | A memory that survives between chats: facts, raw experiences with a counter, and named notes | [mem0](crates/adapters/MAIN/mem0/README.md) |
 | A notebook of linked pages it writes and keeps tidy | [llmwiki](crates/adapters/MAIN/llmwiki/README.md) |
+| Skills, playbooks, hooks and evals as versioned records, loaded one part at a time | [bstruct](crates/adapters/MAIN/bstruct/README.md) |
+| Blender and other DCC hosts through a dcc-mcp gateway, three tools instead of hundreds | [dcc](crates/adapters/dcc/README.md) |
 | Helpers that shrink output, cut padding, save checkpoints, free disk space safely and report on the machine (memory, ports, security, backups, logs, crashes) | [external](crates/adapters/MAIN/external/README.md) |
 | Documents, web pages, YouTube videos, library docs, licences, photos, video, 3D models, fonts, OpenSCAD and Blender in one place | [mediactx](crates/adapters/mediactx/README.md) |
 | Free language-model providers with failover, plus Gmail, Outlook, Notion, Obsidian and more (38 tools; prompts leave the machine) | [openapi](crates/adapters/openapi/README.md) |
@@ -66,8 +68,8 @@ ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio se
 
 ## Honest status
 
-It runs every day on one machine (Linux). The adapters have 216 tests between them (graphify 104, codemode 7, external 40,
-mediactx 17 (1 skipped), forge 43, mem0 4, llmwiki 1); `mxp-core`, the gateway itself, has 11. Windows and macOS are not
+It runs every day on one machine (Linux). The adapters have 258 tests between them (graphify 104, codemode 7, external 40,
+mediactx 17 (1 skipped), forge 43, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 11. Windows and macOS are not
 tried. Nothing here has a stable API promise yet.
 
 ## For engineers: the crates
@@ -82,6 +84,8 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 | `crates/adapters/MAIN/mem0` | works: long-term memory with the semantics of mem0, SQLite + FTS5, no model inside. `add` (the same text is NONE, a near duplicate of a fact updates the old one, else ADD), `search` (BM25 over word stems, scored 0..1), `get`, `get_all`, `update`, `delete`, `delete_all`, `history`. Three kinds: `fact` (merged), `experience` (raw, never merged, a `seen` counter, a `trigger`) and `note` (keyed by `name`; the cheap `brief` index can replace a file-based memory). `mem0 recall` and `hooks/recall.sh` feed earlier experiences to a hook (3000 entries: 3 to 9 ms a query). 4 tests |
 | `crates/adapters/MAIN/external` | works: `lean` (shrink output), `terse` (cut filler from prose, English and Polish), `checkpoint` (save/list/show/restore files and the newest session), `clean` (free disk space at the least expected loss; `plan` is a dry run, `apply` needs `confirm=true`), `sys` (read-only reports: `mem`, `state`, `ports`, `audit`, `backup` for btrfs and snapshots, `logs`, `crashes`; metadata only, never input devices, the screen, the clipboard or file contents). 40 tests |
 | `crates/adapters/MAIN/llmwiki` | works: a wiki of Markdown files that the model keeps up to date (Karpathy's "LLM wiki" pattern); `ingest` stores a source unchanged and names the pages that mention it, `write` saves a page that cites its sources (rebuilds `index.md` and `log.md`), `read`, `search` (ranked, titles count more), `lint` (broken `[[links]]`, orphans, pages without sources, sources nobody cites); holds no model, files are the truth, one folder per wiki under `~/.local/share/mxp/wiki` |
+| `crates/adapters/MAIN/bstruct` | works: skills, playbooks, hooks and evals as versioned records in one SQLite file (FTS5). `find` (BM25, moved by ratings), `get` (digest and outline first, then one part or an old version; reports what `requires` is missing), `put` (save, import a folder of SKILL.md, history, delete), `rate` (1 to 5 with a note). 175 records from 47 skill folders import in 3.9 s; `find` 1 to 8 ms. Files: `src/main.rs`, `src/store.rs`, `src/doc.rs`, `tools.json`. 13 tests |
+| `crates/adapters/dcc` | works against a real headless Blender 5.2.6 in a sandbox: binary `dcc`, 3 tools (`sessions`, `find`, `call` with describe, run, load, unload) over the `/v1/*` REST API of a dcc-mcp gateway or host, loopback only; a destructive or script-running call is a dry run unless `confirm=true`. Tool list 1,348 bytes, binary 2.1 MB, 29 tests; the gateway path only against a fake gateway. Notices in `THIRD_PARTY.md` |
 | `crates/adapters/mediactx` | works: one Python server (`uv run --script`) with six tools: `read` (documents, web pages and videos to Markdown), `docs` (library docs from Context7), `license` (SPDX, offline), `probe` (image, video, audio, mesh, font), `edit` (pipelines: Pillow, ffmpeg, fontTools, trimesh), `make` (OpenSCAD and Blender). Replaces the former `markitdown` and `refs` servers. 17 tests |
 | `crates/adapters/openapi` | works: only a `tools.json` (38 tools) and a README; the server is the separate repository `openapi` (free LLM providers with failover, mail, notes), started with `uv run --script`. Prompts leave the machine |
 | `crates/adapters/gitlab` | works: binary `forge`, 6 tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the system `git` with fixed arguments and, for GitHub and GitLab, a small HTTPS client (`ureq`, 29 crates in the tree); every write is a dry run unless `confirm=true`; no force-push, no deletes; tokens from the environment, a `0600` `~/.secrets` file or the `gh`/`glab` CLI, never printed. Tool list 3,212 bytes, binary 2.5 MB, `repo status` 5 ms. 43 tests; GitLab only against a fake server |

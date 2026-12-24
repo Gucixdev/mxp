@@ -132,6 +132,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "bstruct"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "rmcp",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -271,6 +284,14 @@ dependencies = [
  "darling_core",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "dcc"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

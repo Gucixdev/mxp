@@ -1,0 +1,119 @@
+{
+  "tools": [
+    {
+      "name": "find",
+      "description": "Find skills, playbooks, hooks and evals by words, kind or tag. One line each: name kind version priority score - about. No words lists by priority. Load one with get.",
+      "inputSchema": {
+        "properties": {
+          "kind": {
+            "description": "skill, playbook, hook or eval.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Default 10.",
+            "type": "integer"
+          },
+          "query": {
+            "description": "Words; BM25 over name, about, tags, text.",
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "get",
+      "description": "Load a record. Default: its digest (the text before the digest mark), what it requires and what is missing, and an outline of its parts with their sizes. part=<title words> returns that section, part=all the whole text. version=N reads an older version.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "part": {
+            "description": "Words of a section title, or all.",
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "put",
+      "description": "Save a record (action save, default): a changed text becomes a new version, the same text again changes nothing. action import: path of a SKILL.md, or a folder of skill folders; references/*.md become records name/part. action history: the versions of name. action delete: takes name out of find and get; versions stay.",
+      "inputSchema": {
+        "properties": {
+          "about": {
+            "description": "One line.",
+            "type": "string"
+          },
+          "action": {
+            "description": "save, import, history or delete.",
+            "type": "string"
+          },
+          "body": {
+            "description": "Markdown. Text before a line <!-- digest --> is what get shows first.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "skill (default), playbook, hook or eval.",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "description": "import: file or folder.",
+            "type": "string"
+          },
+          "priority": {
+            "description": "0 first; default 5.",
+            "type": "integer"
+          },
+          "requires": {
+            "description": "Words: cmd:x, skill:x, a record name, ? before an optional one.",
+            "type": "string"
+          },
+          "tags": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "rate",
+      "description": "Score a record 1..5 after using it, with a note saying why (a low score with a note is shown by get). Without score: the average and the latest notes. find moves well-rated records up.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "score": {
+            "description": "1..5.",
+            "type": "integer"
+          },
+          "who": {
+            "description": "model or user (default model).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    }
+  ]
+}
