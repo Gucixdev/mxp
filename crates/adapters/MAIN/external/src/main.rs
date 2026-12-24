@@ -4,6 +4,7 @@
 
 mod checkpoint;
 mod lean;
+mod sys;
 
 use std::path::PathBuf;
 
@@ -46,6 +47,38 @@ struct CheckpointArgs {
     to: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct CleanArgs {
+    /// plan (default, dry run) | apply (delete what plan shows, needs confirm=true) | where (what holds the space) | check (one line: disk free and what could be reclaimed)
+    action: Option<String>,
+    /// plan/apply: how much to free, e.g. "5G". Default: bring the disk of the cache to 15% free.
+    free: Option<String>,
+    /// Days after which a thing is probably not needed again (default 30).
+    tau: Option<f64>,
+    /// Bytes per second to get a deleted thing back, e.g. "5M" (default 5M; a slow rebuild raises the loss).
+    bw: Option<String>,
+    /// Extra folders to treat as rebuildable cache. Without a CACHEDIR.TAG they stay protected.
+    roots: Option<Vec<String>>,
+    /// apply only: must be true, or nothing is deleted.
+    confirm: Option<bool>,
+    /// apply only: refuse a plan that frees more than this (default "5G").
+    max: Option<String>,
+    /// where: folder to measure (default home).
+    dir: Option<String>,
+    /// where: list only things bigger than this (default "1G").
+    min: Option<String>,
+    /// check: percent free below which the answer says so (default "15%").
+    below: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SysArgs {
+    /// mem | state | ports | audit | backup | logs | crashes
+    action: String,
+    /// audit: days back a login-script change counts as recent (default 7). logs: days back to read (default: this boot). crashes: days back (default 14).
+    days: Option<f64>,
+}
+
 struct External {
     dir: PathBuf,
 }
@@ -79,6 +112,25 @@ impl External {
         text(format!("{t}\n-- {saved} bytes, ~{} tokens saved", lean::tokens(saved)))
     }
 
+    #[tool(description = "Free disk space at the least expected loss (smart-optimizer). Only rebuildable things are ever candidates: cache roots, trash, folders with CACHEDIR.TAG; profile data, anything a process has open and anything that cannot be removed is skipped. plan is a dry run and the default; apply deletes exactly the plan, only with confirm=true and under `max`; where shows what holds the space; check is one line.")]
+    async fn clean(&self, Parameters(a): Parameters<CleanArgs>) -> CallToolResult {
+        let c = sys::Clean { action: a.action.unwrap_or_else(|| "plan".into()), free: a.free, tau: a.tau, bw: a.bw, roots: a.roots.unwrap_or_default(), confirm: a.confirm.unwrap_or(false), max: a.max, dir: a.dir, min: a.min, below: a.below };
+        match tokio::task::spawn_blocking(move || sys::clean(&c)).await {
+            Ok(Ok(s)) => text(s),
+            Ok(Err(e)) => fail(e),
+            Err(e) => fail(e),
+        }
+    }
+
+    #[tool(description = "System reports, read only; nothing is changed, run or opened beyond metadata. mem: RAM, swap, zram, VRAM and what could be switched off. state: disk, load, processes (names, states, memory, CPU time; zombies and stuck ones). ports: what listens and on which interfaces. audit: security findings, each with its fix as text (file modes of secrets, kernel settings, ports open to all, recent login-script changes). backup: btrfs health (error counters, use), snapshot stores and their age, backup tools and timers. logs: journal errors folded into counted lines, failed units. crashes: core dumps grouped by program. It never reads command lines, environments, file contents, snapshots, input, screen or clipboard; logs, crashes run only journalctl, systemctl --failed and coredumpctl list with fixed arguments.")]
+    async fn sys(&self, Parameters(a): Parameters<SysArgs>) -> CallToolResult {
+        match tokio::task::spawn_blocking(move || sys::report(&a.action, a.days)).await {
+            Ok(Ok(s)) => text(s),
+            Ok(Err(e)) => fail(e),
+            Err(e) => fail(e),
+        }
+    }
+
     #[tool(description = "Checkpoints of work and session: save (copy files or folders and optionally the newest session transcript to a named folder with a manifest), list, show, restore (copy back into a folder you name, never overwriting). A backup before a risky change.")]
     async fn checkpoint(&self, Parameters(a): Parameters<CheckpointArgs>) -> CallToolResult {
         let root = self.dir.join("checkpoints");
@@ -100,7 +152,7 @@ impl External {
     }
 }
 
-#[tool_handler(name = "external", version = "0.0.1", instructions = "Token savers (lean, terse) and checkpoints of files and session (checkpoint).")]
+#[tool_handler(name = "external", version = "0.0.1", instructions = "Token savers (lean, terse), checkpoints of files and session (checkpoint), disk cleaning at the least loss (clean) and read-only system reports (sys).")]
 impl ServerHandler for External {}
 
 #[tokio::main]

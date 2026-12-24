@@ -56,6 +56,90 @@
       "name": "checkpoint"
     },
     {
+      "description": "Free disk space at the least expected loss (smart-optimizer). Only rebuildable things are ever candidates: cache roots, trash, folders with CACHEDIR.TAG; profile data, anything a process has open and anything that cannot be removed is skipped. plan is a dry run and the default; apply deletes exactly the plan, only with confirm=true and under `max`; where shows what holds the space; check is one line.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "plan (default, dry run) | apply (delete what plan shows, needs confirm=true) | where (what holds the space) | check (one line: disk free and what could be reclaimed)",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "below": {
+            "description": "check: percent free below which the answer says so (default \"15%\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "bw": {
+            "description": "Bytes per second to get a deleted thing back, e.g. \"5M\" (default 5M; a slow rebuild raises the loss).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confirm": {
+            "description": "apply only: must be true, or nothing is deleted.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "dir": {
+            "description": "where: folder to measure (default home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "free": {
+            "description": "plan/apply: how much to free, e.g. \"5G\". Default: bring the disk of the cache to 15% free.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max": {
+            "description": "apply only: refuse a plan that frees more than this (default \"5G\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "min": {
+            "description": "where: list only things bigger than this (default \"1G\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "roots": {
+            "description": "Extra folders to treat as rebuildable cache. Without a CACHEDIR.TAG they stay protected.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tau": {
+            "description": "Days after which a thing is probably not needed again (default 30).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "clean"
+    },
+    {
       "description": "Shrink output before it costs tokens: strips colour codes, folds repeated lines (also lines that differ only in digits) into one with a count, prunes null/empty fields from JSON, and if it is still over `max` keeps head and tail and saves the whole to a file. Reports bytes and rough tokens saved.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -94,6 +178,31 @@
         "type": "object"
       },
       "name": "lean"
+    },
+    {
+      "description": "System reports, read only; nothing is changed, run or opened beyond metadata. mem: RAM, swap, zram, VRAM and what could be switched off. state: disk, load, processes (names, states, memory, CPU time; zombies and stuck ones). ports: what listens and on which interfaces. audit: security findings, each with its fix as text (file modes of secrets, kernel settings, ports open to all, recent login-script changes). backup: btrfs health (error counters, use), snapshot stores and their age, backup tools and timers. logs: journal errors folded into counted lines, failed units. crashes: core dumps grouped by program. It never reads command lines, environments, file contents, snapshots, input, screen or clipboard; logs, crashes run only journalctl, systemctl --failed and coredumpctl list with fixed arguments.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "mem | state | ports | audit | backup | logs | crashes",
+            "type": "string"
+          },
+          "days": {
+            "description": "audit: days back a login-script change counts as recent (default 7). logs: days back to read (default: this boot). crashes: days back (default 14).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "sys"
     },
     {
       "description": "Cut the rambling out of prose: filler openers and closers (\"Sure!\", \"Let me know if...\"), padding words and phrases, in English and Polish. Rules only, content stays. Use it on text you are about to write to a file, a commit or a report.",
