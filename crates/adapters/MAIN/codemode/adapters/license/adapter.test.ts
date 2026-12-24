@@ -5,7 +5,7 @@ import * as license from "./adapter.ts";
 
 type Case = { q: string; link?: string; python: string };
 const cases: Case[] = JSON.parse(await Deno.readTextFile(new URL("./compare.json", import.meta.url)));
-const mediactx = new URL("../../../../mediactx/mx", import.meta.url).pathname;
+const mediactx = new URL("../../../../mediactx/moved-out/license/mx", import.meta.url).pathname;
 const same = async (q: string, link?: string) => {
   try { return await license.ask(q, { link }); } catch (e) { return "FAIL: " + (e as Error).message; }
 };

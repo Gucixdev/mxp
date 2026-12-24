@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Loaded by mx/im.py through MAGICK_CONFIGURE_PATH, before the system files. Rules only deny; the system policy.xml is
+     still read after this one. Test: tests/test_magick.py::test_policy_blocks_scripting_coders_and_keeps_colours_working -->
+<policymap>
+  <policy domain="resource" name="thread" value="4"/>
+  <policy domain="resource" name="time" value="120"/>
+  <policy domain="resource" name="memory" value="2GiB"/>
+  <policy domain="resource" name="map" value="4GiB"/>
+  <policy domain="resource" name="disk" value="8GiB"/>
+  <policy domain="resource" name="list-length" value="256"/>
+  <policy domain="resource" name="width" value="64KP"/>
+  <policy domain="resource" name="height" value="64KP"/>
+  <policy domain="coder" rights="none" pattern="{MSL,MVG,TEXT,TXT,LABEL,CAPTION,PANGO,SCRIPT,URL,HTTP,HTTPS,FTP,EPHEMERAL,INLINE,VID,CLIPBOARD,SHOW,WIN,X,WINDOW,ROOT,SCAN,TTF,PFB,PFA,OTF,TTC,DFONT}"/>
+  <policy domain="module" rights="none" pattern="{MSL,MVG,TEXT,TXT,LABEL,CAPTION,PANGO,SCRIPT,URL,HTTP,HTTPS,FTP,EPHEMERAL,INLINE,VID,CLIPBOARD,SHOW,WIN,X,WINDOW,ROOT,SCAN,TTF,PFB,PFA,OTF,TTC,DFONT}"/>
+  <policy domain="path" rights="none" pattern="-"/>
+  <policy domain="path" rights="none" pattern="[Ff][Dd]:*"/>
+  <policy domain="path" rights="none" pattern="@*"/>
+  <policy domain="path" rights="none" pattern="|*"/>
+  <policy domain="path" rights="none" pattern="*../*"/>
+  <policy domain="system" name="svg" rights="none" pattern="substitute-entities"/>
+</policymap>

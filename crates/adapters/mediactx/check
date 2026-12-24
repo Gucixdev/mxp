@@ -1,5 +1,6 @@
 #!/bin/sh
-# Tests of mediactx: lazy imports, tool list, every tool over stdio against a private media dir. Needs uv; ffmpeg and openscad for their tests.
+# Tests of mediactx: lazy imports, tool list, every tool over stdio against a private media dir. Needs uv; ffmpeg, openscad, magick and fontconfig for their tests.
+# fonttools is added for the test only: the font fixtures are built with it (the server already depends on it).
 cd "$(dirname "$0")" || exit 1
 python3 mediactx.py --manifest > /dev/null || exit 1
-exec uv run -q --no-project --python 3.11 --with pytest pytest -q -p no:cacheprovider tests "$@"
+exec uv run -q --no-project --python 3.11 --with pytest --with fonttools pytest -q -p no:cacheprovider tests "$@"

@@ -1,4 +1,4 @@
-"""Shared helpers used by all six tools (read, docs, license, probe, edit, make): errors that carry a fix, output paths, running programs, cutting long text."""
+"""Shared helpers used by the six tools (read, docs, probe, edit, make, fonts): errors that carry a fix, output paths, running programs, cutting long text."""
 import hashlib
 import os
 import shutil

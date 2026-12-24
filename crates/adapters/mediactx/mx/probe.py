@@ -5,7 +5,9 @@ from .common import Fail, kv, need_arg, src_file
 
 FONT = {".ttf", ".otf", ".woff", ".woff2"}
 MESH = {".stl", ".obj", ".ply", ".glb", ".gltf", ".off", ".3mf"}
-IMAGE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".ico"}
+PIL_IMAGE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".ico"}  # Pillow reads and writes these
+IM_IMAGE = {".svg", ".svgz", ".heic", ".heif", ".avif", ".jxl", ".psd", ".psb", ".exr", ".xcf", ".tga", ".dds", ".jp2"}  # only through ImageMagick
+IMAGE = PIL_IMAGE | IM_IMAGE
 AV = {".mp4", ".mkv", ".mov", ".webm", ".avi", ".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus", ".aac"}
 DOC = {".pdf", ".docx", ".pptx", ".xlsx", ".xls", ".html", ".htm", ".csv", ".json", ".xml", ".epub", ".zip", ".md", ".txt", ".msg"}
 EX = '{"source":"photo.png"}'
@@ -63,13 +65,20 @@ def av_facts(p: Path) -> str:
 def font_facts(p: Path) -> str:
     from fontTools.ttLib import TTFont
 
+    from .fonts import classify
+
     f = TTFont(str(p), lazy=True)
     n = f["name"]
-    return kv(kind="font", family=n.getDebugName(1), style=n.getDebugName(2), glyphs=len(f.getGlyphOrder()))
+    lic = classify(n.getDebugName(1) or "", [n.getDebugName(13) or "", n.getDebugName(14) or "", n.getDebugName(0) or ""])[0]
+    return kv(kind="font", family=n.getDebugName(1), style=n.getDebugName(2), glyphs=len(f.getGlyphOrder()), license=lic)
 
 
 def run(a: dict) -> str:
-    p = src_file(need_arg(a, "source", EX))
+    from . import im
+
+    src = need_arg(a, "source", EX)
+    im.guard(src, "source", other_ok=tuple(AV | MESH | FONT))
+    p = src_file(src)
     if p.is_dir():
         return f"kind=dir entries={sum(1 for _ in p.iterdir())}; probe takes one file, e.g. {{\"source\":\"{p}/<file>\"}}"
     ext = p.suffix.lower()
@@ -79,8 +88,10 @@ def run(a: dict) -> str:
             r = font_facts(p)
         elif ext in MESH:
             r = "kind=mesh " + mesh_facts(mesh_load(str(p)))
-        elif ext in IMAGE:
+        elif ext in PIL_IMAGE:
             r = image_facts(p)
+        elif ext in IM_IMAGE:
+            r = im.identify(p)
         elif ext in AV:
             r = av_facts(p)
         elif ext in DOC:

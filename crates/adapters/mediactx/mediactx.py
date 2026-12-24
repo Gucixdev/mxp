@@ -2,9 +2,9 @@
 # requires-python = "==3.11.*"
 # dependencies = ["pillow", "av", "trimesh", "fonttools", "brotli", "markitdown[pdf,docx,pptx,xlsx,xls,outlook]"]
 # ///
-"""mediactx: one MCP server for documents, library docs, licences, images, video, meshes, fonts, OpenSCAD and Blender.
+"""mediactx: one MCP server for documents, library docs, images (Pillow and ImageMagick), video, meshes, fonts, OpenSCAD and Blender.
 
-Six tools: read, docs, license, probe, edit, make. Run: uv run --script mediactx.py (MXP starts it that way).
+Six tools: read, docs, probe, edit, make, fonts. (Licences moved to codemode as adapters.license.) Run: uv run --script mediactx.py (MXP starts it that way).
 This file is only the protocol loop and the tool list; it imports nothing but json, os and sys. Each tool lives in
 mx/<name>.py and is imported on its first call, so tools/list never loads pillow, av, trimesh or markitdown.
 `python3 mediactx.py --manifest` prints the tool list as tools.json.
@@ -26,21 +26,21 @@ TOOLS = [
           {"source": ("string", "file path or http(s) URL"), "max": _MAX, "out": ("string", "write the whole Markdown here, the reply is only its start"), "lang": ("string", "video subtitle languages, default en,pl")}, ["source"]),
     _tool("docs", "Current docs of a library from Context7 (your question leaves the machine). lib is a name (react) or an id (/vercel/next.js).",
           {"lib": ("string", "library name or Context7 id"), "q": ("string", "one question, e.g. how to set up auth with JWT"), "version": ("string", "only if not the latest"), "max": _MAX}, ["lib", "q"]),
-    _tool("license", "SPDX licence help, offline. q is detected: `MIT` facts; `mit or apache-2.0` validate and normalize; `GPL-3.0-only, Apache-2.0 -> MIT` can inbound go into outbound; `permissive` or `gnu` search; `MIT text` full text; `need patent grant` recommend. Not legal advice.",
-          {"q": ("string", "licence id, SPDX expression, `A, B -> C`, search words, or a need"), "link": ("string", "for `->`: static (default) or process"), "holder": ("string", "for `text`: copyright holder"), "year": ("string", "for `text`: year"), "out": _OUT}, ["q"]),
-    _tool("probe", "Facts about a local file in one line: image size, audio/video streams and duration, 3D mesh bounds and volume, font family. Use before edit.",
+    _tool("probe", "Facts about a local file in one line: image size (also svg heic avif psd exr), audio/video streams and duration, 3D mesh bounds and volume, font family and licence. Use before edit.",
           {"source": ("string", "file path")}, ["source"]),
-    _tool("edit", "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
+    _tool("edit", "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N, trim [5%], pad WxH [COLOR], tint COLOR [PCT], sheet COLS [CELL] (contact sheet of frames), density DPI. svg heic avif jxl psd pdf exr tga jp2 use ImageMagick. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
           {"source": ("string", "file path"), "do": ("string", "steps, e.g. `resize 800x; gray`"), "out": ("string", "result file, default in the media dir")}, ["source", "do"]),
     _tool("make", "Build a 3D part from code: OpenSCAD by default (out: stl 3mf off png svg dxf); code that uses bpy runs in headless Blender and may use OUT. source is code or a path to a .scad or .py file.",
           {"source": ("string", "code or file path"), "out": ("string", "result file, default in the media dir"), "size": ("string", "png size, default 800x600"), "defs": ("object", "OpenSCAD -D values")}, ["source"]),
+    _tool("fonts", "Find installed fonts by name, style, licence and characters. license: ofl (SIL Open Font License), freefont (GNU FreeFont), free (any free), other, unknown, read from the name table. Says how to install FreeFont when it is missing.",
+          {"q": ("string", "family words, e.g. `noto sans`"), "style": ("string", "bold, italic"), "license": ("string", "ofl, freefont, free, other or unknown"), "has": ("string", "characters it must cover"), "limit": ("integer", "rows, default 40")}, []),
 ]
 
 # first guess of a weak model -> the real name
 ALIAS = {
     "source": ("path", "url", "file", "input", "src", "uri", "filepath", "code", "text"),
     "lib": ("library", "name", "library_id", "id", "package"),
-    "q": ("query", "question", "topic", "expression", "license", "id"),
+    "q": ("query", "question", "topic", "name", "family"),
     "do": ("steps", "ops", "op", "action", "operation", "commands"),
     "out": ("output", "dest", "to", "out_path", "output_path"),
 }
@@ -49,6 +49,8 @@ _mods = {}
 
 
 def call(name, args):
+    if name == "license":
+        raise ValueError("license is no longer a mediactx tool: it is the codemode adapter `adapters.license`. Call codemode.run with ts code such as `adapters.license.ask(\"MIT\")`")
     if name not in GROUP:
         raise ValueError(f"no tool {name!r}; tools: {', '.join(GROUP)}")
     props = next(t for t in TOOLS if t["name"] == name)["inputSchema"]["properties"]
@@ -70,7 +72,7 @@ def handle(msg):
     m, i = msg.get("method"), msg.get("id")
     if m == "initialize":
         v = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
-        return {"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "mediactx", "version": "0.1.0"}, "instructions": "read: documents, pages, videos to Markdown. docs: library docs. license: SPDX help. probe/edit/make: media and 3D. Every tool takes `source` (or lib/q/do), no flags needed."}
+        return {"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "mediactx", "version": "0.1.0"}, "instructions": "read: documents, pages, videos to Markdown. docs: library docs. probe/edit/make: media and 3D. fonts: find installed fonts by licence. Every tool takes `source` (or lib/q/do), no flags needed."}
     if m == "tools/list":
         return {"tools": TOOLS}
     if m == "ping":

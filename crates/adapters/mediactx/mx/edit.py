@@ -1,16 +1,21 @@
 """edit: one tool for images, video/audio, 3D meshes and fonts. The kind comes from the extension of `source`; `do` is a short
 list of steps joined by `;` (for example `resize 800x; gray; quality 80`). Pillow, ffmpeg, PyAV, trimesh and fontTools are
-imported only by the kind that needs them."""
+imported only by the kind that needs them. Images go through Pillow; svg, heic, avif, jxl, psd, pdf, exr and the steps trim, pad,
+tint, sheet and density go through ImageMagick (mx/im.py)."""
 import difflib
 import re
 from pathlib import Path
 
+from . import im as magick
 from .common import Fail, kv, need_arg, need_bin, out_path, run as sh, src_file, sub_dir
-from .probe import AV, FONT, IMAGE, MESH, mesh_facts, mesh_load
+from .probe import AV, FONT, IM_IMAGE, IMAGE, MESH, PIL_IMAGE, mesh_facts, mesh_load
+
+IM_STEPS = {"trim", "pad", "tint", "sheet", "density"}  # only ImageMagick has these
+IM_OUT = IMAGE | {".pdf"}  # a pdf is read as its first page and written from an image
 
 EX = '{"source":"photo.png","do":"resize 800x; gray"}'
 VERBS = {
-    "image": "resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N, convert",
+    "image": "resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N, trim [FUZZ%], pad WxH [COLOR], tint COLOR [PCT], sheet COLS [CELL], density DPI, convert",
     "video": "cut 10-30, scale 640, fps N, speed F, mute, audio, crf N, frames 5, convert",
     "mesh": "scale F, center, rotate x|y|z DEG, flip_normals, fill_holes, convert",
     "font": "subset TEXT, convert",
@@ -19,10 +24,10 @@ VERBS = {
 
 def kind_of(p: Path) -> str:
     e = p.suffix.lower()
-    for k, s in (("image", IMAGE), ("video", AV), ("mesh", MESH), ("font", FONT)):
+    for k, s in (("image", IM_OUT), ("video", AV), ("mesh", MESH), ("font", FONT)):
         if e in s:
             return k
-    raise Fail(f"cannot tell what {p.name} is from its extension. Works: image {' '.join(sorted(IMAGE))}; video/audio {' '.join(sorted(AV))}; mesh {' '.join(sorted(MESH))}; font {' '.join(sorted(FONT))}")
+    raise Fail(f"cannot tell what {p.name} is from its extension. Works: image {' '.join(sorted(IM_OUT))}; video/audio {' '.join(sorted(AV))}; mesh {' '.join(sorted(MESH))}; font {' '.join(sorted(FONT))}")
 
 
 def steps(do: str, kind: str) -> list[tuple[str, str]]:
@@ -70,6 +75,10 @@ def dims(arg: str, verb: str):
 
 def run(a: dict) -> str:
     src = need_arg(a, "source", EX)
+    skip = tuple(AV | MESH | FONT)  # names that never reach magick may hold : [ ] %
+    magick.guard(src, "source", skip)
+    if a.get("out"):
+        magick.guard(str(a["out"]), "out", skip)
     p = src_file(src)
     kind = kind_of(p)
     do = str(a.get("do") or ("convert" if a.get("out") else "")).strip()
@@ -80,10 +89,31 @@ def run(a: dict) -> str:
 
 
 def image(p: Path, st, out, do: str) -> str:
+    ext = p.suffix.lower()
+    oext = Path(str(out)).suffix.lower() if out else (".jpg" if ext in (".heic", ".heif") else ".png" if ext not in PIL_IMAGE else ext)
+    if oext not in IM_OUT:
+        raise Fail(f"cannot write {oext or 'a file without extension'}; out can end in {' '.join(sorted(IM_OUT))}")
+    if ext not in PIL_IMAGE or oext not in PIL_IMAGE or any(v in IM_STEPS for v, _ in st):
+        o = out_path(str(p), out, oext, do)
+        magick.convert(p, st, o, dims)
+        try:  # the size of what was written, when Pillow can read it (it cannot read avif or jxl)
+            from PIL import Image
+
+            with Image.open(o) as r:
+                size = f"{r.width}x{r.height}"
+        except Exception:
+            size = None
+        return kv(out=o, size=size, bytes=o.stat().st_size, via="imagemagick")
+    return pillow(p, st, out, do)
+
+
+def pillow(p: Path, st, out, do: str) -> str:
     from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
     im = Image.open(p)
     im.load()
+    if im.mode in ("P", "1") and any(v in ("bright", "contrast", "blur", "sharpen") for v, _ in st):
+        im = im.convert("RGBA" if "transparency" in im.info else "RGB")  # these filters refuse palette pictures ("image has wrong mode")
     quality = 90
     for v, arg in st:
         if v == "resize":

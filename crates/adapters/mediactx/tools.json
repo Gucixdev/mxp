@@ -58,40 +58,8 @@
       }
     },
     {
-      "name": "license",
-      "description": "SPDX licence help, offline. q is detected: `MIT` facts; `mit or apache-2.0` validate and normalize; `GPL-3.0-only, Apache-2.0 -> MIT` can inbound go into outbound; `permissive` or `gnu` search; `MIT text` full text; `need patent grant` recommend. Not legal advice.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "q": {
-            "type": "string",
-            "description": "licence id, SPDX expression, `A, B -> C`, search words, or a need"
-          },
-          "link": {
-            "type": "string",
-            "description": "for `->`: static (default) or process"
-          },
-          "holder": {
-            "type": "string",
-            "description": "for `text`: copyright holder"
-          },
-          "year": {
-            "type": "string",
-            "description": "for `text`: year"
-          },
-          "out": {
-            "type": "string",
-            "description": "write the result to this file"
-          }
-        },
-        "required": [
-          "q"
-        ]
-      }
-    },
-    {
       "name": "probe",
-      "description": "Facts about a local file in one line: image size, audio/video streams and duration, 3D mesh bounds and volume, font family. Use before edit.",
+      "description": "Facts about a local file in one line: image size (also svg heic avif psd exr), audio/video streams and duration, 3D mesh bounds and volume, font family and licence. Use before edit.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -107,7 +75,7 @@
     },
     {
       "name": "edit",
-      "description": "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
+      "description": "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N, trim [5%], pad WxH [COLOR], tint COLOR [PCT], sheet COLS [CELL] (contact sheet of frames), density DPI. svg heic avif jxl psd pdf exr tga jp2 use ImageMagick. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -156,6 +124,36 @@
         "required": [
           "source"
         ]
+      }
+    },
+    {
+      "name": "fonts",
+      "description": "Find installed fonts by name, style, licence and characters. license: ofl (SIL Open Font License), freefont (GNU FreeFont), free (any free), other, unknown, read from the name table. Says how to install FreeFont when it is missing.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "family words, e.g. `noto sans`"
+          },
+          "style": {
+            "type": "string",
+            "description": "bold, italic"
+          },
+          "license": {
+            "type": "string",
+            "description": "ofl, freefont, free, other or unknown"
+          },
+          "has": {
+            "type": "string",
+            "description": "characters it must cover"
+          },
+          "limit": {
+            "type": "integer",
+            "description": "rows, default 40"
+          }
+        },
+        "required": []
       }
     }
   ]

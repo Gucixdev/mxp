@@ -16,18 +16,10 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
+from helpers import ROOT, UV, env, have  # noqa: E402
 from mcpclient import Client  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
 HEAVY = ("PIL", "av", "trimesh", "numpy", "fontTools", "markitdown", "brotli", "requests", "pandas", "magika", "onnxruntime", "mcp", "pydantic")
-UV = shutil.which("uv")
-have = lambda b: shutil.which(b) is not None  # noqa: E731
-
-
-def env(tmp: Path, **extra):
-    e = dict(os.environ, MXP_MEDIA_DIR=str(tmp / "media"), HOME=str(tmp / "home"), XDG_DATA_HOME=str(tmp / "share"))
-    e.update(extra)
-    return e
 
 
 # ---- lazy loading ----------------------------------------------------------------------------
@@ -42,13 +34,16 @@ def test_no_heavy_import_at_module_level():
     assert not bad, f"module-level imports outside the standard library (move them into the function that needs them): {bad}"
 
 
-def test_tools_list_and_license_load_no_heavy_library(tmp_path):
-    """Run the server with plain python3 (no pillow, av, trimesh, markitdown installed) and python -X importtime:
-    tools/list and the license tool must work and no heavy module may appear in the import log."""
-    c = Client([sys.executable, "-X", "importtime", str(ROOT / "mediactx.py")], env(tmp_path))
+def test_tools_list_and_fonts_load_no_heavy_library(tmp_path):
+    """Run the server with plain python3 and python -X importtime: tools/list, an error of `docs` (no network is used) and a `fonts` search
+    (fontconfig plus the name table read with struct) must work and no heavy module may appear in the import log."""
+    c = Client([sys.executable, "-X", "importtime", str(ROOT / "mediactx.py")], env(tmp_path, CONTEXT7_API_URL="http://127.0.0.1:9"))
     assert len(c.tools()) == 6
-    text, err = c.call("license", {"q": "MIT"})
-    assert not err and "permissive" in text
+    text, err = c.call("docs", {})
+    assert err and "pass `lib`" in text
+    if have("fc-list"):
+        text, err = c.call("fonts", {"q": "sans", "limit": 3})
+        assert not err and "|" in text, text
     log = c.close()
     loaded = {l.split("|")[-1].strip().split(".")[0] for l in log.splitlines() if "|" in l}
     assert not [m for m in HEAVY if m in loaded], [m for m in HEAVY if m in loaded]
@@ -69,12 +64,20 @@ def srv(tmp_path_factory):
 
 def test_tool_surface(srv):
     tools = srv.tools()
-    assert [t["name"] for t in tools] == ["read", "docs", "license", "probe", "edit", "make"]
+    assert [t["name"] for t in tools] == ["read", "docs", "probe", "edit", "make", "fonts"]
     for t in tools:
         assert "\n" not in t["description"] and len(t["description"]) < 700, t["name"]
-        assert t["inputSchema"]["required"], t["name"]
-    assert sum(len(json.dumps(t, separators=(",", ":"))) for t in tools) < 4400  # about 1100 tokens
+        assert t["inputSchema"]["required"] or t["name"] == "fonts", t["name"]  # fonts lists everything when called without arguments
+    assert sum(len(json.dumps(t, separators=(",", ":"))) for t in tools) < 3700  # was 3544 with license, about 920 tokens
     assert json.loads((ROOT / "tools.json").read_text())["tools"] == tools, "tools.json is stale: python3 mediactx.py --manifest > tools.json"
+
+
+def test_license_moved_to_codemode(srv):
+    """The license tool is gone; asking for it names where it went."""
+    assert "license" not in [t["name"] for t in srv.tools()]
+    t, err = srv.call("license", {"q": "MIT"})
+    assert err and "adapters.license" in t and "codemode" in t
+    assert (ROOT / "moved-out/license/mx/license.py").exists() and not (ROOT / "mx/license.py").exists()
 
 
 def test_errors_say_the_fix(srv):
@@ -84,8 +87,8 @@ def test_errors_say_the_fix(srv):
     assert err and "no file /nope/x.png" in t
     t, err = srv.call("nothing", {})
     assert err and "tools: read, docs" in t
-    t, err = srv.call("license", {"q": "xyzzyq"})
-    assert err and "Try" in t
+    t, err = srv.call("edit", {"source": "/nope/x.png", "do": "gray"})
+    assert err and "no file /nope/x.png" in t
 
 
 def test_aliases_work(srv, tmp_path):
@@ -94,44 +97,6 @@ def test_aliases_work(srv, tmp_path):
     for key in ("path", "url", "file", "input", "src"):
         t, err = srv.call("read", {key: str(f)})
         assert not err and "# Title" in t, key
-
-
-# ---- license ---------------------------------------------------------------------------------
-
-@pytest.fixture(scope="module")
-def lic():
-    sys.path.insert(0, str(ROOT))
-    from mx import license  # standard library only, no uv needed
-
-    return lambda q, **k: license.run({"q": q, **k})
-
-
-def test_license_detection(lic):
-    assert lic("mit").startswith("MIT | MIT License | permissive")
-    assert lic("mit or (gpl-2.0-or-later with classpath-exception-2.0)").startswith("valid: MIT OR (GPL-2.0-or-later WITH Classpath-exception-2.0)")
-    assert lic("mit and apache-2.0").startswith("valid: MIT AND Apache-2.0")
-    assert lic("MIT OR Foo").startswith("invalid:") and "fix:" in lic("MIT OR Foo")
-    assert lic("MIT OR").startswith("invalid:") and lic("(MIT").startswith("invalid:")
-    assert lic("GPL-2.0-only+").startswith("valid:")
-    assert "GPL-3.0-only (strong-copyleft): no" in lic("GPL-3.0-only, Apache-2.0 -> MIT")
-    assert "Apache-2.0 (permissive): yes" in lic("GPL-3.0-only, Apache-2.0 -> MIT")
-    assert "GPL-3.0-only (strong-copyleft): yes" in lic("GPL-3.0-only -> MIT", link="process")
-    assert "Apache-2.0 (permissive): no" in lic("Apache-2.0 into GPL-2.0-only")
-    assert "CC-BY-NC-4.0 (noncommercial): no" in lic("CC-BY-NC-4.0 -> MIT")
-    assert lic("I need a patent grant").startswith("1. Apache-2.0")
-    assert lic("permissive").startswith("47 match") or "match(es)" in lic("permissive")
-    assert "strong-copyleft" in lic("gnu general") and lic("gnu general").count("\n") >= 4
-    assert lic("MIT Apache-2.0").count("duties:") == 2
-
-
-def test_license_text_is_cached_and_written(lic, tmp_path, monkeypatch):
-    monkeypatch.setenv("MXP_MEDIA_DIR", str(tmp_path))
-    d = tmp_path / "licenses"
-    d.mkdir()
-    (d / "MIT.txt").write_text("Copyright (c) <year> <copyright holders>\nPermission is hereby granted")
-    out = tmp_path / "LICENSE"
-    r = lic("MIT text", holder="Acme", year="2026", out=str(out))
-    assert r.startswith(f"wrote {out}") and out.read_text().startswith("Copyright (c) 2026 Acme")
 
 
 # ---- read ------------------------------------------------------------------------------------
@@ -332,7 +297,7 @@ def test_font_probe_subset(srv, tmp_path):
     if not ttf.endswith(".ttf"):
         pytest.skip("no TrueType font found")
     t, _ = srv.call("probe", {"source": ttf})
-    assert t.startswith("kind=font family=")
+    assert t.startswith("kind=font family=") and " license=" in t
     o = tmp_path / "s.woff2"
     t, err = srv.call("edit", {"source": ttf, "do": "subset Hello 123", "out": str(o)})
     assert not err and o.exists() and o.stat().st_size < Path(ttf).stat().st_size, t

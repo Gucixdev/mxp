@@ -112,7 +112,7 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 | `ddg/fixture.html`, `ddg/anomaly.html` | Saved answer shape and bot-check page for the `ddg` parser tests. |
 | `license/spdx.json` | 740 licences and 86 exceptions from the SPDX list (CC0-1.0), 53,466 bytes; made by `license/build-data.ts`. |
 | `license/build-data.ts` | Rebuilds `spdx.json` from the SPDX `licenses.json` (offline, read only unless pointed at a file). |
-| `license/cases.json` | 37 questions with the expected answers of the Python `license` tool of mediactx (it stays where it is). |
+| `license/cases.json` | 37 questions with the expected answers of the Python `license` tool of mediactx (that code moved to `crates/adapters/mediactx/moved-out/license`, the comparison test still runs it). |
 | `license/compare.json` | The Python answers to those 37 questions, 11,355 bytes; the test also runs the Python tool live when `python3` exists. |
 | `test/fake.ts` | Fake HTTP server on 127.0.0.1, one handler per adapter, every request logged. |
 | `test/direct.ts` | Test transport with the same rules as `src/omni.rs` (hosts, guard, auth, scrub) pointed at the fake. |
