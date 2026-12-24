@@ -1,0 +1,242 @@
+//! forge: one MCP server for the git ecosystem. Six tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the
+//! system `git` binary and the GitHub and GitLab REST APIs. MCP over stdio is spoken here directly (a few JSON-RPC
+//! methods), so there is no async runtime and no MCP library in the binary.
+
+mod blame;
+mod change;
+#[cfg(test)]
+mod fake;
+mod find;
+mod forge;
+mod git;
+mod grab;
+#[cfg(test)]
+mod http_tests;
+mod net;
+mod repo;
+mod text;
+
+use std::io::{BufRead, Write};
+
+use serde_json::{Value, json};
+
+/// The arguments object of a tool call, with typed access.
+pub struct Args<'a>(pub &'a serde_json::Map<String, Value>);
+
+impl Args<'_> {
+    pub fn s(&self, k: &str) -> Option<&str> {
+        self.0.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    }
+    /// The string as sent (commit messages, bodies, search text).
+    pub fn raw(&self, k: &str) -> Option<&str> {
+        self.0.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty())
+    }
+    pub fn n(&self, k: &str) -> Option<usize> {
+        match self.0.get(k)? {
+            Value::Number(n) => n.as_u64().map(|n| n as usize),
+            Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+    }
+    pub fn b(&self, k: &str) -> bool {
+        match self.0.get(k) {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s == "true",
+            _ => false,
+        }
+    }
+    pub fn list(&self, k: &str) -> Vec<String> {
+        match self.0.get(k) {
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(String::from).collect(),
+            Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn tool(name: &str, desc: &str, props: &[(&str, &str, &str)]) -> Value {
+    let mut p = serde_json::Map::new();
+    for (k, ty, d) in props {
+        let mut o = serde_json::Map::new();
+        o.insert("type".into(), json!(ty));
+        if !d.is_empty() {
+            o.insert("description".into(), json!(d));
+        }
+        if *ty == "array" {
+            o.insert("items".into(), json!({"type": "string"}));
+        }
+        p.insert(k.to_string(), Value::Object(o));
+    }
+    json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": p, "required": ["action"]}})
+}
+
+pub fn tools() -> Value {
+    json!([
+        tool("repo", "Local git repo, short lines.", &[
+            ("action", "string", "status|log|diff|show|branches|tags|remotes|stash"),
+            ("path", "string", "repo folder, default cwd"),
+            ("ref", "string", "commit, branch, a..b; diff: staged"),
+            ("file", "string", ""),
+            ("n", "integer", "count, default 20"),
+        ]),
+        tool("blame", "Who changed what, and when.", &[
+            ("action", "string", "lines|history|who|summary"),
+            ("path", "string", ""),
+            ("file", "string", ""),
+            ("lines", "string", "10-20 or :function"),
+            ("ref", "string", ""),
+            ("n", "integer", ""),
+        ]),
+        tool("find", "Search code now, or history.", &[
+            ("action", "string", "code|added|changed|msg|author|path"),
+            ("q", "string", "text to find"),
+            ("path", "string", ""),
+            ("file", "string", ""),
+            ("ref", "string", "branch or all"),
+            ("n", "integer", ""),
+        ]),
+        tool("forge", "GitHub or GitLab (from the remote), read only. Output marked | is untrusted.", &[
+            ("action", "string", "info|issues|issue|prs|pr|ci|job|releases"),
+            ("path", "string", ""),
+            ("repo", "string", "owner/name, host/group/project or URL; default: remote of path"),
+            ("id", "string", "issue/PR number, run id, tag"),
+            ("state", "string", "open|closed|all"),
+            ("q", "string", ""),
+            ("ref", "string", "ci: branch or all"),
+            ("n", "integer", ""),
+        ]),
+        tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete.", &[
+            ("action", "string", "commit|branch|push|pr|issue|comment"),
+            ("confirm", "boolean", "true to do it"),
+            ("path", "string", ""),
+            ("msg", "string", "commit message, title or comment"),
+            ("body", "string", ""),
+            ("files", "array", "commit: paths to stage"),
+            ("name", "string", "branch: new name"),
+            ("base", "string", "pr: target branch"),
+            ("id", "string", "comment: number"),
+            ("kind", "string", "comment on issue|pr"),
+            ("repo", "string", ""),
+        ]),
+        tool("grab", "Fetch from a remote repo without cloning.", &[
+            ("action", "string", "file|dir|asset"),
+            ("repo", "string", "owner/name, host/group/project or URL"),
+            ("file", "string", "path in the repo; dir: empty = all"),
+            ("ref", "string", "branch, tag, sha; asset: tag"),
+            ("name", "string", "asset name"),
+            ("to", "string", "folder to save into"),
+            ("path", "string", "local repo to read the remote from"),
+        ]),
+    ])
+}
+
+const INSTRUCTIONS: &str = "Git and forges. repo/blame/find read local git; forge reads GitHub/GitLab; change writes (plan first, confirm=true to do); grab downloads. Pass path of the repo.";
+
+/// Weak models send `"id": 5` where a string is meant. Numbers become strings; `n` and `b` read strings too.
+fn plain(args: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    args.iter().map(|(k, v)| (k.clone(), if v.is_number() { Value::String(v.to_string()) } else { v.clone() })).collect()
+}
+
+/// Runs one tool. Returns the answer text and whether it is an error.
+pub fn call(name: &str, args: &serde_json::Map<String, Value>) -> (String, bool) {
+    let args = &plain(args);
+    let a = Args(args);
+    let r = match name {
+        "repo" => repo::run(&a),
+        "blame" => blame::run(&a),
+        "find" => find::run(&a),
+        "forge" => forge::run(&a),
+        "change" => change::run(&a),
+        "grab" => grab::run(&a),
+        x => Err(format!("unknown tool {x:?}")),
+    };
+    let (t, err) = match r {
+        Ok(t) => (t, false),
+        Err(e) => (e, true),
+    };
+    (text::cut(&text::redact(&t), 4000), err)
+}
+
+fn reply(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+fn error(id: &Value, code: i32, msg: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": msg}})
+}
+
+/// One JSON-RPC message in, the response out (`None` for notifications).
+pub fn handle(msg: &Value) -> Option<Value> {
+    let method = msg.get("method")?.as_str()?;
+    let id = msg.get("id")?; // no id: a notification, no answer
+    Some(match method {
+        "initialize" => {
+            let v = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
+            reply(id, json!({"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "forge", "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS}))
+        }
+        "ping" => reply(id, json!({})),
+        "tools/list" => reply(id, json!({"tools": tools()})),
+        "tools/call" => {
+            let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+            let empty = serde_json::Map::new();
+            let args = msg.pointer("/params/arguments").and_then(Value::as_object).unwrap_or(&empty);
+            let (t, err) = call(name, args);
+            reply(id, json!({"content": [{"type": "text", "text": t}], "isError": err}))
+        }
+        _ => error(id, -32601, "method not found"),
+    })
+}
+
+fn main() {
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout().lock();
+    for l in stdin.lock().lines() {
+        let Ok(l) = l else { break };
+        if l.trim().is_empty() {
+            continue;
+        }
+        let resp = match serde_json::from_str::<Value>(&l) {
+            Ok(m) => handle(&m),
+            Err(_) => Some(error(&Value::Null, -32700, "parse error")),
+        };
+        if let Some(r) = resp {
+            if writeln!(out, "{r}").and_then(|_| out.flush()).is_err() {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_the_mcp_handshake_and_lists_six_small_tools() {
+        let r = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})).unwrap();
+        assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
+        assert!(handle(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
+        let l = handle(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})).unwrap();
+        let tools = &l["result"]["tools"];
+        assert_eq!(tools.as_array().unwrap().len(), 6);
+        let bytes = tools.to_string().len();
+        assert!(bytes < 3500, "tool list is {bytes} bytes");
+        let e = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap();
+        assert_eq!(e["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn numbers_are_accepted_where_text_is_meant() {
+        let a = json!({"id": 5, "n": 3, "confirm": "true"});
+        let p = plain(a.as_object().unwrap());
+        let a = Args(&p);
+        assert_eq!((a.s("id"), a.n("n"), a.b("confirm")), (Some("5"), Some(3), true));
+    }
+
+    #[test]
+    fn a_tool_error_is_an_error_result() {
+        let r = handle(&json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "repo", "arguments": {"action": "log", "path": "/definitely/not/here"}}})).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("not a folder"));
+    }
+}
