@@ -54,6 +54,10 @@ Details and limits: [../README.md](../README.md#keys).
 bearer, header, query or basic key means the adapter works without it and the host adds the key only when it has one), `headers`,
 `guard`, `read_post` (POST paths that only read), `hosts`, `uses`, `shared`, `files`, `writes`, `notes`,
 `license` (`spdx` of the code, `api_terms` URL of the service).
+`key_url` is optional: a map of key name to one https URL where a person creates that key (at most 200 characters, no spaces, no
+userinfo, only names the adapter reads; a key that is minted rather than created, such as an OAuth refresh token, gets none). The
+`adapters` list returns it next to `keys`, and the dashboard shows a "Get key" link beside the field. Each URL comes from the
+provider documentation, not from memory; `searxng` has none because its variable is an address.
 
 ## Adapters
 

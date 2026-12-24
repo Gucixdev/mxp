@@ -48,6 +48,30 @@ Deno.test("adapter.json: `uses` names adapters that exist; every name in `writes
   }
 });
 
+Deno.test("adapter.json: key_url is a map of key name to one https URL, and every adapter with a key a person creates has one", () => {
+  const keyNames = (m: Record<string, any>): string[] => [...Object.entries(m.auth ?? {}).filter(([k]) => k.endsWith("env")).map(([, v]) => String(v)), ...(m.base_env ? [m.base_env] : [])];
+  let linked = 0;
+  for (const m of manifests) {
+    const keys = keyNames(m);
+    if (m.key_url === undefined) continue;
+    linked++;
+    ok(m.key_url !== null && typeof m.key_url === "object" && !Array.isArray(m.key_url), `${m.id}: key_url is a map of key name to URL`);
+    ok(Object.keys(m.key_url).length > 0, `${m.id}: key_url is not empty`);
+    for (const [k, u] of Object.entries<unknown>(m.key_url)) {
+      ok(keys.includes(k), `${m.id}: key_url names ${k}, which the adapter does not read`);
+      ok(typeof u === "string" && u.startsWith("https://"), `${m.id}: ${k} URL is https`);
+      const s = u as string;
+      ok(s.length <= 200 && !/\s/.test(s) && !s.includes("\\"), `${m.id}: ${k} URL is short, one token`);
+      const parsed = new URL(s);
+      ok(parsed.protocol === "https:" && parsed.username === "" && parsed.password === "" && parsed.hostname.includes("."), `${m.id}: ${k} URL has no userinfo and a real host`);
+    }
+  }
+  eq(linked, 18, "adapters with a key_url");
+  // searxng reads an address (SEARXNG_URL), not a key; every other adapter that reads a name has a link for at least one of them
+  const without = manifests.filter((m) => keyNames(m).length && m.key_url === undefined).map((m) => m.id);
+  eq(without, ["searxng"], "adapters with keys and no key_url");
+});
+
 Deno.test("adapters.list(): every adapter with id, about, hosts, key names, writes and a licence line; no key value", async () => {
   const f = startFake({}); useFake(f, { GOOGLE_CLIENT_ID: "cid-0123456789", HCLOUD_TOKEN: ["FAKE", "KEY-hc-0123456789"].join("") });
   const l = await adapters.list();

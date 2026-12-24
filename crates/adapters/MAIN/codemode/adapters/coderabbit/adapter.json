@@ -8,6 +8,9 @@
     "env": "CODERABBIT_API_KEY",
     "name": "x-coderabbitai-api-key"
   },
+  "key_url": {
+    "CODERABBIT_API_KEY": "https://app.coderabbit.ai/settings/api-keys"
+  },
   "guard": true,
   "hosts": [
     "api.coderabbit.ai"

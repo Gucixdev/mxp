@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "TYPESAFE_API_KEY"
   },
+  "key_url": {
+    "TYPESAFE_API_KEY": "https://console.typesafe.ai/keys"
+  },
   "guard": true,
   "read_post": [
     "/v1/systemone"

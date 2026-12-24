@@ -11,6 +11,10 @@
     "client_secret_env": "GOOGLE_CLIENT_SECRET",
     "refresh_env": "GOOGLE_REFRESH_TOKEN"
   },
+  "key_url": {
+    "GOOGLE_CLIENT_ID": "https://console.cloud.google.com/apis/credentials",
+    "GOOGLE_CLIENT_SECRET": "https://console.cloud.google.com/apis/credentials"
+  },
   "guard": true,
   "hosts": [
     "sheets.googleapis.com",

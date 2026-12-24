@@ -87,6 +87,20 @@ pub fn key_names(m: &Value) -> Vec<String> {
     v
 }
 
+/// A link to the page where a key is created: https only, at most 200 characters, one token (no whitespace, control character or
+/// backslash), a host, and no userinfo (`https://x.test@evil.test/` would open the part after the @).
+pub fn key_url_ok(u: &str) -> bool {
+    let Some(rest) = u.strip_prefix("https://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    u.len() <= 200 && !host.is_empty() && !host.contains('@') && !u.contains('\\') && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The manifest `key_url` (key name to URL) as the list shows it: only names the adapter reads and links that pass `key_url_ok`.
+fn key_urls(m: &Value) -> Value {
+    let names = key_names(m);
+    Value::Object(m["key_url"].as_object().into_iter().flatten().filter(|(k, u)| names.contains(k) && u.as_str().is_some_and(key_url_ok)).map(|(k, u)| (k.clone(), u.clone())).collect())
+}
+
 /// Per key name of a manifest: `here` (typed in the dashboard, `keys.rs`), `host` (the environment or a key file of the host) or
 /// `no`. Names only, never a value.
 fn key_state(cfg: &Cfg, m: &Value) -> Value {
@@ -126,7 +140,7 @@ pub fn info_with(cfg: &Cfg, off: &std::collections::BTreeSet<String>) -> Value {
                 let key_set = !http || row.is_some_and(|r| crate::omni::keyed(cfg, r));
                 let enabled = !off.contains(a.id);
                 json!({
-                    "id": a.id, "about": m["about"], "kind": m["kind"], "hosts": m["hosts"], "keys": key_names(m), "key_state": key_state(cfg, m),
+                    "id": a.id, "about": m["about"], "kind": m["kind"], "hosts": m["hosts"], "keys": key_names(m), "key_url": key_urls(m), "key_state": key_state(cfg, m),
                     "keyed": key_set && enabled, "key_set": key_set, "enabled": enabled, "last_use": used.get(a.id),
                     "state": if !enabled { "switched off" } else if !key_set { "no key" } else { "ready" },
                     "writes": m["writes"], "uses": m.get("uses").cloned().unwrap_or(json!([])), "license": m["license"], "notes": s(m, "notes"),
@@ -278,6 +292,22 @@ pub fn validate(list: &[Adapter], providers: &[String]) -> Vec<String> {
         for n in key_names(m) {
             if !env_ok(&n) {
                 bad(format!("{n} is not a variable name"));
+            }
+        }
+        if let Some(u) = m.get("key_url") {
+            match u.as_object() {
+                Some(map) if !map.is_empty() => {
+                    let names = key_names(m);
+                    for (k, v) in map {
+                        if !names.contains(k) {
+                            bad(format!("key_url names {k}, which this adapter does not read"));
+                        }
+                        if !v.as_str().is_some_and(key_url_ok) {
+                            bad(format!("key_url of {k} is one https URL of at most 200 characters, no spaces, no userinfo"));
+                        }
+                    }
+                }
+                _ => bad("key_url is a map of key name to URL, not empty".into()),
             }
         }
         if m["auth"].get("optional").is_some() && (m["auth"]["optional"] != json!(true) || !matches!(s(&m["auth"], "t"), "bearer" | "header" | "query" | "basic")) {
@@ -506,6 +536,83 @@ mod tests {
         assert_eq!(by("searxng")["keys"], json!(["SEARXNG_URL"]));
         assert_eq!(by("brave")["keyed"], false);
         assert!(by("gmail")["license"]["api_terms"].as_str().unwrap().starts_with("https://"));
+    }
+
+    fn problems(m: Value) -> String {
+        validate(&[Adapter { id: "x", manifest: m, ts: "", files: &[] }], &["groq".to_string()]).join(" | ")
+    }
+
+    fn with_key_url(u: Value) -> Value {
+        json!({"id": "x", "about": "a good about line", "kind": "k", "base": "https://api.x.test/v1", "auth": {"t": "bearer", "env": "X_KEY"}, "guard": true, "hosts": ["api.x.test"], "writes": ["send"], "license": {"spdx": "MIT", "api_terms": "https://x.test/terms"}, "key_url": u})
+    }
+
+    #[test]
+    fn key_url_takes_https_only_and_names_a_key_of_the_adapter() {
+        assert_eq!(problems(with_key_url(json!({"X_KEY": "https://x.test/keys?tab=api#new"}))), "");
+        assert_eq!(problems(with_key_url(json!({"X_KEY": "https://x.test/@me"}))), "", "an @ in the path is not userinfo");
+        let long = format!("https://x.test/{}", "a".repeat(200 - 15));
+        assert_eq!(long.len(), 200);
+        assert_eq!(problems(with_key_url(json!({"X_KEY": long}))), "", "200 characters is the limit and passes");
+        let too_long = format!("https://x.test/{}", "a".repeat(200 - 14));
+        assert_eq!(too_long.len(), 201);
+        let refused = [
+            ("http://x.test/keys", "http"),
+            ("javascript:alert(1)", "javascript"),
+            ("data:text/html,<b>x</b>", "data"),
+            ("//x.test/keys", "no scheme"),
+            ("HTTPS://x.test/keys", "upper case scheme"),
+            ("https://user:pw@x.test/keys", "userinfo"),
+            ("https://user@x.test/keys", "userinfo without password"),
+            ("https://x.test/a b", "space"),
+            ("https://x.test/a\tb", "tab"),
+            ("https://x.test/a\nb", "newline"),
+            ("https://x.test\\@evil.test/", "backslash"),
+            ("https:///keys", "no host"),
+            ("https://", "nothing after the scheme"),
+            ("", "empty"),
+            (too_long.as_str(), "201 characters"),
+        ];
+        for (u, why) in refused {
+            assert!(problems(with_key_url(json!({"X_KEY": u}))).contains("key_url"), "{why}: {u:?} must be refused");
+        }
+        // the shape: a map of key name to one URL
+        for (v, why) in [(json!("https://x.test/keys"), "a bare string"), (json!(["https://x.test/keys"]), "a list"), (json!({"X_KEY": 7}), "a number"), (json!({"X_KEY": ["https://x.test/"]}), "a list as value"), (json!({"OTHER_KEY": "https://x.test/keys"}), "a name the adapter does not read")] {
+            assert!(problems(with_key_url(v)).contains("key_url"), "{why} must be refused");
+        }
+        // an adapter with no key has nothing to link
+        let mut m = with_key_url(json!({"X_KEY": "https://x.test/keys"}));
+        m.as_object_mut().unwrap().remove("base");
+        m.as_object_mut().unwrap().remove("auth");
+        m["guard"] = json!(false);
+        m["hosts"] = json!([]);
+        m["writes"] = json!([]);
+        assert!(problems(m).contains("key_url"));
+    }
+
+    #[test]
+    fn the_list_carries_key_url_next_to_keys_and_it_is_a_valid_link_for_every_row() {
+        let none = Cfg { fake: None, key: Box::new(|_| None) };
+        let rows = info(&none);
+        let rows = rows.as_array().unwrap();
+        let by = |n: &str| rows.iter().find(|r| r["id"] == n).unwrap().clone();
+        assert_eq!(by("brave")["key_url"]["BRAVE_API_KEY"], json!("https://api-dashboard.search.brave.com/app/keys"));
+        assert_eq!(by("ddg")["key_url"], json!({}), "no key, no link");
+        assert_eq!(by("models")["key_url"], json!({}));
+        let g = by("gmail")["key_url"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        assert_eq!(g, ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"], "a console page for the client pair, none for tokens that are minted");
+        let linked = rows.iter().filter(|r| !r["key_url"].as_object().unwrap().is_empty()).count();
+        assert_eq!(linked, 18, "every adapter with a key a person creates has a link");
+        for r in rows {
+            let keys: Vec<&str> = r["keys"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            for (k, u) in r["key_url"].as_object().unwrap() {
+                assert!(keys.contains(&k.as_str()), "{}: {k} is not one of its keys", r["id"]);
+                let u = u.as_str().unwrap();
+                assert!(u.starts_with("https://") && u.len() <= 200 && !u.contains(char::is_whitespace), "{}: {u}", r["id"]);
+            }
+        }
+        // a URL is not a secret, and no value of a key comes with it
+        let cfg = Cfg { fake: None, key: Box::new(|k| (k == "BRAVE_API_KEY").then(|| "fake-key-0123456789abcdef".to_string())) };
+        assert!(!info(&cfg).to_string().contains("fake-key-0123456789abcdef"));
     }
 
     #[test]

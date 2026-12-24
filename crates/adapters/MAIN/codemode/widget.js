@@ -5,6 +5,7 @@
 // A switch is a write (`adapters action=set`, `tool action=set`): it goes through own.call, so it carries the same page token as every other call.
 // A key is typed in a password field and sent once (`adapters action=key`, argument `secret`: that name makes the gateway audit and the bash history
 // hide it); the field is emptied before the call, the widget keeps the value nowhere else and the card only ever says set or not set.
+// A key field with a `key_url` also gets a "Get key" link (an anchor, https only, target _blank, rel noopener noreferrer): sign in there, create the key, paste it here.
 // Open a view with #w-codemode/usage, #w-codemode/snippets or #w-codemode/snippets|NAME, #w-codemode/history or #w-codemode/history|SEARCH,
 // #w-codemode/commands or #w-codemode/commands|SEARCH (every command word of bash runs and every tool a ts run called),
 // #w-codemode/connectors or #w-codemode/connectors|SEARCH (own.arg); the old name #w-codemode/tools opens the same view.
@@ -306,12 +307,21 @@ function toolRows(ownText, ad) {
   }
   for (const a of (ad && ad.adapters) || []) {
     const core = (ad.core || []).includes(a.id);
-    rows.push({ type: "adapter", id: a.id, lang: "ts", about: a.about || "", hosts: a.hosts || [], keys: a.keys || [], key_state: a.key_state || null, key_set: !!a.key_set, tags: [a.kind, a.writes && a.writes.length ? "writes: " + a.writes.join(", ") : "read only"].filter(Boolean), uses: a.uses || [], enabled: a.enabled !== false, state: a.state || (a.enabled === false ? "switched off" : "ready"), last: used[a.id] || null, core });
+    rows.push({ type: "adapter", id: a.id, lang: "ts", about: a.about || "", hosts: a.hosts || [], keys: a.keys || [], key_state: a.key_state || null, key_url: a.key_url || null, key_set: !!a.key_set, tags: [a.kind, a.writes && a.writes.length ? "writes: " + a.writes.join(", ") : "read only"].filter(Boolean), uses: a.uses || [], enabled: a.enabled !== false, state: a.state || (a.enabled === false ? "switched off" : "ready"), last: used[a.id] || null, core });
   }
   return rows;
 }
 const STATE_WORDS = { "switched off": "switched off by you", "no key": "no key", ready: "on" };
 const KEY_WORDS = { here: "set here", host: "set on the host", no: "not set" };
+// The page where a key is created, from `key_url` (name -> URL) of the adapter row. The server checked it (src/adapters.rs `key_url_ok`); it is
+// checked again here, because a link is the one place a string from outside becomes something a click acts on: https only, at most 200
+// characters, one token, a host, no userinfo, no backslash. Anything else gives no link.
+const SAFE_URL = /^https:\/\/[^\s\\\x00-\x1f\x7f\/?#@]+(?:[\/?#][^\s\\\x00-\x1f\x7f]*)?$/;
+const safeUrl = (u) => (typeof u === "string" && u.length <= 200 && SAFE_URL.test(u) ? u : null);
+function keyLink(r, k) {
+  const u = r.key_url && typeof r.key_url === "object" && !Array.isArray(r.key_url) ? safeUrl(r.key_url[k]) : null;
+  return u ? h("a", { className: "a", textContent: "Get key", href: u, target: "_blank", rel: "noopener noreferrer", title: "Open the page where you create " + k + " in a new tab: sign in there, create the key, paste it here", style: `${TOUCH};display:inline-flex;align-items:center;padding:0 .9em;text-decoration:none;color:inherit` }) : null;
+}
 // One field per key name. The value is read and the field emptied before anything is sent; nothing else holds it. Shown only when the
 // server reports `key_state` (a build from before the keys has no `adapters action=key`).
 function keyBox(r, save, clear) {
@@ -321,7 +331,7 @@ function keyBox(r, save, clear) {
     const go = () => { const v = inp.value.trim(); inp.value = ""; save(r, k, v); };
     inp.onkeydown = (e) => { if (e && e.key === "Enter") go(); };
     return h("div", { style: "margin:.5em 0" },
-      h("div", { style: "display:flex;flex-wrap:wrap;gap:.3em .6em;align-items:baseline" }, h("span", { className: "kv", style: "font-family:monospace;word-break:break-all", textContent: k }), h("span", { className: "pill", dataset: { key: k, keystate: st }, style: `color:var(${st === "no" ? "--busy" : "--ok"})`, textContent: KEY_WORDS[st] || st })),
+      h("div", { style: "display:flex;flex-wrap:wrap;gap:.3em .6em;align-items:baseline" }, h("span", { className: "kv", style: "font-family:monospace;word-break:break-all", textContent: k }), h("span", { className: "pill", dataset: { key: k, keystate: st }, style: `color:var(${st === "no" ? "--busy" : "--ok"})`, textContent: KEY_WORDS[st] || st }), keyLink(r, k)),
       h("div", { style: "display:flex;flex-wrap:wrap;gap:.4em;margin-top:.2em" }, inp,
         h("button", { className: "a", textContent: "save", title: "Store the value typed in the field", style: TOUCH + ";padding:0 .9em", onclick: (e) => { e.stopPropagation(); go(); } }),
         st === "here" ? h("button", { className: "a", textContent: "clear", title: "Remove the stored value of " + k, style: TOUCH + ";padding:0 .9em", onclick: (e) => { e.stopPropagation(); clear(r, k); } }) : null));

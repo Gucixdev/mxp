@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "NOTION_API_KEY"
   },
+  "key_url": {
+    "NOTION_API_KEY": "https://app.notion.com/developers/connections"
+  },
   "headers": {
     "Notion-Version": "2022-06-28"
   },

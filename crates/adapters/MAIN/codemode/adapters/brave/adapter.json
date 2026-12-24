@@ -8,6 +8,9 @@
     "env": "BRAVE_API_KEY",
     "name": "X-Subscription-Token"
   },
+  "key_url": {
+    "BRAVE_API_KEY": "https://api-dashboard.search.brave.com/app/keys"
+  },
   "headers": {
     "Accept": "application/json"
   },

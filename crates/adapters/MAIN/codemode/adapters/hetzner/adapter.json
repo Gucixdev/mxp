@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "HCLOUD_TOKEN"
   },
+  "key_url": {
+    "HCLOUD_TOKEN": "https://console.hetzner.com/"
+  },
   "guard": true,
   "hosts": [
     "api.hetzner.cloud"

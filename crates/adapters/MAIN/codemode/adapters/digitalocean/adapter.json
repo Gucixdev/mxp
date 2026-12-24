@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "DIGITALOCEAN_TOKEN"
   },
+  "key_url": {
+    "DIGITALOCEAN_TOKEN": "https://cloud.digitalocean.com/account/api/tokens"
+  },
   "guard": true,
   "hosts": [
     "api.digitalocean.com"

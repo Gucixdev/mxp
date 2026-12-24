@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "VULTR_API_KEY"
   },
+  "key_url": {
+    "VULTR_API_KEY": "https://console.vultr.com/"
+  },
   "guard": true,
   "hosts": [
     "api.vultr.com"

@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "SLACK_TOKEN"
   },
+  "key_url": {
+    "SLACK_TOKEN": "https://api.slack.com/apps"
+  },
   "guard": true,
   "hosts": [
     "slack.com"

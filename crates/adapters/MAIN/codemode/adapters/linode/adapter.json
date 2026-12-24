@@ -7,6 +7,9 @@
     "t": "bearer",
     "env": "LINODE_TOKEN"
   },
+  "key_url": {
+    "LINODE_TOKEN": "https://cloud.linode.com/"
+  },
   "guard": true,
   "hosts": [
     "api.linode.com"

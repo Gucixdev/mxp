@@ -86,11 +86,17 @@ const cardIds = (m: { root: El }) => m.root.all().filter((e) => e.dataset.type).
 function assertPhone(root: El) {
   for (const e of root.all()) {
     const css = String((e.style as unknown as { cssText?: string }).cssText ?? "");
-    if (["button", "input", "select"].includes(e.tag)) assert(css.includes("min-height:44px"), `${e.tag} "${e.textContent.slice(0, 20)}" has no 44 px touch target: ${css}`);
+    if (["button", "input", "select", "a"].includes(e.tag)) assert(css.includes("min-height:44px"), `${e.tag} "${e.textContent.slice(0, 20)}" has no 44 px touch target: ${css}`);
     for (const m of css.matchAll(/(?:^|;)\s*(min-)?width:(\d+)px/g)) assert(+m[2] <= (m[1] ? 300 : 360), `fixed width ${m[0]} on ${e.tag}`);
   }
 }
-function assertNoMarkupElements(root: El) { for (const e of root.all()) assert(!["script", "img", "iframe", "a", "svg", "object"].includes(e.tag), "element " + e.tag); }
+// an anchor is allowed only as the Get key link of a key field: https, a new tab, no opener
+function assertNoMarkupElements(root: El) {
+  for (const e of root.all()) {
+    if (e.tag === "a") { const a = e as unknown as { textContent: string; href: string; target: string; rel: string }; assert(a.textContent === "Get key" && /^https:\/\//.test(a.href) && a.target === "_blank" && a.rel === "noopener noreferrer", "an anchor that is not a safe Get key link: " + a.href); continue; }
+    assert(!["script", "img", "iframe", "svg", "object"].includes(e.tag), "element " + e.tag);
+  }
+}
 
 Deno.test("history: newest first, whole command in an expandable row, shown as text only", async () => {
   const m = mount("history", (c) => (c.tool === "stats" ? PAGE1 : new Error("unexpected " + c.tool)));
@@ -312,6 +318,48 @@ Deno.test("connectors: a key field per key name, a password field, write only: s
   click(btnIn(cardOf(m, "notion"), "clear")); await tick();
   assertEquals(m.calls.filter((c) => c.args.action === "key_clear"), [{ tool: "adapters", args: { action: "key_clear", name: "NOTION_TOKEN" } }]);
   assertNoMarkupElements(m.root); assertPhone(m.root);
+});
+
+// `key_url` (src/adapters.rs): per key name, the page where a person creates that key. The widget links it once more checked, as a plain anchor.
+Deno.test("connectors: a Get key link per key with a URL: new tab, no opener, textContent only, 44 px, https only", async () => {
+  const ad = JSON.parse(ADAPTERS([])); const get = (id: string) => ad.adapters.find((a: { id: string }) => a.id === id);
+  const GOOD = "https://console.example.test/keys?tab=api#new", GOOD2 = "https://second.example.test/tokens";
+  get("brave").key_url = { KEY_BRAVE: GOOD };
+  // two keys, one URL: the link sits on the key that has it and on no other
+  const w = get("websearch"); w.keys = ["K_ONE", "K_TWO"]; w.key_state = { K_ONE: "no", K_TWO: "no" }; w.key_set = false; w.state = "no key"; w.key_url = { K_ONE: GOOD2, NOT_A_KEY: GOOD };
+  // hostile answers: every one of these must render no link at all
+  const hostile = ["javascript:alert(1)", "data:text/html,<b>x</b>", "http://x.test/keys", "//x.test/keys", "HTTPS://x.test/keys", "https://user:pw@x.test/keys", "https://user@x.test/keys", "https://x.test/a b", "https://x.test\\@evil.test/", "https://" + "a".repeat(200), "https:///keys", "https://x.test/\n", HOSTILE, "", null, 7, [GOOD], { u: GOOD }];
+  const n = get("notion"); n.keys = hostile.map((_, i) => "H_" + i); n.key_state = Object.fromEntries(n.keys.map((k: string) => [k, "no"])); n.key_set = false; n.state = "no key"; n.key_url = Object.fromEntries(n.keys.map((k: string, i: number) => [k, hostile[i]]));
+  get("ddg").key_url = [GOOD];                                   // a list instead of a map: ignored, no crash
+  const m = mount("connectors", (c) => (c.tool === "tool" ? OWN : JSON.stringify(ad)));
+  await tick();
+  const anchors = (e: El) => e.all().filter((x) => x.tag === "a") as unknown as { tag: string; textContent: string; href: string; target: string; rel: string; style: { cssText: string }; parent: El; onclick?: unknown }[];
+  // brave: one link, with the properties of a safe new-tab link
+  const [a] = anchors(cardOf(m, "brave"));
+  assertEquals(anchors(cardOf(m, "brave")).length, 1);
+  assertEquals([a.textContent, a.href, a.target, a.rel], ["Get key", GOOD, "_blank", "noopener noreferrer"]);
+  assert(a.style.cssText.includes("min-height:44px") && a.style.cssText.includes("min-width:44px"), "a 44 px target: " + a.style.cssText);
+  assert(a.onclick === undefined, "a plain link: the browser opens it, no script does");
+  assertStringIncludes(a.parent.textContent, "KEY_BRAVE");        // next to the name of its key
+  // websearch: K_ONE has the link, K_TWO has none, NOT_A_KEY has no field and so none
+  const wa = anchors(cardOf(m, "websearch"));
+  assertEquals(wa.length, 1);
+  assertEquals(wa[0].href, GOOD2);
+  assert(wa[0].parent.textContent.includes("K_ONE") && !wa[0].parent.textContent.includes("K_TWO"), "on the row of K_ONE only");
+  // hostile URLs and wrong shapes: no link, and the fields are still there
+  assertEquals(anchors(cardOf(m, "notion")).length, 0);
+  assertEquals(anchors(cardOf(m, "ddg")).length, 0);
+  assertEquals(cardOf(m, "notion").all().filter((e) => e.tag === "input").length, hostile.length);
+  assertEquals(m.root.all().filter((e) => e.tag === "a").length, 2);   // two links on the page: brave and K_ONE
+  // the URL is data of the link only: not in any text, and the page has no markup elements besides these links
+  assert(!everything(m.root).includes("javascript:") && !everything(m.root).includes("data:text"), "a refused URL is not shown anywhere");
+  assertNoMarkupElements(m.root); assertPhone(m.root);
+  // the link opens a page; it never calls the server
+  assertEquals(m.calls.map((c) => c.tool + ":" + (c.args.action ?? "")), ["tool:list", "adapters:list"]);
+  // a server from before key_url has no links
+  const old = JSON.parse(ADAPTERS([])); const om = mount("connectors", (c) => (c.tool === "tool" ? OWN : JSON.stringify(old)));
+  await tick();
+  assertEquals(om.root.all().filter((e) => e.tag === "a").length, 0);
 });
 
 Deno.test("connectors: an error that echoes the value is shown with the value cut out, and nothing is kept", async () => {

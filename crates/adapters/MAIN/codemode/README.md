@@ -90,7 +90,7 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
   omniapi and the adapters (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `adapters.rs` the registry,
   manifest checks and lazy file selection of the adapters, `history.rs` the run history (store, search, masking,
-  import of old runs), `hint.rs` the hint line of `run`, `switch.rs` the switches and last-use times, `keys.rs` the key file. `cargo test -p codemode` runs 72 tests;
+  import of old runs), `hint.rs` the hint line of `run`, `switch.rs` the switches and last-use times, `keys.rs` the key file. `cargo test -p codemode` runs 74 tests;
   `deno test --no-config --allow-read widget.test.ts` runs 12 widget tests against a fake DOM;
   `deno run --allow-all omniapi/test/e2e.ts BINARY` runs 25 end-to-end checks (needs a plain shell: bubblewrap does not nest).
 
@@ -171,6 +171,8 @@ The connectors tab takes API keys so that nobody has to edit `~/.secrets`. How i
   `core` has no switch. Click an own tool for its code and git history. A card whose adapter needs keys has a
   "keys: type or clear" section: one password field per key name (autocomplete off, no markup written, 44 px high)
   with `save` (also Enter) and, for a key stored here, `clear`. It opens by itself while the adapter has no key.
+  A key with a `key_url` in its manifest has a "Get key" link (new tab, `rel="noopener noreferrer"`, https only, checked in
+  `src/adapters.rs` and again in the widget) to the provider page where the key is created; 18 adapters have one.
   Under the heading the page says where the file is and that it is write only.
 - It reads the text output of `stats` and `snippet`, so a change in those formats needs a change in the parsers at
   the top of the file (`parseCommands` reads the header line `N commands in R runs` and the rows of `view=commands`).

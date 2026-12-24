@@ -12,6 +12,10 @@
     "refresh_env": "MS_REFRESH_TOKEN",
     "scope": "Mail.ReadWrite Mail.Send offline_access"
   },
+  "key_url": {
+    "MS_CLIENT_ID": "https://entra.microsoft.com",
+    "MS_CLIENT_SECRET": "https://entra.microsoft.com"
+  },
   "headers": {
     "Prefer": "outlook.body-content-type=\"text\""
   },
