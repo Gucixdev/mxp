@@ -200,3 +200,7 @@ JS/TS and six graph rules such as import cycles and unused private symbols) and 
 and shellcheck 7.5 s on 40 scripts. It does not replace them: on shell it finds 6 of the 72 lines shellcheck reports for
 SC2086 and SC2015, on Rust it matches 112 of 116 `unwrap`, `expect` and `unsafe` lines clippy reports. The numbers and the
 rule to lint-code table are in the [graphify README](crates/adapters/MAIN/graphify/README.md).
+
+## Roadmap
+
+Open work with priorities (P0 to P3), status and sources: [docs/ROADMAP.md](docs/ROADMAP.md).
