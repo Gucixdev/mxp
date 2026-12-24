@@ -1,7 +1,78 @@
 # MXP, the model extension protocol
 
-One MCP backbone in Rust (`mxp`, formerly own-mcp) and the servers that run on it. The gateway shows the model 4 tools; the servers behind it
-start on first use, stop when idle, and are watched for hangs.
+**One door between an AI assistant and all the tools it needs.** Instead of loading dozens of tools into the assistant's
+head at the start of every chat, MXP shows it four, and the rest wake up only when they are used.
+
+## In plain words
+
+An AI assistant gets better the more tools it has: one that reads your code, one that remembers things, one that turns
+a PDF into text. But every tool it is told about costs memory and money before it has done anything, and every tool
+that runs all day uses your computer for nothing.
+
+MXP is the front desk. The assistant asks it "who can do X?", and MXP finds the tool, starts it, hands back the answer
+and lets it go to sleep again. Everything runs on your machine. No account, no cloud, nothing is sent anywhere unless
+a tool is built to fetch a web page.
+
+What comes in the box:
+
+| It gives the assistant | Adapter |
+|---|---|
+| A map of your code, so it finds things without reading every file (71 languages) | [graphify](crates/adapters/MAIN/graphify/README.md) |
+| The ability to do many steps in one go, safely, in a locked box | [codemode](crates/adapters/MAIN/codemode/README.md) |
+| A memory that survives between chats | [mem0](crates/adapters/MAIN/mem0/README.md) |
+| A notebook of linked pages it writes and keeps tidy | [llmwiki](crates/adapters/MAIN/llmwiki/README.md) |
+| Helpers that shrink noisy output, cut padding from text and save checkpoints | [external](crates/adapters/MAIN/external/README.md) |
+| PDFs, Word, Excel, web pages and YouTube videos turned into readable text | [markitdown](crates/adapters/markitdown/README.md) |
+| Photos, video, 3D models, fonts, OpenSCAD and Blender in one place | [mediactx](crates/adapters/mediactx/README.md) |
+| Current library docs and a license checker | [refs](crates/adapters/refs/README.md) |
+
+That is more than 50 tools behind four. Ask the gateway to find one:
+
+```
+search "license"
+
+3 of 56 tools
+refs.license - SPDX license data and a quick license check, offline except `text`. action: lookup (one id), search (words, fa... [cold]
+llmwiki.lint - Check the wiki: links to pages that do not exist, pages nothing links to (orphans), pages with no sources, and... [cold]
+refs.docs - Current documentation and code examples of a library for one question, from Context7. Needs the id from `resol... [cold]
+```
+
+`[cold]` means not started yet: it costs nothing until it is called.
+
+## Get started
+
+You need Rust (`cargo`). Python tools need `uv`; video needs `ffmpeg` and `yt-dlp`. All free.
+
+```sh
+cargo build --release
+claude mcp add mxp -- "$PWD/target/release/mxp"
+```
+
+Then list the servers to run in `~/.config/mxp/servers.toml`; `servers/servers.example.toml` has one entry per adapter,
+ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio server works the same way; the
+`claude mcp add` line is for Claude Code.
+
+## Why it is built this way
+
+- **Few tools in view.** The model sees `search`, `describe`, `call` and `status`. It finds a tool by words, reads its
+  schema only when needed, then calls it.
+- **Start late, stop early.** A server starts on its first call, stops after `idle_s` seconds of silence, and is
+  killed and restarted if it hangs.
+- **Big answers stay out of the chat.** A result too long for the model is written to a file and the reply says where.
+- **Fewer round trips.** `codemode` lets the assistant run one script that calls several tools and returns only the
+  answer.
+- **Code in a box.** Anything the assistant runs goes through bubblewrap: read-only disk, no network unless allowed,
+  secret folders hidden.
+
+## Honest status
+
+It runs every day on one machine (Linux). The adapters have 35 tests between them (graphify 14, codemode 7, external 5,
+refs 4, markitdown 2, mem0 2, llmwiki 1); `mxp-core`, the gateway itself, has none yet. Windows and macOS are not
+tried. Nothing here has a stable API promise yet.
+
+## For engineers: the crates
+
+Build: `cargo build --release`. Every binary speaks MCP on stdio.
 
 | crate | state |
 |---|---|
@@ -14,10 +85,6 @@ start on first use, stop when idle, and are watched for hangs.
 | `crates/adapters/markitdown` | works: `convert` (a file or http(s) URL to Markdown through Microsoft's Python `markitdown`, run from `markitdown` on PATH or `uvx`; long output cut to head and tail with the whole saved to a file), `video` (a video link to Markdown through `yt-dlp`: metadata, description, chapters and subtitles as a timestamped transcript; no video is downloaded), `info`; lives outside MAIN because the work is done by Python |
 | `crates/adapters/mediactx` | works: one Python server (single file, `uv run --script`) for media, each tool takes a whole pipeline: `probe` (image, video/audio, mesh, font), `image` (Pillow steps), `video` (ffmpeg: cut, scale, fps, speed, audio), `frames` (stills from a video through PyAV), `mesh` (trimesh, assimp CLI for the rest), `font` (fontTools subset), `scad` (OpenSCAD CLI), `blender` (headless bpy in a child, fetched on first use); libraries load on first use |
 | `crates/adapters/refs` | works, two kinds of outside reference in one server. `resolve` (library name to Context7 id) and `docs` (current docs and examples for one question) are a small client of the hosted Context7 API (`/v2/libs/search`, `/v2/context`; the index is not open source, so nothing is indexed locally; the query leaves the machine; `CONTEXT7_API_KEY` raises the rate limit, `CONTEXT7_API_URL` points at another compatible API; HTTP through `curl`). `license` is offline: the SPDX list (740 ids and 86 exceptions, embedded) with `action` lookup, search (words, family, OSI), check (validate and normalize an SPDX expression), choose (a license for your own code from a few answers), compat (can inbound code go into my license; yes/no/check with the reason; static or process linking) and text (the LICENSE text with holder and year, fetched once from spdx/license-list-data, only the id leaves the machine). The family and compatibility rules are written by hand: a quick check, not legal advice |
-
-Each adapter has its own README with a real example, the tool list and the limits: [graphify](crates/adapters/MAIN/graphify/README.md), [codemode](crates/adapters/MAIN/codemode/README.md), [mem0](crates/adapters/MAIN/mem0/README.md), [llmwiki](crates/adapters/MAIN/llmwiki/README.md), [external](crates/adapters/MAIN/external/README.md), [markitdown](crates/adapters/markitdown/README.md), [mediactx](crates/adapters/mediactx/README.md), [refs](crates/adapters/refs/README.md).
-
-Build: `cargo build --release`. Every binary speaks MCP on stdio.
 
 ## Gateway
 
@@ -55,7 +122,7 @@ A hung or dead server is started again by the next call. An idle child gets a he
   the child command is run as that argv prefix plus the real command, MCP on its stdin/stdout. Any isolation layer
   (a microVM launcher, a container) plugs in this way.
 
-- `tools/mxp-fc` is a `wrap` launcher for his Firecracker setup: it boots the image in a microVM (no network device,
+- `tools/mxp-fc` is a `wrap` launcher for a Firecracker setup: it boots the image in a microVM (no network device,
   copy-on-write copy of the image, the original is never changed) and carries the server's stdio over vsock;
   `tools/mxp-guest` is the small bridge that has to be inside the image. Example:
   `wrap = ["mxp-fc", "--fc", "/data/vms/firecracker", "--image", "/data/vms/firecracker/alma/rootfs.ext4", "--"]`.
