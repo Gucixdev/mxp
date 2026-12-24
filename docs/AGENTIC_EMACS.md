@@ -314,3 +314,197 @@ Counts: 18 in the probe plus evil and goto-chg = 20 in; about 60 todo; the 31 la
 
 Rule for the list: a package enters `in` only after (1) its licence line is read from its header, (2) its commit is pinned, (3) one test of the tool that uses it exists. Everything else stays `todo`.
 
+## 12. Existing setups, shell tooling, own plugins (added 2026-12-24)
+
+The user asked (2026-12-24): look at existing Emacs setups and the top plugins and add them; shellcheck and bats belong in Emacs; and the user's own tools autodemo and ergokeys become Emacs plugins. Everything below was measured on 2026-12-24 on this machine unless it says NOT CHECKED or guess. Packages were installed only into the probe profile under `target-dev/agentic-emacs/probe/` (its `elpa` folder: 45 entries, 26 MB); no live Emacs, daemon or user profile was touched.
+
+### 12.1 What I read
+
+GPL setups were read for the choice of packages only; no code was copied. Method for all: the list of files from the GitHub tree API (no rate limit hit, about 20 calls), then raw file text, then a regexp for package names (not a parser: a package inside a `when` is counted whatever its flag; names are checked against the three archive indexes, so built-ins drop out).
+
+| Setup | Licence (how read) | Files read | Distinct names |
+|---|---|---|---|
+| Doom Emacs, modules repo | MIT (API) | `packages.el` of 149 of 150 modules | 579 (`package!`) |
+| Spacemacs, develop | GPL-3.0 (LICENSE read) | `packages.el` of 243 of 244 layers | 901 (`init-` functions; an upper bound, some are not packages) |
+| purcell/emacs.d | BSD-2-Clause (API) | 81 of 83 `.el` files | 175 (`require-package`, `use-package`) |
+| Prelude | NOT CHECKED (API shows none; LICENSE fetch failed) | 73 of 74 files in `core/` and `modules/` | 116 |
+| Crafted Emacs | MIT (API) | 25 of 26 module files | 44 (`package-selected-packages`) |
+| Emacs Bedrock (sr.ht mirror) | MIT (LICENSE text read) | 8 of 11 files tried; 3 gave 404 | 30 (`use-package`) |
+
+The misses are download collisions of equal file names, not errors I looked into. MELPA download counts: `download_counts.json`, 7,323 packages; archive indexes: MELPA 6,379, GNU ELPA 518, NonGNU ELPA 295 entries.
+
+Result in numbers: 1,250 distinct names over the six setups; 425 in 2 or more, 119 in 3 or more, 33 in 4 or more, 13 in 5 or more, only 5 in all six: vertico, orderless, marginalia, embark, embark-consult. Four of those five are in section 11 already; the setups agree on one thing, the minibuffer stack. Of the 60 most downloaded MELPA packages 25 are libraries (dash, s, f, async, popup, ht, ...), 10 are in section 11, 25 are not: of these 3 are added (hl-todo, macrostep, htmlize), 1 lazy (web-mode), 21 skipped (the table lists 16; the other 5 are hydra, powerline, helm-projectile, auto-complete, iedit: they duplicate packages already chosen or are GUI only).
+
+Correction to section 11 (Emacs 31.1, `locate-library` in `-Q`): which-key, editorconfig, use-package, bind-key, transient, lua-mode and csharp-mode are built in, so they leave the todo list and 2 of the 31 language modes need no install.
+
+### 12.2 Ranked table of new packages
+
+Rank = number of setups (D Doom, S Spacemacs, P purcell, R Prelude, C Crafted, B Bedrock), then MELPA downloads. Archive: M MELPA, G GNU, N NonGNU. Licence = header of the main file after install in the probe; `GPL-3+` is GPL-3.0-or-later by its text, `GPL-2+` is GPL-2.0-or-later. Only packages missing from section 11 are listed: 58 rows, 23 add, 7 lazy (install on the first file of that type), 28 skip. Skip rows have NOT CHECKED licences because they were not installed.
+
+| # | Package | Setups | MELPA downloads | Archive | Licence | Verdict |
+|---|---|---|---|---|---|---|
+| 1 | embark-consult | 6 (DSPRCB) | 252,068 | MG | NOT CHECKED | add: glue between embark and consult; embark itself is already in section 11 |
+| 2 | cider | 5 (DSPRC) | 1,182,484 | MN | NOT CHECKED | lazy: Clojure only |
+| 3 | json-mode | 4 (DSPB) | 965,681 | MG | NOT CHECKED | skip: json-ts-mode is built in (needs the json grammar) |
+| 4 | undo-tree | 4 (DSRC) | 495,073 | G | NOT CHECKED | skip: evil has undo-redo built in (section 10); undo history files are a setting to check, NOT CHECKED |
+| 5 | geiser | 4 (DSRC) | 364,403 | MN | NOT CHECKED | lazy: Scheme only |
+| 6 | erlang | 4 (DSPR) | 317,659 | M | NOT CHECKED | lazy: Erlang only |
+| 7 | git-modes | 4 (DSPR) | 317,250 | MN | GPL-3.0-or-later | add: gitignore, gitattributes, gitconfig modes |
+| 8 | terraform-mode | 4 (DSPR) | 224,975 | M | NOT CHECKED | lazy: Terraform only |
+| 9 | helm | 3 (DSR) | 3,930,502 | MN | NOT CHECKED | skip: vertico and consult chosen; one completion stack |
+| 10 | flycheck | 3 (DSR) | 3,547,880 | MN | NOT CHECKED | skip: flymake is built in; eglot reports through it |
+| 11 | projectile | 3 (SPR) | 3,384,310 | MN | NOT CHECKED | skip: project.el is built in and eglot uses it |
+| 12 | ace-window | 3 (DSR) | 2,105,518 | MG | NOT CHECKED | skip: window switching; batch has one window |
+| 13 | ivy | 3 (DSR) | 1,927,442 | MG | NOT CHECKED | skip: same as helm |
+| 14 | rainbow-delimiters | 3 (SPR) | 1,858,583 | MN | NOT CHECKED | skip: colour only; no use in batch |
+| 15 | web-mode | 3 (DSR) | 1,633,044 | MN | NOT CHECKED | lazy: install when a project has html templates |
+| 16 | hl-todo | 3 (DSR) | 1,472,062 | M | GPL-3.0-or-later | add: TODO/FIXME faces, used by magit-todos later |
+| 17 | macrostep | 3 (DSP) | 1,383,554 | MN | GPL-3.0-or-later | add: expand Elisp macros while writing the two plugins |
+| 18 | swiper | 3 (DSR) | 1,355,542 | MG | NOT CHECKED | skip: same as helm |
+| 19 | aggressive-indent | 3 (SPC) | 1,311,321 | MG | NOT CHECKED | skip: re-indents while typing; changes lines a model did not touch |
+| 20 | counsel | 3 (DSR) | 1,308,126 | MG | NOT CHECKED | skip: same as helm |
+| 21 | exec-path-from-shell | 3 (PRC) | 1,306,951 | MN | NOT CHECKED | skip: starts a login shell at boot; the adapter sets PATH explicitly |
+| 22 | elisp-slime-nav | 3 (SPR) | 1,295,944 | M | NOT CHECKED | skip: xref and eldoc cover it |
+| 23 | htmlize | 3 (DSP) | 1,283,655 | MN | GPL-3.0-or-later | add: needed for coloured code in org html export (doc export) |
+| 24 | evil-nerd-commenter | 3 (DSC) | 1,191,972 | MN | NOT CHECKED | skip: evil-commentary already on the list |
+| 25 | ws-butler | 3 (DSR) | 1,009,734 | MN | GPL-3+ | add: trims only the lines a model touched; keeps diffs small |
+| 26 | evil-visualstar | 3 (DSR) | 980,328 | MN | GPL-3+ | add: search the selection with * |
+| 27 | ess | 3 (DSR) | 606,357 | MG | NOT CHECKED | lazy: R only |
+| 28 | restclient | 3 (DSP) | 355,019 | M | NOT CHECKED | skip: HTTP is already an MXP job (net adapters) |
+| 29 | package-lint-flymake | 3 (DPC) | 36,429 | M | GPL-3+ | add: flymake backend of the above |
+| 30 | csv-mode | 3 (DSP) | 5,271 | G | GPL-3+ | add: TSV is the data format of ergokeys and autodemo tools |
+| 31 | auctex | 3 (DSR) | 0 | G | NOT CHECKED | lazy: LaTeX only; pdflatex absent |
+| 32 | smartparens | 2 (SR) | 2,054,341 | MN | NOT CHECKED | skip: puni or paredit already on the list |
+| 33 | treemacs | 2 (DS) | 1,770,978 | M | NOT CHECKED | skip: file tree window; the model uses open and search |
+| 34 | anzu | 2 (DP) | 1,514,007 | MN | NOT CHECKED | skip: match counter in the mode line, GUI only |
+| 35 | js2-mode | 2 (SP) | 1,341,079 | MG | NOT CHECKED | skip: js-ts-mode is built in |
+| 36 | all-the-icons | 2 (SC) | 1,335,109 | M | NOT CHECKED | skip: icons need a GUI |
+| 37 | dumb-jump | 2 (DS) | 1,250,244 | M | NOT CHECKED | skip: eglot plus xref cover jumps; regexp fallback not needed |
+| 38 | doom-modeline | 2 (DS) | 1,093,212 | M | NOT CHECKED | skip: mode line, GUI only |
+| 39 | toc-org | 2 (DS) | 1,065,661 | MN | GPL-3+ | add: keeps a contents list in README.md and .org files |
+| 40 | evil-exchange | 2 (DS) | 1,010,408 | MN | GPL-3+ | add: swap two regions with gx |
+| 41 | evil-args | 2 (DS) | 953,761 | MN | MIT | add: argument text object, short key strings for call edits |
+| 42 | evil-mc | 2 (DS) | 903,210 | M | NOT CHECKED | skip: multiple-cursors already on the list |
+| 43 | evil-escape | 2 (DS) | 859,343 | MN | NOT CHECKED | skip: key-chord escape; batch sends the escape key directly |
+| 44 | dotenv-mode | 2 (SP) | 671,816 | M | NOT CHECKED | skip: opens .env files, which hold secrets |
+| 45 | org-pomodoro | 2 (SP) | 641,163 | M | NOT CHECKED | skip: timer, no use for a model |
+| 46 | evil-goggles | 2 (DS) | 539,556 | MN | NOT CHECKED | skip: edit flash, GUI only |
+| 47 | evil-lion | 2 (DS) | 498,582 | M | GPL-3+ | add: align by a character with gl |
+| 48 | evil-org | 2 (DS) | 403,078 | M | GPL-3+ | add: evil keys for org tables and headings |
+| 49 | evil-snipe | 2 (DS) | 73,525 | M | none in header | add: two-character motion; short strings |
+| 50 | shfmt | 2 (SP) | 72,103 | M | GPL-3+ | add: shfmt 3.14 is on PATH; reformatter-based, one call formats a buffer |
+| 51 | password-store | 2 (DS) | 69,057 | M | NOT CHECKED | skip: touches secrets; an agent profile must not read them |
+| 52 | package-lint | 1 (C) | 1,233,492 | MN | GPL-3+ | add: lints our own autodemo.el and ergokeys.el before a MELPA submit |
+| 53 | evil-matchit | 1 (S) | 1,180,480 | MN | GPL-3+ | add: jump between matching tags and blocks with % |
+| 54 | ox-gfm | 1 (S) | 111,478 | M | GPL-3+ | add: org to GitHub-flavoured Markdown; ox-md is plain |
+| 55 | evil-textobj-tree-sitter | 1 (D) | 8,080 | M | Apache-2.0 | add: function and class text objects (daf, vic) once grammars exist |
+| 56 | no-littering | 0  | 144,675 | M | GPL-3.0-or-later | add: keeps state files under the profile var/ folder; fits the read-only profile |
+| 57 | flymake-collection | 0  | 6,884 | M | MIT | add: about 30 checkers incl. shellcheck and bashate (no checkbashisms); 6 diagnostics, same as the CLI |
+| 58 | bats-mode | 0  | 5,381 | M | GPL-2+ | add: only bats package on MELPA; mode, font-lock, run test or file |
+
+Of the 23 add rows, 22 were installed in 15 s (one run, index refresh included; the profile grew from 20 MB to 26 MB), and all 22 plus evil load with `require` in 763 ms in one batch process (1 run). `embark-consult` was not installed. `evil-snipe` has no licence line in its header (copyright line only); the repository licence is NOT CHECKED. Behaviour of the evil add-ons in a key string was NOT run.
+
+### 12.3 Shell and test tooling
+
+Binaries on this machine (`command -v`, versions run): shellcheck 0.11.0, shfmt 3.14.1, bats 1.14.0, tmux, ffmpeg, tesseract present; bashate and checkbashisms absent. Test files are in `target-dev/emacs-setups/shell/` (an 8-line script with 6 shellcheck findings, and a 2-test bats file, one test fails on purpose).
+
+| Tool | Emacs side | Measured in `emacs --batch` on the probe profile |
+|---|---|---|
+| shellcheck | `flymake-shellcheck` (in) and `flymake-collection-shellcheck` (new) | CLI: 6 findings. Both backends: 6 diagnostics, first result after 67 and 69 ms (flymake-shellcheck, 2 runs), 56 and 57 ms (collection, 2 runs). Traps: the backend function is `flymake-shellcheck--backend`, calling `flymake-shellcheck` gave `void-function` and 0 diagnostics; and `flymake-running-backends` never became empty in batch, so a wait on it ran to my 5 s cap (5,105 ms); wait on `flymake-diagnostics` with a limit instead |
+| shfmt | `shfmt.el` (new, needs `reformatter`); apheleia (in) also knows shfmt | `shfmt-buffer` turned `if true;then / echo   a / fi` into a tab-indented block in 3 ms (1 run) |
+| bats | `bats-mode` 20230325.7 (new, GPL-2+): mode on `.bats` files (major-mode `bats-mode` measured), commands `bats-run-all`, `bats-run-current-test`, `bats-run`, `bats-run-current-file` exist | `bats --tap t.bats` through `call-process`: rc 1, 1 pass and 1 fail parsed by one regexp (`^(not )?ok N name`) in 85 ms; the CLI alone took 84 ms. The GUI commands of bats-mode were NOT run (they use `compile`) |
+| bash-ts-mode, sh-script | built in | `sh-mode` works; `treesit-language-available-p 'bash` is nil: grammar missing, install NOT run |
+| bashate | `flymake-collection-bashate` exists | binary absent: NOT run |
+| checkbashisms | no backend in flymake-collection (0 hits) | binary absent: NOT run; an own backend would be about 40 lines, NOT written |
+
+Where it plugs in: `lsp diagnostics path.sh` falls back to the flymake backend by extension when no language server is attached (`.sh`, `.bash` to shellcheck); `edit format` calls `shfmt-buffer` for shell files. Running a test suite stays in codemode (`bats --tap`, 84 ms); Emacs adds the mode, the highlight and the TAP parse. A snippet `bats` for codemode does not exist: that gap goes into the wishlist row.
+
+### 12.4 Two plugins for the user's own tools
+
+Both repos are MIT (LICENSE read, 2026), so both plugins carry `SPDX-License-Identifier: MIT`. An MIT file loads fine into GPL Emacs; GNU ELPA wants GPL and a copyright assignment, so MELPA is the route (GNU ELPA rules NOT CHECKED). Both binaries are already built (`caveutils/autodemo/autodemo` 164,136 bytes, `caveutils/ergokeys/out/ergokeys` 0.1.0); I built nothing and edited nothing in those repos. Each plugin is one file in its own repo (`emacs/autodemo.el`, `emacs/ergokeys.el`), listed in `packages.lock` by git url and commit, and only after that the user sets them up.
+
+#### ergokeys.el: score the key bindings of Emacs
+
+Real runs (binary read-only, run from a folder outside its repo):
+
+| Run | Result |
+|---|---|
+| `ergokeys score Ctrl+c g "C-x C-s" Super+Shift+1` | 4 lines, costs 111.16, 19.05, 162.69, 202.19, 1 ms; `M-%` is read as `Alt+Shift+5` |
+| same, from another folder | exit 2: `layout 'qwerty-ansi' not found`; needs `ERGOKEYS_LAYOUTS` or `-L` (the plugin sets it) |
+| `score 'C-x C-s' 'Ctrl+Nonsense'` | first scored, then `unknown key` on stderr, exit 1 |
+| `simulate` on all 467 command bindings of the Emacs 31.1 `global-map` (TSV from `where-is-internal`) | raw key text: 396 scored, 71 skipped (15 percent), and 30 false conflicts: `C-h F` and `C-h f` get the same chord, because the binary reads an upper-case letter as the lower-case one (`C-h Shift+f` costs 133.67, `C-h f` 79.23) |
+| same after a name table (DEL to BackSpace, RET to Return, SPC to Space, TAB to Tab, `<left>` to Left, `<f5>` to F5, `F` to `Shift+f`) | 439 scored, 28 skipped (mouse, `<compose-last-chars>`, `M-<end>` on the default layout, which has no navigation block), 0 conflicts, total cost 76,238; worst `undo-redo` (`Ctrl+Alt+Shift+-`) 428 |
+| `suggest` on those 439, `--json` | 23 ms, 80 changes, cost 76,238 to 72,760, 4.56 percent saved. It ignores meaning (README says so), so it is a list of cheap free chords, not a patch |
+
+Commands and keymap (prefix `C-c k`, free in the profile): `ergokeys-score` (prompt for key sequences or `read-key-sequence`, result in the echo area), `ergokeys-score-keymap` (a keymap symbol, default the active maps of the current buffer: writes the TSV to a temp file, runs `simulate --json`, shows `*ergokeys*` as a `tabulated-list-mode` table with columns cost, mm, keys, command, sorted by cost; `RET` runs `describe-function`, `s` toggles the sort), `ergokeys-suggest` (table before and after per binding, with `saved_percent`), `ergokeys-export-forms` (puts `keymap-set` forms for the proposals into a buffer to read and copy; the plugin never binds anything, as the binary never writes), `ergokeys-suggest-evil` (the evil normal and ex keys the user types by hand; weight = how often, from `where-is`, fixed = the ones that must not move). For the model: no key cost matters when a model sends a key string (section 10), so ergokeys helps the human who shares the profile (section 5), not the model; the model can still call it as `doc action=keycost keys=...` (default off, see questions).
+
+Tests (ERT, `ergokeys-tests.el`; a fake binary script covers the cases that need a bad answer; the failure column says what goes wrong without the test):
+
+| Test | Catches |
+|---|---|
+| `translate_names` | DEL, RET, SPC, TAB, arrows, F-keys accepted by the binary; without the table 71 of 467 skipped instead of 28 |
+| `uppercase_is_shift` | `C-h F` and `C-h f` give different chords; without it 30 false conflicts, same cost 79.23 |
+| `binary_missing` | `ergokeys-program` not found gives a `user-error` with the install line, no stack trace |
+| `layouts_dir_set` | run outside the repo finds layouts through `ERGOKEYS_LAYOUTS` (exit 2 today) |
+| `huge_keymap` | 20,000 bindings are cut at 2,000 lines with a note; binary behaviour above 500 shortcuts NOT measured (its README tests 500) |
+| `hostile_keys` | a binding named `C-x 8 RET`, a mouse event, a 10 KB key string and a line with a TAB inside are skipped and counted, never fatal |
+| `json_shape` | a missing key in the `--json` answer gives a named error, not `wrong-type-argument` |
+| `never_binds` | hash of all active keymaps equal before and after `suggest` and `export-forms` |
+| `strict_exit3` | exit 3 shows the skipped lines in the buffer, not as a failure |
+| `table_sorted` | the first row is the most expensive binding (`undo-redo`, 428 on the measured data) |
+| `timeout_kills` | a fake binary sleeping 60 s is killed at 10 s, reply says timeout, 0 child processes |
+
+#### autodemo.el: major mode, check, render, gen
+
+Real runs (copies under `target-dev/emacs-setups/ad`, never in the repo):
+
+| Run | Result |
+|---|---|
+| `check ls.demo` | `ok, 17 commands, 80x16 cells, ~3.0s`, 1 ms |
+| `render ls.demo -o ls.webp` | 2,042 ms wall, 764x362, 3.6 s, 7 unique frames, 10,344 bytes, one warning (`only 2 text style(s) seen`); `image-type-available-p 'webp` is t in `-Q` Emacs |
+| `check` on a bad file | `error syn.demo:3: unknown command 'bogus'` style lines on stderr, exit 1; a compilation regexp `^(error\|warn) FILE:LINE: ` matched 3 of 4 lines (the gate line has no line number) |
+| render of a demo that types `id -un` | exit 4, `error login name "****" on screen at 0.2s` and `account name, home or host`, no file written |
+| a demo with `Setup echo pwned > PATH-OUTSIDE-ITS-FOLDER` | `check` says ok; `render` ran the Setup and the file outside the demo folder was written (the README says Setup is not sandboxed). Hostile case confirmed |
+| 200,000-line demo (1.8 MB) | `check` 219 ms, one error line per input line |
+| 3 MB random bytes as `.demo` | errors print the raw bytes of the file |
+| `gen ls -d DIR -c 'ls -la'` | wrote `DIR/ls.demo` in 13 ms; without `-c` it fails (`no usage examples for 'ls'`) |
+| a `.demo` file in `emacs -Q` | `fundamental-mode`: no mode exists today |
+
+Commands and keymap (`autodemo-mode`, derived from `prog-mode`, auto for `*.demo`): font-lock from the command table in `docs/syntax.md` (Run, Send, SendKey, Sleep, Caption, Slide, Transition, Feature, Cut and the header words), strings, `#` comments, durations; imenu lists `Feature` blocks. `C-c C-c` `autodemo-check` (compilation buffer `*autodemo*`, the regexp above), `C-c C-r` `autodemo-render` (compile; on exit 0 open the file in `image-mode`; on exit 4 show the privacy gate lines with the masked hit and ask before `--force`), `C-c C-p` `autodemo-preview` (ASCII screens in a buffer), `C-c C-g` `autodemo-gen` (program and `-c` commands, then opens the new file), `C-c C-f` `autodemo-features`. A flymake backend runs `check` on save, so the same diagnostics reach `lsp diagnostics path.demo` and a person. Render runs a trust gate: the first render in a folder prints every `Setup`, `Run`, `Cd`, `Env` line and asks; the model path runs render under the `bwrap` shape of section 3, where a write outside the demo folder fails (measured for Emacs, NOT run for autodemo). Model use: `edit apply` writes the `.demo` (dry run, backup), `lsp diagnostics` returns the check lines, `doc action=render path=x.demo` returns `ok 764x362 3.6s 10.1 KiB` or the gate errors; the picture itself is never inlined.
+
+Tests (ERT, `autodemo-tests.el`, fake `autodemo` script for bad answers):
+
+| Test | Catches |
+|---|---|
+| `font_lock_commands` | every command in the syntax table gets a face; today `.demo` opens in `fundamental-mode` |
+| `compile_regexp` | the 3 measured error lines give 3 jump targets, the gate line gives none and is still shown |
+| `binary_missing` | `autodemo-program` absent gives a `user-error` with the build hint |
+| `huge_demo_capped` | 200,000 error lines end as at most 2,000 lines plus a cut note |
+| `binary_demo_sanitized` | 3 MB random file: no raw control bytes in the buffer, size cap holds |
+| `outside_write_refused` | a demo with a `Setup` redirect outside its folder is not rendered without the trust prompt; the marker file is absent (today it is written) |
+| `privacy_gate_exit4` | a demo that shows `id -un` returns exit 4, no `.webp`, and `--force` only after a prompt |
+| `render_opens_image` | exit 0 and a file give an image buffer; no file with exit 0 gives an error |
+| `gen_keeps_existing` | `gen` over an existing hand-written `.demo` does not overwrite it (behaviour NOT measured, only claimed in the README) |
+| `flymake_lines` | the bad file gives 3 diagnostics on lines 3, 4, 5 |
+| `timeout_kills` | a fake binary sleeping 60 s is killed at the render limit (default 120 s), 0 child processes |
+
+Size guess (within 40 percent): `autodemo.el` about 350 lines (mode and font-lock 140, compile and render 110, flymake and trust 100) plus 220 of tests; `ergokeys.el` about 300 lines (translate 70, run and JSON 70, table 100, suggest and export 60) plus 200 of tests. About 1,070 lines in all; not measured; no prototype was written, so this is a guess.
+
+### 12.5 Open questions with defaults (8)
+
+| Question | Default if no answer |
+|---|---|
+| Which packages install first? | the shell group (flymake-collection, shfmt, bats-mode, package-lint) in phase 0, then the 22 installed adds go into `packages.lock`; lazy rows only on a file of that type |
+| Where do the two plugins live? | in their own repos (`emacs/*.el`), pinned by commit in `packages.lock`; MXP never edits those repos |
+| Licence of the plugins | MIT with an SPDX line, as the repos; MELPA only |
+| New tools or actions? | no new tool: `doc action=render` and `doc action=keycost`, plus `lsp diagnostics` for `.demo` and shell files |
+| Is autodemo render allowed for the model? | only under `bwrap` with the demo folder as the only writable path, and the privacy gate stays on |
+| Ask upstream to sandbox `Setup`? | yes, as a wish for the autodemo repo; the plugin works around it with the trust prompt |
+| bats from Emacs or from codemode? | codemode (`bats --tap`), Emacs only edits and parses |
+| Does ergokeys serve the model? | no; it serves the human who opens the profile, off in the default tool list |
+
+### 12.6 Not checked
+
+Licences of the 28 skip and 7 lazy packages; install of `embark-consult`; the evil add-ons inside a key string; `bats-run-*` commands (compile buffer); `bash-ts-mode` and its grammar; bashate and checkbashisms (binaries absent); `qwerty-ansi-full` with the Emacs bindings (the default layout skipped `M-<end>`); ergokeys above 500 shortcuts; autodemo under `bwrap`; `autodemo gen` over an existing file; image display in a window (only the type check ran); `autodemo rec` (needs a tty); the licence of Prelude and the repository licence of evil-snipe; regexp counting of setups (macros and flags not expanded, Spacemacs count is an upper bound); whether MELPA accepts the two plugins (rules not read).
+
+Top 10 to add first (my ranking): flymake-collection, shfmt, bats-mode, package-lint, ws-butler, ox-gfm, htmlize, evil-textobj-tree-sitter, evil-matchit, csv-mode.
