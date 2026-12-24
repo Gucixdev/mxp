@@ -17,24 +17,24 @@ What comes in the box:
 
 | It gives the assistant | Adapter |
 |---|---|
-| A map of your code, so it finds things without reading every file (71 languages) | [graphify](crates/adapters/MAIN/graphify/README.md) |
+| A map of your code, so it finds things without reading every file (84 languages) | [graphify](crates/adapters/MAIN/graphify/README.md) |
 | The ability to do many steps in one go, safely, in a locked box | [codemode](crates/adapters/MAIN/codemode/README.md) |
-| A memory that survives between chats | [mem0](crates/adapters/MAIN/mem0/README.md) |
+| A memory that survives between chats: facts, raw experiences with a counter, and named notes | [mem0](crates/adapters/MAIN/mem0/README.md) |
 | A notebook of linked pages it writes and keeps tidy | [llmwiki](crates/adapters/MAIN/llmwiki/README.md) |
-| Helpers that shrink noisy output, cut padding from text and save checkpoints | [external](crates/adapters/MAIN/external/README.md) |
-| PDFs, Word, Excel, web pages and YouTube videos turned into readable text | [markitdown](crates/adapters/markitdown/README.md) |
-| Photos, video, 3D models, fonts, OpenSCAD and Blender in one place | [mediactx](crates/adapters/mediactx/README.md) |
-| Current library docs and a license checker | [refs](crates/adapters/refs/README.md) |
+| Helpers that shrink output, cut padding, save checkpoints, free disk space safely and report on the machine (memory, ports, security, backups, logs, crashes) | [external](crates/adapters/MAIN/external/README.md) |
+| Documents, web pages, YouTube videos, library docs, licences, photos, video, 3D models, fonts, OpenSCAD and Blender in one place | [mediactx](crates/adapters/mediactx/README.md) |
+| Free language-model providers with failover, plus Gmail, Outlook, Notion, Obsidian and more (38 tools; prompts leave the machine) | [openapi](crates/adapters/openapi/README.md) |
+| Git, GitHub and GitLab in one place: status, history, blame, search, issues, pull requests, CI logs, and guarded writes | [forge](crates/adapters/gitlab/README.md) |
 
-That is more than 50 tools behind four. Ask the gateway to find one:
+That is 79 tools behind four. Ask the gateway to find one:
 
 ```
 search "license"
 
-3 of 56 tools
-refs.license - SPDX license data and a quick license check, offline except `text`. action: lookup (one id), search (words, fa... [cold]
+3 of 79 tools
+mediactx.license - SPDX licence help, offline. q is detected: `MIT` facts; `mit or apache-2.0` validate and normalize; `GPL-3.0-o... [cold]
+openapi.outlook_search - Search Outlook mail through Microsoft Graph (MS_* OAuth env, see microsoft.py); empty query = newest. [cold]
 llmwiki.lint - Check the wiki: links to pages that do not exist, pages nothing links to (orphans), pages with no sources, and... [cold]
-refs.docs - Current documentation and code examples of a library for one question, from Context7. Needs the id from `resol... [cold]
 ```
 
 `[cold]` means not started yet: it costs nothing until it is called.
@@ -66,8 +66,8 @@ ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio se
 
 ## Honest status
 
-It runs every day on one machine (Linux). The adapters have 35 tests between them (graphify 14, codemode 7, external 5,
-refs 4, markitdown 2, mem0 2, llmwiki 1); `mxp-core`, the gateway itself, has none yet. Windows and macOS are not
+It runs every day on one machine (Linux). The adapters have 207 tests between them (graphify 95, codemode 7, external 40,
+mediactx 17 (1 skipped), forge 43, mem0 4, llmwiki 1); `mxp-core`, the gateway itself, has 11. Windows and macOS are not
 tried. Nothing here has a stable API promise yet.
 
 ## For engineers: the crates
@@ -78,13 +78,13 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 |---|---|
 | `mxp-core` | works: gateway `mxp` (tools `search`, `describe`, `call`, `status`), lazy child spawn, idle stop, hang detection, catalog on disk with fuzzy search, big results spilled to a file, call stats in SQLite, REST API and dashboard; the config, the server binaries and the manifests are polled, so a rebuilt adapter or a new `tools.json` is picked up while the gateway runs (the child restarts on its next call, the catalog is refreshed) |
 | `crates/adapters/MAIN/codemode` | works: `run` (bash or TypeScript on Deno, in bubblewrap), `snippet` (save, list, get, search, history, delete; versions kept), `stats` (heatmap, top, recent, fails), `types` (TypeScript declarations of every gateway tool, from their schemas). Code in the sandbox calls the gateway's other tools: `await tools.graphify.find({name: "main"})` in TypeScript, `mx graphify.find '{"name":"main"}'` in bash; `check=true` makes Deno type-check the code against the declarations before it runs. Every snippet has three scores: `user` and `model` (1-5, `snippet action=rate by=user|model score=N`) and `code` (0-100, computed from runs, share that worked, days used and how recent); `list` and `search` sort by the combined score (user 50%, code 30%, model 20%, only what exists), `score` shows the numbers. Source files: `main.rs` (the four-plus-one tools), `exec.rs` (the bubblewrap and Deno or bash launch, per-run host list), `bridge.rs` (the socket that lets sandboxed code call gateway tools and `own.*`), `dts.rs` (TypeScript declarations made from the tools' schemas), `db.rs` (snippets, runs, scores), `store.rs` (own tools). `tool` keeps own tools: one `.ts` or `.sh` file each in a git repo of their own (`MXP_TOOLS_DIR`, default `~/.local/share/mxp/codemode/tools`), with a first-line header `// mxp-tool: {"about":"..","net":["host"],"tags":".."}`; a tool is saved and committed (never pushed) only after a test run exits 0, can reach only its listed hosts (none by default; bash tools have no network), and is called as `tools.own.NAME(args)` or `mx own.NAME '{json}'`; commit identity comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL` |
-| `crates/adapters/MAIN/graphify` | works: code graph of any project in one SQLite shard per project, asked with SQL or cheap tools (`overview`, `find`, `outline`, `members`, `trace`, `read`, `path`, `diagram`, `sql`, `schema`; file to file: `deps`, `filepath`; the original graphify's report: `god`, `surprising`, `questions`, `report`); tree-sitter for 71 languages (139 file extensions) (Rust, Python, JS/TS/TSX, Go, C, C++, Obj-C, Java, Kotlin, Scala, C#, Swift, Dart, Ruby, PHP, Lua, Bash, PowerShell, Zig, Elixir, Erlang, Haskell, OCaml, Julia, R, Nix, Terraform/HCL, Protobuf, GDScript, Ada, CMake, Common Lisp, Crystal, CSS, CUDA, D, Elisp, Elm, Fish, Fortran, F#, Gleam, GLSL, GraphQL, Groovy, HTML/Vue, JSON, Luau, Make, Nim, Odin, Pascal, Racket, Scheme, Solidity, Svelte, SystemVerilog, TOML, Verilog, VHDL, YAML), plus Markdown and SQL DDL; secrets in code are masked; has its own dashboard widget; see below |
-| `crates/adapters/MAIN/mem0` | works: long-term memory with the semantics of mem0: `add` (short facts the model extracts; the same fact is NONE, a near duplicate updates the old memory, else ADD, with the similar memories listed), `search` (BM25 over word stems, scored 0..1), `get`, `get_all`, `update`, `delete`, `delete_all`, `history` (ADD/UPDATE/DELETE with old and new text); scoped by `user_id`/`agent_id`/`run_id`, metadata filters; one SQLite file (`$MXP_MEM0_DIR`, default `~/.local/share/mxp/mem0.db`); no LLM and no cloud inside; no embeddings yet, no expiry dates |
-| `crates/adapters/MAIN/external` | works: `lean` (shrink output: colour codes out, repeated lines folded with a count, null/empty JSON fields pruned, long output cut to head and tail with the whole saved to a file; reports bytes and rough tokens saved), `terse` (cut filler sentences and padding words from prose, English and Polish), `checkpoint` (save/list/show/restore files and the newest Claude session transcript; restore never overwrites); rules only, no model; the name is provisional |
+| `crates/adapters/MAIN/graphify` | works: code graph of any project in one SQLite shard per project; 7 tools (`find`, `show`, `links`, `map`, `sql`, `history`, `projects`); tree-sitter for 84 languages plus Markdown and SQL DDL; `map view=check` runs 50 static rules and your own from `.graphify/rules.toml`; secrets in code are masked; has its own dashboard widget. 95 tests |
+| `crates/adapters/MAIN/mem0` | works: long-term memory with the semantics of mem0, SQLite + FTS5, no model inside. `add` (the same text is NONE, a near duplicate of a fact updates the old one, else ADD), `search` (BM25 over word stems, scored 0..1), `get`, `get_all`, `update`, `delete`, `delete_all`, `history`. Three kinds: `fact` (merged), `experience` (raw, never merged, a `seen` counter, a `trigger`) and `note` (keyed by `name`; the cheap `brief` index can replace a file-based memory). `mem0 recall` and `hooks/recall.sh` feed earlier experiences to a hook (3000 entries: 3 to 9 ms a query). 4 tests |
+| `crates/adapters/MAIN/external` | works: `lean` (shrink output), `terse` (cut filler from prose, English and Polish), `checkpoint` (save/list/show/restore files and the newest session), `clean` (free disk space at the least expected loss; `plan` is a dry run, `apply` needs `confirm=true`), `sys` (read-only reports: `mem`, `state`, `ports`, `audit`, `backup` for btrfs and snapshots, `logs`, `crashes`; metadata only, never input devices, the screen, the clipboard or file contents). 40 tests |
 | `crates/adapters/MAIN/llmwiki` | works: a wiki of Markdown files that the model keeps up to date (Karpathy's "LLM wiki" pattern); `ingest` stores a source unchanged and names the pages that mention it, `write` saves a page that cites its sources (rebuilds `index.md` and `log.md`), `read`, `search` (ranked, titles count more), `lint` (broken `[[links]]`, orphans, pages without sources, sources nobody cites); holds no model, files are the truth, one folder per wiki under `~/.local/share/mxp/wiki` |
-| `crates/adapters/markitdown` | works: `convert` (a file or http(s) URL to Markdown through Microsoft's Python `markitdown`, run from `markitdown` on PATH or `uvx`; long output cut to head and tail with the whole saved to a file), `video` (a video link to Markdown through `yt-dlp`: metadata, description, chapters and subtitles as a timestamped transcript; no video is downloaded), `info`; lives outside MAIN because the work is done by Python |
-| `crates/adapters/mediactx` | works: one Python server (single file, `uv run --script`) for media, each tool takes a whole pipeline: `probe` (image, video/audio, mesh, font), `image` (Pillow steps), `video` (ffmpeg: cut, scale, fps, speed, audio), `frames` (stills from a video through PyAV), `mesh` (trimesh, assimp CLI for the rest), `font` (fontTools subset), `scad` (OpenSCAD CLI), `blender` (headless bpy in a child, fetched on first use); libraries load on first use |
-| `crates/adapters/refs` | works, two kinds of outside reference in one server. `resolve` (library name to Context7 id) and `docs` (current docs and examples for one question) are a small client of the hosted Context7 API (`/v2/libs/search`, `/v2/context`; the index is not open source, so nothing is indexed locally; the query leaves the machine; `CONTEXT7_API_KEY` raises the rate limit, `CONTEXT7_API_URL` points at another compatible API; HTTP through `curl`). `license` is offline: the SPDX list (740 ids and 86 exceptions, embedded) with `action` lookup, search (words, family, OSI), check (validate and normalize an SPDX expression), choose (a license for your own code from a few answers), compat (can inbound code go into my license; yes/no/check with the reason; static or process linking) and text (the LICENSE text with holder and year, fetched once from spdx/license-list-data, only the id leaves the machine). The family and compatibility rules are written by hand: a quick check, not legal advice |
+| `crates/adapters/mediactx` | works: one Python server (`uv run --script`) with six tools: `read` (documents, web pages and videos to Markdown), `docs` (library docs from Context7), `license` (SPDX, offline), `probe` (image, video, audio, mesh, font), `edit` (pipelines: Pillow, ffmpeg, fontTools, trimesh), `make` (OpenSCAD and Blender). Replaces the former `markitdown` and `refs` servers. 17 tests |
+| `crates/adapters/openapi` | works: only a `tools.json` (38 tools) and a README; the server is the separate repository `openapi` (free LLM providers with failover, mail, notes), started with `uv run --script`. Prompts leave the machine |
+| `crates/adapters/gitlab` | works: binary `forge`, 6 tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the system `git` with fixed arguments and, for GitHub and GitLab, a small HTTPS client (`ureq`, 29 crates in the tree); every write is a dry run unless `confirm=true`; no force-push, no deletes; tokens from the environment, a `0600` `~/.secrets` file or the `gh`/`glab` CLI, never printed. Tool list 3,212 bytes, binary 2.5 MB, `repo status` 5 ms. 43 tests; GitLab only against a fake server |
 
 ## Gateway
 
@@ -132,14 +132,28 @@ A hung or dead server is started again by the next call. An idle child gets a he
 
 Loopback only. Every `/v1` route needs the token from `rest.json` in the state dir (`x-mxp-token` header or
 `?token=`); the Host header must be the loopback address (DNS rebinding) and a foreign Origin is refused.
-Routes: `/v1/status`, `/v1/doctor`, `/v1/readyz` (503 while a server is hung or dead), `/v1/calls` (last 300 calls, metadata
-only: who, how long, how big, the error; every failure carries `[req N]`), `/v1/heatmap`, `/v1/catalog`, `/v1/search`,
+Routes: `/v1/status`, `/v1/doctor`, `/v1/readyz` (503 while a server is hung or dead), `/v1/calls` (last 300 calls: who, how
+long, how big, the error, and a shortened form of the arguments and of the first line of the answer; every failure
+carries `[req N]`), `/v1/sessions` (who called, from which client and project), `/v1/audit` (the whole trail, see below),
+`/v1/heatmap`, `/v1/catalog`, `/v1/search`,
 `/v1/describe`, `POST /v1/call`, `POST /v1/servers/{name}/start` and `/stop`, `/v1/events` (SSE).
 
-`/` is the dashboard, one page from the binary, no build step, no external files. Tabs: Servers (state cards with
-hover explanations, stderr tail, start/stop), Calls (with a failures filter), Tools (search the catalog, click for the
-schema), Doctor (config checks, nothing is started), Stats (heatmap of calls by weekday and hour, per-server 24 h),
-Events (state changes live). Everything a server sends is escaped before it is shown.
+`/` is the dashboard, one page from the binary, no build step, no external files. The Overview is one scrolling page with
+titled sections: Servers (state cards, stderr tail, start/stop), Sessions (every gateway that called: client, project,
+calls, errors, last tool and arguments), Audit (see below), Stats (heatmap by weekday and hour, per-server 24 h), Events
+(state changes live), Tools (search the catalog, click for the schema) and Doctor (config checks, nothing is started).
+A server that ships a `widget.js` also gets a tab of its own. Everything a server sends is escaped before it is shown.
+Per 3 s tick the page asks for `status`, `sessions` and only the audit rows newer than the ones it has (an empty list
+when nothing happened); the heatmap is refreshed once a minute; a hidden tab does nothing.
+
+**Audit trail** (`crates/mxp-core/src/audit.rs`): one JSON line per call in `audit.jsonl` of the state dir (mode 0600),
+kept across restarts and across sessions: time, server, tool, milliseconds, ok, session, client, project, the arguments and
+the first line of the answer. Both are cut (arguments to 220 characters, the answer to 200) and a value under a key named
+token, secret, password, apikey, authorization, credential or private_key is stored as `***`; the full arguments and
+results are not stored, but what is stored can still contain what a caller put in a short, unnamed value, so treat the file
+like a shell history. At 8 MB the file is moved aside as `audit-<time>.jsonl`; nothing is deleted. `GET /v1/audit` takes
+`limit` (default 100, at most 500), `before` and `after` (the `t` of a row, in ms), `session`, `q` (text) and `failed`;
+it reads the files from their end in 64 KB blocks, so a poll for new rows reads one block, not the file.
 
 ## Checked
 
@@ -166,42 +180,16 @@ Not built: `ttlMs` caching hints, the MCP tasks extension, trace context, forwar
 
 ## Code graph (`graphify`)
 
-Binary `graphify`: no arguments = MCP server on stdio, with arguments = CLI (`index PATH [--force]`, `sql QUERY`,
-`schema`, `overview`, `find`, `outline`, `members`, `trace`, `read`, `path`, `diagram`, `projects`, `tree FILE` for the
-syntax tree, and the architecture trio `architecture`, `flow [FOCUS] [json|mermaid]`, `impact SYMBOL [DEPTH]`, and `secrets [LIMIT]`;
-file to file `deps FILE [DEPTH]` and `filepath FROM TO`, and `god`, `surprising`, `questions`, `report` (SQL views `relations` with EXTRACTED/INFERRED/AMBIGUOUS and `file_edges`);
-`-p PROJECT` anywhere). One shard per project in `$MXP_GRAPH_DIR` (default `~/.local/share/mxp/graph`),
-opened only while a tool runs; the first use indexes the project.
-Secrets in code (known token shapes, `password = "..."`-style assignments, long random strings, PEM keys; a heuristic) are masked as `«secret»` before they reach the shard and again when `read` prints source; `.env*`, `*.pem`, `*.key`, `id_*` and similar files are never indexed; `secrets` lists file:line and kind, never the value.
+Binary `graphify`: no arguments = MCP server on stdio, with arguments = CLI. Seven tools, 3,818 bytes of tool list:
+`find` (a symbol or file by name), `show` (one symbol with its source), `links` (who calls it, what it calls, file to
+file), `map` (views: overview, architecture, flow, diagram, report and `check`), `sql` (read-only SQL on the graph),
+`history` and `projects`. One SQLite shard per project in `$MXP_GRAPH_DIR` (default `~/.local/share/mxp/graph`), opened
+only while a tool runs; the first use indexes the project, later runs only reread files whose mtime or size changed.
+tree-sitter for 84 languages, plus Markdown and SQL DDL; secrets in code are masked before they reach the shard.
 
-- **Lazy**: a file whose mtime and size did not change is not even opened; edges and clusters are rebuilt only when a
-  file changed or went away. `index --force` skips the check.
-- **What it keeps**: symbols (kind, signature, doc comment), calls, imports, inheritance, and for every declaration the
-  types it names: `members` (fields, enum variants, parameters, return type, SQL columns) and `typeuse`. Built-in types
-  (`String`, `int`, `Vec`) are rows in `typeuse` (`builtin=1`), never graph nodes, so one query answers "which functions
-  take a String" without a hub node linking everything. References to the project's own types are `references` edges.
-- **SQL files** (`.sql`): tables with typed columns, foreign keys, views, indexes, functions and triggers; the tables a
-  view, function or trigger reads become `references` edges.
-- **Languages**: Rust, Python, JS/TS/TSX, Go, C, C++, Java, C#, Kotlin, PHP, Ruby, Lua, Bash, GDScript, SQL DDL and
-  Markdown headings. Each one gets symbols with doc comments, calls, imports, inheritance, members and type uses.
-- **Architecture** (`architecture`): one page on how the project is built. Manifests (Cargo.toml, package.json, go.mod,
-  pyproject.toml, requirements.txt) with local and external dependencies, entry points, modules (folders, split until
-  none holds most of the files), layers (0 = depends on nothing else), module and file cycles, the strongest links,
-  hub files, the flow out of the first entry point and functions nothing in the project names. File-to-file links are
-  imports, Rust `mod x;`, and calls or type uses resolved to one place; inside a package only its declared
-  dependencies may be reached, and a C/C++ call only reaches files it includes or that sit in its folder tree.
-- **Flow** (`flow`): the file-to-file diagram, like gitdiagram but from the graph and without an LLM. Mermaid
-  (`flowchart LR`, a subgraph per folder, entry points marked) or `json` (nodes with layer, edges with weight; the
-  dashboard widget draws it). `FOCUS` = a folder or file prefix: its files one by one, the rest as folders.
-- **Environment** (`env`): runtimes and toolchains (rust-toolchain, .nvmrc, go.mod, requires-python, Dockerfile and
-  compose images), the environment variables the code reads (names, first place, whether an env file declares them;
-  env file values are never read into the answer), and the dependencies: which declared ones the code imports (by
-  `use`/`import` or by path), which no indexed file uses, and imports that no manifest declares.
-- **Impact** (`impact SYMBOL`): everything a change can reach through calls, uses, inheritance, grouped by file, tests
-  flagged. Ambiguous matches are left out.
-- **Ask**: `SELECT type,count(*) c FROM typeuses WHERE builtin=0 GROUP BY 1 ORDER BY c DESC LIMIT 10`; `schema` lists
-  tables, views and examples. The connection is read-only, one statement, 3 s limit.
-- Accuracy limits: names are matched, not type-checked, inside one language family; a name with more than 3 candidates
-  is skipped; `receiver.method()` matches by name only (`conf = name`); C# namespaces and Ruby/PHP autoloading do not
-  map to files, so imports there link only when the path names a file. A call that has several candidates in the same
-  folder tree goes to the nearest one (`conf = near`). No type inference, no macro expansion.
+`map view=check` is a static check built from syntax trees and the index: 50 rules (shell, C and C++, Rust, Python,
+JS/TS and six graph rules such as import cycles and unused private symbols) and your own rules in
+`.graphify/rules.toml`. On this repository (about 108 files) all rules take 0.76 s; clang-tidy took 28.9 s on 14 C files
+and shellcheck 7.5 s on 40 scripts. It does not replace them: on shell it finds 6 of the 72 lines shellcheck reports for
+SC2086 and SC2015, on Rust it matches 112 of 116 `unwrap`, `expect` and `unsafe` lines clippy reports. The numbers and the
+rule to lint-code table are in the [graphify README](crates/adapters/MAIN/graphify/README.md).
