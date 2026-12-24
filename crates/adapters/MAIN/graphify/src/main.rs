@@ -4,158 +4,116 @@
 //! tool runs. No arguments: serve MCP on stdio. With a command: `graphify index|sql|overview|find|outline|
 //! trace|read|path|diagram|projects|schema ...` for use from a shell.
 
+mod api;
 mod arch;
+mod check;
 mod deps;
+mod extra;
 mod extract;
+mod history;
+mod rules;
 mod index;
 mod insight;
 mod secrets;
 mod store;
+#[cfg(test)]
+mod tests;
 mod tools;
 
 use rmcp::{ServiceExt, ServerHandler, handler::server::wrapper::Parameters, model::{CallToolResult, ContentBlock}, tool, tool_handler, tool_router, transport::stdio};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+// One argument name per idea in every tool: project, target, to, dir, depth, n, q, view, focus.
+// Doc comments on fields are sent to the model on every session, so each is a few words.
+
 #[derive(Deserialize, JsonSchema)]
-struct IndexArgs {
-    /// Project folder to (re)index. Only changed files are parsed.
-    path: String,
-    /// Reparse everything.
-    force: Option<bool>,
+struct FindArgs {
+    /// Name or part of a name. A file path or file:line also works.
+    #[serde(alias = "name")]
+    #[serde(alias = "query")]
+    q: String,
+    /// fn, struct, class, ...
+    kind: Option<String>,
+    /// File or symbol; ranks symbols close to it first.
+    near: Option<String>,
+    /// Max rows, default 15.
+    #[serde(alias = "limit")]
+    n: Option<usize>,
+    /// Folder or name; omit if one project.
+    project: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ShowArgs {
+    /// Symbol name, Type::method, node id, file path or file:line.
+    #[serde(alias = "symbol")]
+    #[serde(alias = "file")]
+    target: String,
+    /// Max source lines.
+    #[serde(alias = "max_lines")]
+    #[serde(alias = "limit")]
+    n: Option<usize>,
+    project: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LinksArgs {
+    /// Symbol, file path or file:line.
+    #[serde(alias = "symbol")]
+    #[serde(alias = "file")]
+    #[serde(alias = "from")]
+    target: String,
+    /// Second end: returns the shortest chain from target to it.
+    to: Option<String>,
+    /// in (who uses target, default) or out (what it uses).
+    dir: Option<String>,
+    /// Hops, default 3.
+    #[serde(alias = "max_hops")]
+    depth: Option<usize>,
+    project: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MapArgs {
+    /// overview (default), arch, flow, report, god, surprising, questions, env, diagram, secrets, check.
+    view: Option<String>,
+    /// flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, or rules.
+    focus: Option<String>,
+    /// Max rows for god, surprising, questions, secrets; check: hits per rule.
+    #[serde(alias = "limit")]
+    n: Option<usize>,
+    project: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct SqlArgs {
-    /// One SELECT. Tables: files, nodes, edges, refs, imports, communities; views: symbols, calls. Call `schema` once.
-    query: String,
-    /// Project folder or name (see `projects`). Omit when only one is indexed.
-    project: Option<String>,
-    /// Max rows (default 40).
-    limit: Option<usize>,
-    /// Max tokens of output (default 1500).
-    budget: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct SecretsArgs {
-    project: Option<String>,
-    /// Max rows (default 60).
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ProjectArg {
-    /// Project folder or name. Omit when only one is indexed.
+    /// One SELECT. Empty: print the schema.
+    #[serde(alias = "query")]
+    q: Option<String>,
+    /// Max rows, default 40.
+    #[serde(alias = "limit")]
+    n: Option<usize>,
     project: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct FindArgs {
-    /// Symbol name, or part of it (exact matches first), or `Type::method`.
-    name: String,
-    /// fn method struct enum trait impl class interface type mod const macro heading
-    kind: Option<String>,
-    project: Option<String>,
-    limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct OutlineArgs {
-    /// File path, or the end of it (`hub.rs`).
-    file: String,
+struct HistoryArgs {
+    /// Symbol, file or file:line. Omit with from and to for all changes.
+    target: Option<String>,
+    /// Older commit: shows target then, or changes since.
+    from: Option<String>,
+    /// Newer commit, with from.
+    to: Option<String>,
     project: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct TraceArgs {
-    /// Symbol name, `Type::method`, or node id from `find`.
-    symbol: String,
-    /// callers (who uses it: the impact of changing it) or callees (what it uses)
-    dir: String,
-    /// 1-4, default 2
-    depth: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ArchArgs {
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct FlowArgs {
-    /// Folder or file prefix to zoom into, e.g. `src/net`. Files inside are drawn one by one, the rest as folders.
-    focus: Option<String>,
-    /// `mermaid` (default) or `json` (nodes with layer, edges with weight).
-    format: Option<String>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct DepsArgs {
-    /// File path, or its end (`src/main.rs`, `main.rs`) when that is unique.
-    file: String,
-    /// Hops to follow, default 2, max 6.
-    depth: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct FilePathArgs {
-    /// Start file.
-    from: String,
-    /// End file.
-    to: String,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct TopArgs {
-    /// How many rows, default 10 (questions: 3 per kind).
-    limit: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ImpactArgs {
-    /// Symbol name, `Type::method`, or node id from `find`.
-    symbol: String,
-    /// Hops to follow, default 3, max 8.
-    depth: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct MembersArgs {
-    /// Symbol name, `Type::method`, or node id from `find`.
-    symbol: String,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct ReadArgs {
-    /// Symbol name, `Type::method`, or node id from `find`.
-    symbol: String,
-    /// Default 120.
-    max_lines: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct PathArgs {
-    from: String,
-    to: String,
-    /// Default 6.
-    max_hops: Option<usize>,
-    project: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct DiagramArgs {
-    /// Community id (from `overview`) to draw its files; omit for the communities of the whole project.
-    community: Option<i64>,
-    project: Option<String>,
+struct ProjectsArgs {
+    /// Folder to index. Omit to list indexed projects.
+    path: Option<String>,
+    /// Reparse everything.
+    force: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -170,104 +128,40 @@ fn out(r: anyhow::Result<String>) -> CallToolResult {
 
 #[tool_router]
 impl Graphify {
-    #[tool(description = "Index a project folder into its graph (symbols, calls, imports, communities). Incremental. Other tools index on first use and refresh themselves, so you rarely need this.")]
-    async fn index(&self, Parameters(a): Parameters<IndexArgs>) -> CallToolResult {
-        out(tools::t_index(&a.path, a.force.unwrap_or(false)))
-    }
-    #[tool(description = "Query the code graph with SQL (read-only, one SELECT). Returns compact tab separated rows. Cheapest way to answer structural questions: longest functions, what calls X, unused code, most imported files.")]
-    async fn sql(&self, Parameters(a): Parameters<SqlArgs>) -> CallToolResult {
-        out(tools::t_sql(a.project.as_deref(), &a.query, a.limit, a.budget))
-    }
-    #[tool(description = "Tables, columns and example SQL for `sql`.")]
-    async fn schema(&self) -> CallToolResult {
-        out(Ok(tools::SCHEMA_HELP.to_string()))
-    }
-    #[tool(description = "Indexed projects with size and age.")]
-    async fn projects(&self) -> CallToolResult {
-        out(tools::t_projects())
-    }
-    #[tool(description = "One screen about a project: languages, symbol kinds, communities (the modules), most depended-on symbols. Start here instead of listing folders.")]
-    async fn overview(&self, Parameters(a): Parameters<ProjectArg>) -> CallToolResult {
-        out(tools::t_overview(a.project.as_deref()))
-    }
-    #[tool(description = "Find symbols by name: id, kind, qualified name, file:line, signature. Use instead of grep.")]
+    #[tool(description = "Find symbols by name, ranked. Use instead of grep.")]
     async fn find(&self, Parameters(a): Parameters<FindArgs>) -> CallToolResult {
-        out(tools::t_find(a.project.as_deref(), &a.name, a.kind.as_deref(), a.limit))
+        out(api::find(a.project.as_deref(), &a.q, a.kind.as_deref(), a.near.as_deref(), a.n))
     }
-    #[tool(description = "Symbols of one file with line ranges and signatures: the shape of a file for a fraction of its tokens. Use before reading a file.")]
-    async fn outline(&self, Parameters(a): Parameters<OutlineArgs>) -> CallToolResult {
-        out(tools::t_outline(a.project.as_deref(), &a.file))
+    #[tool(description = "Source and members of a symbol, or outline of a file.")]
+    async fn show(&self, Parameters(a): Parameters<ShowArgs>) -> CallToolResult {
+        out(api::show(a.project.as_deref(), &a.target, a.n))
     }
-    #[tool(description = "Callers (impact) or callees of a symbol, breadth first, with confidence (local, unique, ambiguous).")]
-    async fn trace(&self, Parameters(a): Parameters<TraceArgs>) -> CallToolResult {
-        out(tools::t_trace(a.project.as_deref(), &a.symbol, &a.dir, a.depth))
+    #[tool(description = "Who uses target and what breaks if it changes; dir=out for what it uses; to= for the chain between two.")]
+    async fn links(&self, Parameters(a): Parameters<LinksArgs>) -> CallToolResult {
+        out(api::links(a.project.as_deref(), &a.target, a.to.as_deref(), a.dir.as_deref(), a.depth))
     }
-    #[tool(description = "Source of one symbol with line numbers, not the whole file.")]
-    async fn read(&self, Parameters(a): Parameters<ReadArgs>) -> CallToolResult {
-        out(tools::t_read(a.project.as_deref(), &a.symbol, a.max_lines))
+    #[tool(description = "Project overview. Start here on an unknown project.")]
+    async fn map(&self, Parameters(a): Parameters<MapArgs>) -> CallToolResult {
+        out(api::map(a.project.as_deref(), a.view.as_deref(), a.focus.as_deref(), a.n))
     }
-    #[tool(description = "Where secrets sit in the code (keys, tokens, passwords, private keys): file, line and kind, never the value. Every other tool shows such values masked as «secret».")]
-    async fn secrets(&self, Parameters(a): Parameters<SecretsArgs>) -> CallToolResult {
-        out(tools::t_secrets(a.project.as_deref(), a.limit))
+    #[tool(description = "Read-only SQL over the code graph; empty q prints the schema.")]
+    async fn sql(&self, Parameters(a): Parameters<SqlArgs>) -> CallToolResult {
+        out(api::sql(a.project.as_deref(), a.q.as_deref(), a.n))
     }
-    #[tool(description = "How the project is built, in one page: manifests and external dependencies, entry points, layers of folders (what sits on what), dependency cycles, strongest links, files used by most others, the flow out of the main entry, and functions nothing names. Start here on a project you do not know.")]
-    async fn architecture(&self, Parameters(a): Parameters<ArchArgs>) -> CallToolResult {
-        out(arch::t_architecture(a.project.as_deref()))
+    #[tool(description = "Git time: commits that touched target, target at an older commit, or what changed between two.")]
+    async fn history(&self, Parameters(a): Parameters<HistoryArgs>) -> CallToolResult {
+        out(api::hist(a.project.as_deref(), a.target.as_deref(), a.from.as_deref(), a.to.as_deref()))
     }
-    #[tool(description = "The environment a project assumes: runtimes and toolchains (rust-toolchain, .nvmrc, go.mod, requires-python, Dockerfile images), the environment variables its code reads (names only, with where, and whether an env file declares them), and its dependencies: which declared ones the code really imports, which no file imports, which imports no manifest declares. Env file values are never read into the answer.")]
-    async fn env(&self, Parameters(a): Parameters<ArchArgs>) -> CallToolResult {
-        out(deps::t_env(a.project.as_deref()))
-    }
-    #[tool(description = "Diagram of how files and folders feed each other (like gitdiagram): mermaid flowchart, folders as groups, entry files marked, edge weight = links. Big projects are drawn per folder; pass `focus` to zoom into one folder file by file.")]
-    async fn flow(&self, Parameters(a): Parameters<FlowArgs>) -> CallToolResult {
-        out(arch::t_flow(a.project.as_deref(), a.focus.as_deref(), a.format.as_deref()))
-    }
-    #[tool(description = "File to file: what one file needs and what needs it (imports, calls, type links; weights and kinds per file), transitively by hop, with test files marked and a note when it sits in a dependency cycle. Raw rows: SQL view `file_edges`.")]
-    async fn deps(&self, Parameters(a): Parameters<DepsArgs>) -> CallToolResult {
-        out(insight::t_deps(a.project.as_deref(), &a.file, a.depth))
-    }
-    #[tool(description = "The shortest chain of files between two files (a needs ... needs b, else the other way, else ignoring direction): how does X reach Y.")]
-    async fn filepath(&self, Parameters(a): Parameters<FilePathArgs>) -> CallToolResult {
-        out(insight::t_filepath(a.project.as_deref(), &a.from, &a.to))
-    }
-    #[tool(description = "God nodes: the symbols most code leans on (by distinct files) and the hub files by fan-in and fan-out. Change these with care.")]
-    async fn god(&self, Parameters(a): Parameters<TopArgs>) -> CallToolResult {
-        out(insight::t_god(a.project.as_deref(), a.limit))
-    }
-    #[tool(description = "Surprising links: relations that cross communities (the only one between two), languages, or hang an edge of the graph on a hub, scored, with the reason and the INFERRED/AMBIGUOUS mark.")]
-    async fn surprising(&self, Parameters(a): Parameters<TopArgs>) -> CallToolResult {
-        out(insight::t_surprising(a.project.as_deref(), a.limit))
-    }
-    #[tool(description = "Questions this graph can answer, found from the graph itself: what breaks, why one symbol bridges communities, which ambiguous call, which cycle, which file nothing links to.")]
-    async fn questions(&self, Parameters(a): Parameters<TopArgs>) -> CallToolResult {
-        out(insight::t_questions(a.project.as_deref(), a.limit))
-    }
-    #[tool(description = "One page like the original graphify's GRAPH_REPORT: shape of the project, god nodes, surprising links, questions. Start here when you want the original's overview.")]
-    async fn report(&self, Parameters(a): Parameters<ArchArgs>) -> CallToolResult {
-        out(insight::t_report(a.project.as_deref()))
-    }
-    #[tool(description = "What a change to one symbol can break: everything that calls, references, extends or implements it, transitively, grouped by file, with the test files among them.")]
-    async fn impact(&self, Parameters(a): Parameters<ImpactArgs>) -> CallToolResult {
-        out(arch::t_impact(a.project.as_deref(), &a.symbol, a.depth))
-    }
-    #[tool(description = "Fields, enum variants, parameters, return type and methods of one symbol, with the types as written: a struct or class at a glance.")]
-    async fn members(&self, Parameters(a): Parameters<MembersArgs>) -> CallToolResult {
-        out(tools::t_members(a.project.as_deref(), &a.symbol))
-    }
-    #[tool(description = "Shortest chain of calls, inheritance and imports between two symbols.")]
-    async fn path(&self, Parameters(a): Parameters<PathArgs>) -> CallToolResult {
-        out(tools::t_path(a.project.as_deref(), &a.from, &a.to, a.max_hops))
-    }
-    #[tool(description = "Mermaid diagram of the architecture: communities and the edges between them, or the files of one community.")]
-    async fn diagram(&self, Parameters(a): Parameters<DiagramArgs>) -> CallToolResult {
-        out(tools::t_diagram(a.project.as_deref(), a.community))
+    #[tool(description = "List indexed projects, or index a folder (others index on first use).")]
+    async fn projects(&self, Parameters(a): Parameters<ProjectsArgs>) -> CallToolResult {
+        out(api::projects(a.path.as_deref(), a.force))
     }
 }
 
 #[tool_handler(
     name = "graphify",
-    version = "0.0.1",
-    instructions = "Code graph for any project. Start with overview, then find/outline/trace/read instead of reading files; sql for anything structural (call schema once)."
+    version = "0.1.0",
+    instructions = "Code graph. map first, then find, show, links instead of reading files. target = name, file or file:line."
 )]
 impl ServerHandler for Graphify {}
 
@@ -287,16 +181,21 @@ fn cli(args: &[String]) -> anyhow::Result<String> {
     }
     let r = |i: usize, what: &str| rest.get(i).copied().ok_or_else(|| anyhow::anyhow!("missing {what}"));
     match need(0, "command")? {
+        "show" => api::show(project, r(0, "target")?, rest.get(1).and_then(|x| x.parse().ok())),
+        "links" => api::links(project, r(0, "target")?, rest.iter().find_map(|x| x.strip_prefix("to=")), rest.iter().find_map(|x| x.strip_prefix("dir=")), rest.iter().find_map(|x| x.strip_prefix("depth=")).and_then(|x| x.parse().ok())),
+        "map" => api::map(project, rest.first().copied(), rest.get(1).copied(), rest.get(2).and_then(|x| x.parse().ok())),
+        "history" => api::hist(project, rest.iter().find(|x| !x.contains('=')).copied(), rest.iter().find_map(|x| x.strip_prefix("from=")), rest.iter().find_map(|x| x.strip_prefix("to="))),
         "index" => tools::t_index(r(0, "path")?, rest.contains(&"--force")),
         "sql" => tools::t_sql(project, r(0, "query")?, rest.get(1).and_then(|x| x.parse().ok()), None),
         "schema" => Ok(tools::SCHEMA_HELP.to_string()),
         "projects" => tools::t_projects(),
         "overview" => tools::t_overview(project),
-        "find" => tools::t_find(project, r(0, "name")?, rest.get(1).copied(), None),
+        "find" => api::find(project, r(0, "q")?, rest.get(1).copied().filter(|x| !x.contains('=')), rest.iter().find_map(|x| x.strip_prefix("near=")), None),
         "outline" => tools::t_outline(project, r(0, "file")?),
         "trace" => tools::t_trace(project, r(0, "symbol")?, rest.get(1).copied().unwrap_or("callers"), rest.get(2).and_then(|x| x.parse().ok())),
         "read" => tools::t_read(project, r(0, "symbol")?, None),
         "secrets" => tools::t_secrets(project, rest.first().and_then(|x| x.parse().ok())),
+        "check" => api::map(project, Some("check"), rest.iter().find(|x| x.parse::<usize>().is_err()).copied(), rest.iter().find_map(|x| x.parse().ok())),
         "members" => tools::t_members(project, r(0, "symbol")?),
         "architecture" | "arch" => arch::t_architecture(project),
         "env" => deps::t_env(project),
@@ -334,4 +233,42 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod surface {
+    use super::*;
+
+    /// The tool list is sent to the model every session. The old surface was 23 tools and 10952 bytes of JSON
+    /// (about 2738 tokens at 4 bytes a token); this budget keeps the new one under a third of that.
+    #[test]
+    fn the_tool_list_stays_small_and_uses_one_vocabulary() {
+        let tools = Graphify::tool_router().list_all();
+        let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+        assert_eq!(names.len(), 7, "{names:?}");
+        let bytes = serde_json::to_string(&tools).unwrap().len();
+        assert!(bytes < 4000, "tool list is {bytes} bytes");
+        // the same idea has the same argument name in every tool
+        for t in &tools {
+            let schema = serde_json::to_value(&*t.input_schema).unwrap();
+            let props = schema["properties"].as_object().unwrap();
+            for bad in ["symbol", "file", "name", "query", "limit", "max_hops", "budget", "community", "from_commit"] {
+                assert!(!props.contains_key(bad), "{} still has the argument {bad}", t.name);
+            }
+            if t.name != "projects" {
+                assert!(props.contains_key("project"), "{} has no project argument", t.name);
+            }
+        }
+    }
+
+    /// callers written for the old tools (name, limit, symbol, query) keep working; the aliases cost nothing in the schema
+    #[test]
+    fn old_argument_names_still_deserialize() {
+        let f: FindArgs = serde_json::from_value(serde_json::json!({"name": "x", "limit": 3})).unwrap();
+        assert_eq!((f.q.as_str(), f.n), ("x", Some(3)));
+        let s: ShowArgs = serde_json::from_value(serde_json::json!({"symbol": "x", "max_lines": 9})).unwrap();
+        assert_eq!((s.target.as_str(), s.n), ("x", Some(9)));
+        let q: SqlArgs = serde_json::from_value(serde_json::json!({"query": "SELECT 1"})).unwrap();
+        assert_eq!(q.q.as_deref(), Some("SELECT 1"));
+    }
 }

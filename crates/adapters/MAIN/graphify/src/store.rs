@@ -9,7 +9,7 @@ use rusqlite::{Connection, OpenFlags, hooks::{AuthAction, Authorization}, types:
 
 /// bump when the tables change
 /// table layout * 1000 + scanner version: a shard built by an older secret scanner is rebuilt, so it cannot keep a value that the new rules mask
-const LAYOUT: i64 = 9 * 1000 + crate::secrets::VERSION;
+const LAYOUT: i64 = 10 * 1000 + crate::secrets::VERSION;
 
 pub const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS typeuse(
   src INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, name TEXT NOT NULL, role TEXT NOT NULL, builtin INTEGER NOT NULL, line INTEGER);
 CREATE INDEX IF NOT EXISTS typeuse_src ON typeuse(src);
 CREATE INDEX IF NOT EXISTS typeuse_name ON typeuse(name);
-CREATE TABLE IF NOT EXISTS imports(file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, target TEXT NOT NULL, line INTEGER);
+CREATE TABLE IF NOT EXISTS imports(file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, target TEXT NOT NULL, line INTEGER, kind TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS imports_file ON imports(file_id);
 CREATE TABLE IF NOT EXISTS edges(
   src INTEGER NOT NULL, dst INTEGER NOT NULL, kind TEXT NOT NULL, conf TEXT NOT NULL, line INTEGER,
@@ -49,19 +49,30 @@ CREATE VIEW IF NOT EXISTS calls AS
   FROM edges e JOIN nodes s ON s.id=e.src JOIN nodes d ON d.id=e.dst
   JOIN files sf ON sf.id=s.file_id JOIN files df ON df.id=d.file_id WHERE e.kind='calls';
 -- every relation with the original graphify\'s confidence label: EXTRACTED (read in the source or resolved to one target), INFERRED (receiver.method() matched by name), AMBIGUOUS (2-3 candidates)
-CREATE VIEW IF NOT EXISTS relations AS
+CREATE VIEW IF NOT EXISTS relations AS SELECT r.*, (SELECT v FROM meta WHERE k='commit') AS seen_in FROM (
   SELECT s.qname AS src, CASE WHEN e.kind='calls' AND d.kind IN ('class','struct') THEN 'instantiates' ELSE e.kind END AS rel, d.qname AS dst,
          CASE e.conf WHEN 'name' THEN 'INFERRED' WHEN 'ambiguous' THEN 'AMBIGUOUS' ELSE 'EXTRACTED' END AS confidence,
          sf.path AS src_file, df.path AS dst_file, e.line AS line
   FROM edges e JOIN nodes s ON s.id=e.src JOIN nodes d ON d.id=e.dst JOIN files sf ON sf.id=s.file_id JOIN files df ON df.id=d.file_id
-  WHERE e.kind<>'imports'
   UNION ALL
-  SELECT p.qname, 'contains', n.qname, 'EXTRACTED', f.path, f.path, n.line FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE p.kind<>'file';
+  SELECT p.qname, 'contains', n.qname, 'EXTRACTED', f.path, f.path, n.line FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE p.kind<>'file'
+  UNION ALL
+  SELECT p.qname, 'defines', n.qname, 'EXTRACTED', f.path, f.path, n.line FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE p.kind='file' AND n.kind NOT IN ('note','cite')
+  UNION ALL
+  SELECT p.qname, 'method', n.qname, 'EXTRACTED', f.path, f.path, n.line FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE p.kind IN ('class','struct','trait','interface','enum','impl') AND n.kind IN ('fn','method')
+  UNION ALL
+  SELECT o.qname, 'case_of', o.qname||'::'||m.name, 'EXTRACTED', f.path, f.path, m.line FROM members m JOIN nodes o ON o.id=m.sym JOIN files f ON f.id=o.file_id WHERE m.kind='variant'
+  UNION ALL
+  SELECT n.qname, 'rationale_for', coalesce((SELECT t.qname FROM nodes t WHERE t.file_id=n.file_id AND t.kind NOT IN ('note','cite','file') AND t.line BETWEEN n.line AND coalesce(n.end_line,n.line)+2 ORDER BY t.line LIMIT 1), p.qname), 'EXTRACTED', f.path, f.path, n.line
+  FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE n.kind='note'
+  UNION ALL
+  SELECT coalesce((SELECT t.qname FROM nodes t WHERE t.file_id=n.file_id AND t.kind NOT IN ('note','cite','file') AND t.line BETWEEN n.line AND coalesce(n.end_line,n.line)+2 ORDER BY t.line LIMIT 1), p.qname), 'cites', n.qname, 'EXTRACTED', f.path, f.path, n.line
+  FROM nodes n JOIN nodes p ON p.id=n.parent JOIN files f ON f.id=n.file_id WHERE n.kind='cite') r;
 -- file to file: how many imports, calls and type links go from one file to another (unresolved clashes left out)
 CREATE VIEW IF NOT EXISTS file_edges AS
   SELECT sf.path AS src, df.path AS dst, count(*) AS n, sum(e.kind='imports') AS imports, sum(e.kind='calls') AS calls, sum(e.kind IN ('references','extends','implements')) AS types
   FROM edges e JOIN nodes s ON s.id=e.src JOIN nodes d ON d.id=e.dst JOIN files sf ON sf.id=s.file_id JOIN files df ON df.id=d.file_id
-  WHERE s.file_id<>d.file_id AND (e.kind='imports' OR e.conf IN ('local','unique','near')) GROUP BY 1,2;
+  WHERE s.file_id<>d.file_id AND (e.kind='imports' OR e.conf IN ('local','unique','near')) AND e.kind NOT IN ('inherits','imports_from','re_exports','dynamic_import','includes','mixes_in','embeds','indirect_call') GROUP BY 1,2;
 CREATE VIEW IF NOT EXISTS symbols AS
   SELECT n.id, n.kind, n.name, n.qname, f.path AS file, n.line, n.end_line, n.sig, n.community, n.doc
   FROM nodes n JOIN files f ON f.id=n.file_id WHERE n.kind<>'file';
@@ -73,7 +84,15 @@ CREATE VIEW IF NOT EXISTS typeuses AS
   FROM typeuse t JOIN nodes o ON o.id=t.src JOIN files f ON f.id=o.file_id;
 ";
 
+/// tests point every shard at a scratch folder, so no test touches the real data directory
+#[cfg(test)]
+pub static TEST_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 pub fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    if let Some(d) = TEST_DIR.get() {
+        return d.clone();
+    }
     if let Some(d) = std::env::var_os("MXP_GRAPH_DIR") {
         return PathBuf::from(d);
     }

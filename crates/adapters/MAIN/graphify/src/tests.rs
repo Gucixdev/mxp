@@ -1,0 +1,191 @@
+//! Index-level tests: a small project is written to a scratch folder, indexed, and the `relations` view is read
+//! back. One test per relation kind of the original graphify (v0.9.133) plus the kinds this adapter adds.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use crate::{index, store};
+
+/// (path, source) of the fixture project; every relation kind below is exercised by at least one line of it
+const FILES: &[(&str, &str)] = &[
+    ("a.py", "\"\"\"Entry module of the demo project, loads b and c.\"\"\"\nimport importlib\nfrom b import helper\nimport c\n\n# NOTE: keep this order, b has to load first\n# see ADR-0011 for the reason\nclass Child(Base):\n    def run(self):\n        mod = importlib.import_module(\"c\")\n        return helper(mod)\n"),
+    ("b.py", "class Base:\n    pass\n\ndef helper(x):\n    return x\n\ndef go():\n    return list(map(helper, [1]))\n\ndef mk():\n    return Base()\n"),
+    ("c.py", "def other():\n    return 1\n"),
+    ("e.go", "package e\n\ntype Inner struct{}\n\ntype Outer struct {\n\tInner\n}\n"),
+    ("m.rb", "module Mix\nend\n\nclass K\n  include Mix\nend\n"),
+    ("lib.rs", "mod inner;\npub use crate::inner::Thing;\n\npub enum Color {\n    Red,\n    Green,\n}\n\npub trait Speak {\n    fn speak(&self);\n}\n\npub struct Dog;\n\nimpl Speak for Dog {\n    fn speak(&self) {}\n}\n\npub fn make() -> Thing {\n    Thing\n}\n"),
+    ("inner.rs", "pub struct Thing;\n"),
+    ("main.c", "#include \"util.h\"\nint main(void) { return util(); }\n"),
+    ("util.h", "int util(void);\n"),
+    ("util.c", "#include \"util.h\"\nint util(void) { return 1; }\n"),
+    ("x.ts", "import { a } from './y';\nexport * from './y';\nexport async function load() {\n  const m = await import('./z');\n  return [a, m];\n}\n"),
+    ("y.ts", "export const a = 1;\n"),
+    ("z.ts", "export const z = 1;\n"),
+];
+
+pub(crate) fn scratch() -> &'static PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let d = std::env::temp_dir().join(format!("graphify-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(d.join("shards"));
+        let _ = store::TEST_DIR.set(d.join("shards"));
+        d
+    })
+}
+
+/// write `files` under a new project folder called `name` and index it; returns the folder
+pub(crate) fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = scratch().join(name);
+    for (p, s) in files {
+        let f = root.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, s).unwrap();
+    }
+    index::index(&root, true).unwrap();
+    root
+}
+
+pub(crate) fn rows(root: &Path, sql: &str) -> Vec<Vec<String>> {
+    let mut c = store::open_ro(&store::shard_path(root)).unwrap();
+    store::select(&mut c, sql, 10_000).unwrap().rows
+}
+
+pub(crate) fn demo() -> &'static PathBuf {
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    P.get_or_init(|| project("demo", FILES))
+}
+
+/// does the `relations` view hold (rel) from something whose name contains `src` to something whose name contains `dst`
+fn has(src: &str, rel: &str, dst: &str) -> bool {
+    let q = format!("SELECT src, dst FROM relations WHERE rel='{rel}'");
+    rows(demo(), &q).iter().any(|r| r[0].contains(src) && r[1].contains(dst))
+}
+
+fn show(rel: &str) -> String {
+    rows(demo(), &format!("SELECT src, dst FROM relations WHERE rel='{rel}'")).iter().map(|r| format!("{} -> {}", r[0], r[1])).collect::<Vec<_>>().join("; ")
+}
+
+macro_rules! kind {
+    ($name:ident, $src:expr, $rel:expr, $dst:expr) => {
+        #[test]
+        fn $name() {
+            assert!(has($src, $rel, $dst), "no {} edge {} -> {}; the view has: {}", $rel, $src, $dst, show($rel));
+        }
+    };
+}
+
+// kinds that were already real edges
+kind!(kind_calls, "main", "calls", "util");
+kind!(kind_imports, "a.py", "imports", "c.py");
+kind!(kind_extends, "Child", "extends", "Base");
+kind!(kind_implements, "Dog", "implements", "Speak");
+kind!(kind_references, "make", "references", "Thing");
+kind!(kind_instantiates, "mk", "instantiates", "Base");
+kind!(kind_contains, "Child", "contains", "Child::run");
+
+// kinds of the original that were folded into others or missing
+kind!(kind_inherits, "Child", "inherits", "Base");
+kind!(kind_imports_from, "a.py", "imports_from", "b.py");
+kind!(kind_re_exports_rust, "lib.rs", "re_exports", "inner.rs");
+kind!(kind_re_exports_ts, "x.ts", "re_exports", "y.ts");
+kind!(kind_dynamic_import_ts, "x.ts", "dynamic_import", "z.ts");
+kind!(kind_dynamic_import_py, "a.py", "dynamic_import", "c.py");
+kind!(kind_includes, "main.c", "includes", "util.h");
+kind!(kind_mixes_in, "K", "mixes_in", "Mix");
+kind!(kind_embeds, "Outer", "embeds", "Inner");
+kind!(kind_indirect_call, "go", "indirect_call", "helper");
+kind!(kind_case_of, "Color", "case_of", "Red");
+kind!(kind_method, "Child", "method", "run");
+kind!(kind_defines, "a.py", "defines", "Child");
+kind!(kind_rationale_for, "NOTE", "rationale_for", "Child");
+kind!(kind_cites, "Child", "cites", "ADR-0011");
+
+#[test]
+fn imports_from_does_not_replace_the_plain_import() {
+    // the generic kind stays so every older query on `imports` keeps its rows
+    assert!(has("a.py", "imports", "b.py"));
+    assert!(has("x.ts", "imports", "y.ts"));
+}
+
+/// rules that go beyond the original graphify: each must end as an edge between real nodes
+const RULES: &[(&str, &str)] = &[
+    ("server.js", "const app = require('express')();\nfunction listUsers(req, res) { res.send(1); }\napp.get('/users', listUsers);\nfunction boot() {\n  const port = process.env.PORT_NUMBER;\n  bus.emit('user:created', 1);\n  return config.get('server.timeout');\n}\n"),
+    ("worker.js", "function onCreated() {}\nfunction start() {\n  bus.on('user:created', onCreated);\n}\n"),
+    ("Dockerfile", "FROM alpine\nENV PORT_NUMBER=8080\n"),
+    ("config.yaml", "server:\n  timeout: 30\n"),
+    ("calc.py", "def parse_header(x):\n    return x\n"),
+    ("test_calc.py", "from calc import parse_header\n\ndef test_parse_header():\n    assert parse_header('a')\n"),
+    ("api.yaml", "paths:\n  /orders:\n    get:\n      operationId: listOrders\n"),
+    ("orders.py", "def listOrders():\n    return []\n"),
+];
+
+fn rule(src: &str, rel: &str, dst: &str) -> bool {
+    let q = format!("SELECT src, dst FROM relations WHERE rel='{rel}'");
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    let root = P.get_or_init(|| project("rules", RULES));
+    rows(root, &q).iter().any(|r| r[0].contains(src) && r[1].contains(dst))
+}
+
+#[test]
+fn rule_requires_env_reaches_the_dockerfile_constant() {
+    assert!(rule("boot", "requires_env", "PORT_NUMBER"));
+}
+
+#[test]
+fn rule_route_is_served_by_its_handler() {
+    assert!(rule("GET /users", "handles", "listUsers"));
+}
+
+#[test]
+fn rule_openapi_operation_reaches_the_function() {
+    assert!(rule("api.yaml", "handles", "listOrders"));
+}
+
+#[test]
+fn rule_event_emitter_and_listener_meet_at_one_event() {
+    assert!(rule("boot", "emits", "user:created"));
+    assert!(rule("start", "listens", "user:created"));
+}
+
+#[test]
+fn rule_test_points_at_its_subject() {
+    assert!(rule("test_parse_header", "tests", "parse_header"));
+}
+
+#[test]
+fn rule_config_key_reaches_the_yaml_section() {
+    assert!(rule("boot", "reads_config", "timeout"));
+}
+
+const FIND: &[(&str, &str)] = &[
+    ("one/util.py", "def run():\n    return 1\n\ndef parse_header(x):\n    return x\n\nclass ParseHeaderLine:\n    pass\n"),
+    ("one/use.py", "from util import run\n\ndef main():\n    return run()\n"),
+    ("two/util.py", "def run():\n    return 2\n"),
+    ("two/use.py", "from util import run\n\ndef main2():\n    return run()\n"),
+];
+
+fn find(q: &str, near: Option<&str>) -> Vec<Vec<String>> {
+    static P: OnceLock<PathBuf> = OnceLock::new();
+    let root = P.get_or_init(|| project("findproj", FIND));
+    let s = crate::tools::t_find(root.to_str(), q, None, Some(10), near).unwrap();
+    s.lines().skip(1).filter(|l| !l.starts_with('(')).map(|l| l.split('\t').map(str::to_string).collect()).collect()
+}
+
+#[test]
+fn find_puts_the_exact_name_first() {
+    assert_eq!(find("parse_header", None)[0][2], "parse_header");
+}
+
+#[test]
+fn find_reads_camel_and_snake_case_as_the_same_words() {
+    let r = find("parseHeader", None);
+    let names: Vec<&str> = r.iter().map(|x| x[2].as_str()).collect();
+    assert!(names.contains(&"parse_header") && names.contains(&"ParseHeaderLine"), "{names:?}");
+}
+
+#[test]
+fn find_near_a_file_prefers_the_symbol_that_file_uses() {
+    let first = |near: &str| find("run", Some(near))[0][3].clone();
+    assert!(first("one/use.py").starts_with("one/"), "{}", first("one/use.py"));
+    assert!(first("two/use.py").starts_with("two/"), "{}", first("two/use.py"));
+}

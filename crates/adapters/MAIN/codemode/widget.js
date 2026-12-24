@@ -1,21 +1,206 @@
-// codemode widget: usage stats and saved snippets.
-// Runs in the dashboard's sandboxed frame with `own` and `root`; own.call() reaches only this server's tools.
-root.innerHTML = `
-  <div style="display:flex;gap:.5em;margin-bottom:.6em;align-items:center">
-    <button class=a data-v=heatmap title="Runs by weekday and hour">heatmap</button>
-    <button class=a data-v=top title="Most used commands">top commands</button>
-    <button class=a data-v=recent title="Latest runs">recent</button>
-    <button class=a data-v=fails title="Runs that failed">fails</button>
-    <input type=text id=q placeholder="search saved snippets" style="margin:0;flex:1">
-  </div>
-  <pre id=out>…</pre>`;
-const out = root.querySelector("#out");
-const show = (p) => p.then((r) => { out.textContent = r.text || "(empty)"; }, (e) => { out.textContent = "error: " + e.message; });
-const stats = (view) => show(own.call("stats", { view }));
-root.querySelector("div").onclick = (e) => { if (e.target.dataset.v) stats(e.target.dataset.v); };
-root.querySelector("#q").oninput = (e) => {
-  const q = e.target.value.trim();
-  show(own.call("snippet", q ? { action: "search", query: q } : { action: "list" }));
-};
-own.on("show", () => stats("heatmap"));
-stats("heatmap");
+// codemode widget: what ran (heatmap, top commands, timeline), the saved snippets with their three scores, and own tools.
+// Runs in the dashboard's sandboxed frame with `root` and `own`; own.call() reaches only this server's tools, no network, no libraries.
+// Open a view with #w-codemode/usage, #w-codemode/snippets or #w-codemode/snippets|NAME, #w-codemode/tools (own.arg).
+// Gotcha: the tools answer in text for a model, so every view parses lines (formats live in src/db.rs `stats`, `list_snippets`, `score`);
+// a heatmap cell is one block character (8 levels), not a count, so the grid shows the level and the row total is exact.
+const V = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const cx = document.createElement("canvas").getContext("2d");
+const rgb = (c) => { cx.fillStyle = "#888"; cx.fillStyle = c || "#888"; const h = cx.fillStyle; return h[0] === "#" ? [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)) : (h.match(/\d+/g) || [136, 136, 136]).slice(0, 3).map(Number); };
+const rgba = (name, a) => { const [r, g, b] = rgb(V(name)); return `rgba(${r},${g},${b},${a})`; };
+const h = (t, a = {}, ...k) => { const e = document.createElement(t); for (const x in a) x === "style" ? (e.style.cssText = a[x]) : x === "dataset" ? Object.assign(e.dataset, a[x]) : (e[x] = a[x]); e.append(...k.flat().filter((y) => y != null && y !== false)); return e; };
+const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+const call = async (tool, args) => { const r = await own.call(tool, args); if (r.isError) throw new Error(r.text); return r.text; };
+
+root.innerHTML = `<div id=nav style="display:flex;gap:.4em;margin-bottom:.8em;align-items:center"></div><div id=view></div>`;
+const $ = (s) => root.querySelector(s);
+const VIEWS = { usage: "what ran: when, which commands, how long, what failed", snippets: "saved snippets with their scores; rate them with the stars", tools: "own tools: reusable files kept in a git repo, callable from any run" };
+const [arg0, arg1] = (own.arg || "").split("|");
+let view = VIEWS[arg0] ? arg0 : "usage", days = 30, heatOf = "", pick = arg1 || "", sortBy = "score", query = "";
+
+for (const k in VIEWS) $("#nav").append(h("button", { className: "a", textContent: k, title: VIEWS[k], onclick: () => go(k) }));
+const go = (k, name) => { view = k; if (name !== undefined) pick = name; for (const b of $("#nav").children) b.style.opacity = b.textContent === k ? 1 : 0.55; const v = $("#view"); v.textContent = ""; ({ usage, snippets, tools })[k](v); };
+own.on("show", () => go(view));
+
+const note = (t, bad) => h("div", { className: "kv", style: bad ? "color:var(--bad)" : "", textContent: t });
+const guard = (box, p, f) => p.then((x) => { box.textContent = ""; f(x); }, (e) => { box.textContent = ""; box.append(note(e.message, 1)); });
+
+// ---- parsers ----
+const LV = " ▁▂▃▄▅▆▇█";
+function parseHeat(t) {
+  const m = t.split("\n")[0].match(/(\d+) uses, darkest cell = (\d+)/), rows = [];
+  for (const l of t.split("\n")) { const r = l.match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) {2}([\s\S]{48}) (\d+)\s*$/); if (r) rows.push({ day: r[1], cells: [...Array(24).keys()].map((i) => Math.max(0, LV.indexOf(r[2][2 * i]))), total: +r[3] }); }
+  return { label: t.split("\n")[0].split(",")[0], total: m ? +m[1] : 0, max: m ? +m[2] : 0, rows };
+}
+const parseRuns = (t) => t.split("\n").map((l) => l.match(/^(\d\d-\d\d \d\d:\d\d)\s+(\w+)\s+(\d+) ms\s+exit (\S+)\s+(.*)$/)).filter(Boolean).map((m) => ({ at: m[1], lang: m[2], ms: +m[3], exit: m[4], ok: m[4] === "0", what: m[5] }));
+function parseTop(t) {
+  const o = { snippets: [], cmds: [], slow: [] }; let sec = "";
+  for (const l of t.split("\n")) {
+    if (l.startsWith("snippets")) sec = "snippets"; else if (l.startsWith("commands")) sec = "cmds"; else if (l.startsWith("slowest")) sec = "slow";
+    else if (sec === "snippets") { const m = l.match(/^\s+(\S+)\s+(\d+)\s+(\d+)\s+(\d+)$/); if (m) o.snippets.push({ name: m[1], runs: +m[2], fails: +m[3], ms: +m[4] }); }
+    else if (sec === "cmds") { const m = l.match(/^\s+(\S+)\s+(\d+)$/); if (m) o.cmds.push({ word: m[1], n: +m[2] }); }
+    else if (sec === "slow") { const m = l.match(/^\s+(\d\d-\d\d \d\d:\d\d)\s+(\w+)\s+(\d+) ms\s+(.*)$/); if (m) o.slow.push({ at: m[1], lang: m[2], ms: +m[3], what: m[4] }); }
+  }
+  return o;
+}
+function parseSnips(t) {
+  return t.split("\n").map((l) => {
+    const m = l.match(/^(\S+) \[(\w+) v(\d+)\] (.*?) runs (\d+) fails (\d+)(?: score (\d+) \(u (\S+) m (\S+) c (\S+)\))?(?:\s+WARNING.*)?$/); if (!m) return null;
+    const tm = m[4].match(/(?: #[^\s#]+)+$/), num = (x) => (x == null || x === "-" ? null : +x);
+    return { name: m[1], lang: m[2], v: +m[3], about: (tm ? m[4].slice(0, -tm[0].length) : m[4]).trim(), tags: tm ? tm[0].trim().split(" ").map((x) => x.slice(1)) : [], runs: +m[5], fails: +m[6], score: num(m[7]), user: num(m[8]), model: num(m[9]), code: num(m[10]), warn: /WARNING/.test(l) };
+  }).filter(Boolean);
+}
+function parseScore(t) { const m = t.match(/use (\d+)% \((\d+) runs\), reliability (\d+)% \((\d+) failed[^)]*\), spread (\d+)% \((\d+) days\), recency (\d+)%/); return m ? [["use", +m[1], m[2] + " runs"], ["reliability", +m[3], m[4] + " failed"], ["spread", +m[5], m[6] + " days"], ["recency", +m[7], ""]] : []; }
+
+// ---- small drawing helpers ----
+const tone = (n) => (n >= 70 ? "--ok" : n >= 40 ? "--busy" : "--bad");
+function bar(pct, name, label, title) {
+  return h("div", { title, style: "display:flex;align-items:center;gap:.5em;min-width:90px" },
+    h("div", { style: `flex:1;height:9px;border-radius:3px;background:${rgba("--line", 1)};overflow:hidden` }, h("div", { style: `width:${Math.max(0, Math.min(100, pct))}%;height:100%;background:var(${name})` })),
+    h("span", { style: "min-width:2.4em;text-align:right", textContent: label }));
+}
+function stars(val, label, onrate) {
+  const s = h("span", { title: label + (val ? ": " + val + "/5" : ": not rated yet") + (onrate ? ". Click a star to rate." : ""), style: "white-space:nowrap" });
+  for (let i = 1; i <= 5; i++) s.append(h("span", { textContent: "★", style: `cursor:${onrate ? "pointer" : "default"};font-size:1.15em;color:${i <= (val || 0) ? "var(--busy)" : "var(--line)"}`, onclick: onrate ? (e) => { e.stopPropagation(); onrate(i); } : null, title: onrate ? `rate ${label} ${i}/5` : "" }));
+  return s;
+}
+function heatGrid(hm, small) {
+  const g = h("div", { style: `display:grid;grid-template-columns:${small ? "2.2em" : "2.6em"} repeat(24,1fr) auto;gap:2px;max-width:${small ? 420 : 780}px;align-items:center` });
+  g.append(h("span"), ...[...Array(24).keys()].map((i) => h("span", { className: "kv", style: "font-size:.75em;text-align:center", textContent: i % 3 ? "" : i })), h("span"));
+  for (const r of hm.rows) {
+    g.append(h("span", { className: "kv", style: "font-size:.8em", textContent: r.day }));
+    r.cells.forEach((lv, i) => g.append(h("span", { title: `${r.day} ${i}:00  ${lv ? "up to " + Math.ceil((lv * hm.max) / 8) + " runs (level " + lv + " of 8)" : "no runs"}`, style: `aspect-ratio:1;border-radius:2px;background:${lv ? rgba("--start", 0.12 + (0.88 * lv) / 8) : rgba("--card", 1)};outline:1px solid ${rgba("--line", 0.6)}` })));
+    g.append(h("span", { className: "kv", style: "font-size:.8em;padding-left:.4em", textContent: r.total || "" }));
+  }
+  return g;
+}
+
+// ---- usage ----
+function usage(v) {
+  const top = h("div", { style: "display:flex;gap:.5em;align-items:center;flex-wrap:wrap;margin-bottom:.8em" }), body = h("div");
+  const sel = h("select", { title: "How far back" }, ...[7, 30, 90, 365].map((d) => h("option", { value: d, textContent: "last " + d + " days", selected: d === days })));
+  sel.onchange = () => { days = +sel.value; go("usage"); };
+  top.append(sel);
+  if (heatOf) top.append(h("button", { className: "a", textContent: "heatmap of " + heatOf + "  ✕", title: "Show all runs again", onclick: () => { heatOf = ""; go("usage"); } }));
+  v.append(top, body); body.textContent = "…";
+  Promise.all([call("stats", { view: "heatmap", days, ...(heatOf ? { of: heatOf } : {}) }), call("stats", { view: "top", days }), call("stats", { view: "recent", days }), call("stats", { view: "fails", days }), call("snippet", { action: "list" })]).then(([a, b, c, d, e]) => {
+    body.textContent = "";
+    const hm = parseHeat(a), tp = parseTop(b), rc = parseRuns(c), fl = parseRuns(d), sn = parseSnips(e);
+    const rated = sn.filter((s) => s.score != null), best = rated[0];
+    const tile = (n, l, t, c) => h("div", { className: "card", title: t, style: "min-width:120px;padding:.5em .8em" }, h("div", { style: `font-size:1.7em;line-height:1.1;color:${c ? "var(" + c + ")" : "var(--fg)"}`, textContent: n }), h("div", { className: "kv", textContent: l }));
+    body.append(h("div", { style: "display:flex;gap:.6em;flex-wrap:wrap;margin-bottom:1em" },
+      tile(hm.total, hm.label, "Runs in the period (all runs, or the one command or snippet picked below)"),
+      tile(fl.length ? fl.length + (fl.length >= 15 ? "+" : "") : 0, "failed runs", "The list is cut at 15 by the tool", fl.length ? "--bad" : "--ok"),
+      tile(sn.length, "saved snippets", "Snippets that are not deleted"),
+      tile(best ? best.score : "–", best ? "best: " + short(best.name, 22) : "no scored snippet yet", "Combined score 0-100: user 50%, code 30%, model 20%", best ? tone(best.score) : null)));
+
+    body.append(h("h4", { textContent: "Runs by weekday and hour" + (heatOf ? " · " + heatOf : "") }), hm.total ? heatGrid(hm) : note("no runs in this period"),
+      h("div", { className: "kv", style: "margin:.3em 0 1em", textContent: "darker = more runs; the number at the end of a row is its exact total; busiest cell " + hm.max }));
+
+    const two = h("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1.2em;margin-bottom:1em" });
+    const cm = h("div", { className: "card" }, h("h4", { style: "margin:0 0 .4em", textContent: "Top commands in bash runs (click one for its heatmap)" }));
+    const cmax = Math.max(1, ...tp.cmds.map((x) => x.n));
+    for (const c of tp.cmds) cm.append(h("div", { style: "display:grid;grid-template-columns:8em 1fr;gap:.5em;cursor:pointer", title: "Heatmap of " + c.word, onclick: () => { heatOf = "cmd:" + c.word; go("usage"); } }, h("span", { textContent: short(c.word, 14) }), bar((c.n / cmax) * 100, "--start", c.n)));
+    if (!tp.cmds.length) cm.append(note("no bash runs yet"));
+    const sp = h("div", { className: "card" }, h("h4", { style: "margin:0 0 .4em", textContent: "Snippets by runs (red = failed share)" }));
+    const smax = Math.max(1, ...tp.snippets.map((x) => x.runs));
+    for (const s of tp.snippets) sp.append(h("div", { style: "display:grid;grid-template-columns:9em 1fr 4.5em;gap:.5em;cursor:pointer", title: `${s.runs} runs, ${s.fails} failed, ${s.ms} ms on average. Click to open.`, onclick: () => go("snippets", s.name) },
+      h("span", { textContent: short(s.name, 16) }),
+      h("div", { style: `height:9px;margin-top:.45em;width:${(s.runs / smax) * 100}%;border-radius:3px;background:linear-gradient(to right,var(--bad) ${(s.fails / s.runs) * 100}%,var(--ok) 0)` }),
+      h("span", { className: "kv", textContent: s.ms + " ms" })));
+    if (!tp.snippets.length) sp.append(note("no snippet has run yet"));
+    two.append(cm, sp); body.append(two);
+
+    body.append(h("h4", { textContent: "Latest runs (oldest left; height = duration on a log scale; red = failed)" }), timeline(rc.slice().reverse()));
+    if (tp.slow.length) body.append(h("div", { className: "kv", style: "margin-top:.8em", textContent: "slowest: " + tp.slow.map((s) => `${s.ms} ms ${short(s.what, 28)}`).join("  ·  ") }));
+    if (fl.length) body.append(h("h4", { textContent: "Failed runs" }), h("table", {}, ...fl.map((r) => h("tr", { className: "f" }, h("td", { textContent: r.at }), h("td", { textContent: r.lang }), h("td", { textContent: r.ms + " ms" }), h("td", { textContent: "exit " + r.exit }), h("td", { textContent: short(r.what, 80) })))));
+  }).catch((e) => { body.textContent = ""; body.append(note(e.message, 1)); });
+}
+function timeline(rs) {
+  if (!rs.length) return note("no runs in this period");
+  const W = 780, Hh = 120, bw = Math.min(40, (W - 10) / rs.length), mx = Math.log(1 + Math.max(...rs.map((r) => r.ms)));
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", `0 0 ${W} ${Hh + 22}`); svg.style.cssText = "width:100%;max-width:780px;display:block";
+  const info = h("div", { className: "kv", style: "min-height:1.4em", textContent: "hover a bar" });
+  rs.forEach((r, i) => {
+    const bh = 4 + (Hh - 8) * (Math.log(1 + r.ms) / (mx || 1)), g = document.createElementNS(svg.namespaceURI, "g"), x = 5 + i * bw;
+    const rect = document.createElementNS(svg.namespaceURI, "rect"); for (const [k, val] of Object.entries({ x: x + 1, y: Hh - bh, width: Math.max(2, bw - 3), height: bh, rx: 2, fill: V(r.ok ? "--ok" : "--bad"), opacity: r.ok ? 0.8 : 1 })) rect.setAttribute(k, val);
+    const tt = document.createElementNS(svg.namespaceURI, "title"); tt.textContent = `${r.at}  ${r.lang}  ${r.ms} ms  exit ${r.exit}\n${r.what}`; rect.append(tt);
+    rect.onmouseenter = () => { info.textContent = `${r.at}  ${r.lang}  ${r.ms} ms  exit ${r.exit}  ${r.what}`; };
+    g.append(rect); svg.append(g);
+    if (i % Math.ceil(rs.length / 8) === 0) { const t = document.createElementNS(svg.namespaceURI, "text"); t.setAttribute("x", x); t.setAttribute("y", Hh + 15); t.setAttribute("fill", V("--dim")); t.setAttribute("font-size", 10); t.textContent = r.at.slice(6); svg.append(t); }
+  });
+  return h("div", {}, svg, info);
+}
+
+// ---- snippets ----
+const SORTS = { score: (a, b) => (b.score ?? -1) - (a.score ?? -1), code: (a, b) => (b.code ?? -1) - (a.code ?? -1), user: (a, b) => (b.user ?? 0) - (a.user ?? 0), model: (a, b) => (b.model ?? 0) - (a.model ?? 0), runs: (a, b) => b.runs - a.runs, fails: (a, b) => b.fails - a.fails, name: (a, b) => a.name.localeCompare(b.name) };
+function snippets(v) {
+  const q = h("input", { type: "text", placeholder: "search snippets: words in name, about, tags or code", value: query, style: "margin:0;flex:1;min-width:200px" });
+  const sort = h("select", { title: "Sort the table (or click a column title)" }, ...Object.keys(SORTS).map((k) => h("option", { value: k, textContent: "sort: " + k, selected: k === sortBy })));
+  const tb = h("div"), det = h("div", { style: "margin-top:1em" });
+  v.append(h("div", { style: "display:flex;gap:.5em;margin-bottom:.6em" }, q, sort), h("div", { className: "kv", style: "margin-bottom:.5em", textContent: "score = combined 0-100 (user 50%, code 30%, model 20%, only what exists). code = computed from runs, failures, days and recency. user and model = stars 1-5, click to rate." }), tb, det);
+  let rows = [];
+  const draw = () => {
+    tb.textContent = ""; if (!rows.length) { tb.append(note("no snippets: run something with save_as to keep it")); return; }
+    const t = h("table"), th = h("tr");
+    for (const [k, l, tip] of [["name", "name"], ["", "lang"], ["score", "score", "combined 0-100"], ["code", "code", "from how it ran: 0-100"], ["user", "user ★", "your rating"], ["model", "model ★", "the model's rating"], ["runs", "runs"], ["fails", "fails"], ["", "tags"]]) th.append(h("th", { textContent: l, title: tip || "", style: k ? "cursor:pointer" : "", onclick: k ? () => { sortBy = k; sort.value = k; rows.sort(SORTS[k]); draw(); } : null }));
+    t.append(th);
+    for (const s of rows) {
+      const rate = (by) => (n) => call("snippet", { action: "rate", name: s.name, by, score: n }).then(load, (e) => tb.prepend(note(e.message, 1)));
+      t.append(h("tr", { className: "tool", style: s.name === pick ? `background:${rgba("--start", 0.12)}` : "", onclick: () => { pick = s.name; draw(); open(s); } },
+        h("td", {}, h("b", { textContent: s.name }), s.warn ? h("span", { style: "color:var(--bad)", title: "failed its last runs", textContent: "  ! failing" }) : null, h("div", { className: "kv", textContent: short(s.about, 60) })),
+        h("td", { className: "kv", textContent: s.lang + " v" + s.v }),
+        h("td", { style: "min-width:120px" }, s.score == null ? h("span", { className: "kv", textContent: "not scored" }) : bar(s.score, tone(s.score), s.score, "combined score " + s.score + "/100")),
+        h("td", { style: "min-width:100px" }, s.code == null ? h("span", { className: "kv", textContent: "never run" }) : bar(s.code, tone(s.code), s.code, "code score " + s.code + "/100")),
+        h("td", {}, stars(s.user, "user", rate("user"))), h("td", {}, stars(s.model, "model", rate("model"))),
+        h("td", { textContent: s.runs }), h("td", { style: s.fails ? "color:var(--bad)" : "", textContent: s.fails }),
+        h("td", { className: "kv", textContent: s.tags.join(" ") })));
+    }
+    tb.append(t);
+  };
+  const load = () => call("snippet", query ? { action: "search", query } : { action: "list" }).then((t) => { rows = /^no snippets/.test(t) ? [] : parseSnips(t); rows.sort(SORTS[sortBy]); draw(); const s = rows.find((x) => x.name === pick); if (s) open(s); }, (e) => { tb.textContent = ""; tb.append(note(e.message, 1)); });
+  let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { query = q.value.trim(); load(); }, 250); };
+  sort.onchange = () => { sortBy = sort.value; rows.sort(SORTS[sortBy]); draw(); };
+  load();
+  function open(s) {
+    det.textContent = "…"; const c = h("div", { className: "card" });
+    const code = h("pre", { style: "max-height:300px!important;margin:.4em 0" }), ver = h("div"), sc = h("div"), hm = h("div");
+    c.append(h("h4", {}, h("span", { style: "margin-right:.6em", textContent: s.name }), h("span", { className: "kv", textContent: `${s.lang} v${s.v}` }), h("button", { className: "a", style: "margin-left:auto", textContent: "heatmap of this", title: "Open the usage view for this snippet", onclick: () => { heatOf = "snippet:" + s.name; go("usage"); } })),
+      h("div", { textContent: s.about || "(no description)" }), h("div", { className: "kv", textContent: s.tags.length ? "tags: " + s.tags.join(", ") : "no tags" }), sc, h("div", { className: "kv", style: "margin-top:.6em", textContent: "code" }), code, h("div", { className: "kv", textContent: "versions (click to read an older one)" }), ver, hm);
+    det.textContent = ""; det.append(c);
+    guard(code, call("snippet", { action: "get", name: s.name }), (t) => { code.textContent = t.split("\n---\n").slice(1).join("\n---\n"); });
+    guard(sc, call("snippet", { action: "score", name: s.name }), (t) => {
+      sc.append(h("div", { style: "display:flex;gap:1.4em;align-items:center;flex-wrap:wrap;margin:.4em 0" }, h("span", {}, "user ", stars(s.user, "user", null)), h("span", {}, "model ", stars(s.model, "model", null)), h("span", { textContent: "combined " + (s.score ?? "none") }), h("span", { className: "kv", textContent: "code " + (s.code ?? "none") })));
+      const parts = parseScore(t);
+      if (parts.length) sc.append(h("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.3em 1.2em" }, ...parts.map(([n, p, x]) => h("div", { style: "display:grid;grid-template-columns:8em 1fr", title: n + " " + p + "%" + (x ? " (" + x + ")" : "") }, h("span", { className: "kv", textContent: n }), bar(p, tone(p), p + "%")))));
+      else sc.append(note("never run, so no code score yet"));
+    });
+    guard(ver, call("snippet", { action: "history", name: s.name }), (t) => t.split("\n").filter(Boolean).forEach((l) => { const m = l.match(/^v(\d+)/); ver.append(h("div", { style: "cursor:pointer", className: "kv", textContent: l, onclick: () => m && guard(code, call("snippet", { action: "history", name: s.name, version: +m[1] }), (x) => { code.textContent = x.split("\n---\n").slice(1).join("\n---\n"); }) })); }));
+    guard(hm, call("stats", { view: "heatmap", of: "snippet:" + s.name, days: 90 }), (t) => { const x = parseHeat(t); if (x.total) hm.append(h("div", { className: "kv", style: "margin-top:.6em", textContent: x.total + " runs in 90 days" }), heatGrid(x, true)); });
+  }
+}
+
+// ---- own tools ----
+function tools(v) {
+  const box = h("div"), det = h("div", { style: "margin-top:1em" });
+  v.append(h("div", { className: "kv", style: "margin-bottom:.6em", textContent: "Reusable TypeScript or bash files in a git repo of their own; a run calls them as tools.own.NAME(args). Save one with the `tool` tool, action save." }), box, det);
+  guard(box, call("tool", { action: "list" }), (t) => {
+    if (/^no own tools/.test(t)) { box.append(note("no own tools yet. Example: tool action=save name=hello lang=ts code=\"// mxp-tool: {\\\"about\\\":\\\"says hi\\\"}\\nconsole.log('hi')\"")); return; }
+    const grid = h("div", { className: "cards" });
+    for (const l of t.split("\n").filter(Boolean)) {
+      const [name, lang, rest = ""] = l.split("\t"), tags = (rest.match(/ {2}#\S+/g) || []).map((x) => x.trim()), net = (rest.match(/\[net: ([^\]]*)\]/) || [])[1];
+      grid.append(h("div", { className: "card tool", title: "Click to read the code and its history", onclick: () => detail(name) },
+        h("h4", {}, h("span", { textContent: name }), h("span", { className: "pill", style: "color:var(--start)", textContent: lang })),
+        h("div", { textContent: rest.replace(/\s*\[net:[^\]]*\]/, "").replace(/ {2}#\S+/g, "").trim() || "(no description)" }),
+        h("div", { className: "kv", textContent: net ? "network: " + net : "no network" }), h("div", { className: "kv", textContent: tags.join(" ") })));
+    }
+    box.append(grid);
+  });
+  function detail(name) {
+    det.textContent = ""; const c = h("div", { className: "card" }), code = h("pre", { style: "max-height:320px!important" }), hist = h("pre", { style: "max-height:160px!important" });
+    c.append(h("h4", { textContent: name }), code, h("div", { className: "kv", textContent: "history (git)" }), hist); det.append(c);
+    guard(code, call("tool", { action: "get", name }), (t) => { code.textContent = t; });
+    guard(hist, call("tool", { action: "history", name }), (t) => { hist.textContent = t; });
+  }
+}
+
+go(view);

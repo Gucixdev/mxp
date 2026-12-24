@@ -62,3 +62,18 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
   (override: `MXP_TOOLS_DIR`).
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools. `cargo test -p codemode` runs 7 tests.
+
+## Dashboard widget
+
+`widget.js` is the codemode tab of the dashboard. Views: `#w-codemode/usage`, `#w-codemode/snippets`
+(`#w-codemode/snippets|NAME` opens one) and `#w-codemode/tools`.
+
+- **usage.** Tiles (runs, failed, snippets, best score), a coloured weekday-by-hour grid, bars for the top commands
+  (click one for its own grid), bars per snippet with the failed share, a timeline of the latest runs (red = failed,
+  height = duration) and the slowest runs.
+- **snippets.** A table with the combined score, the code score (0-100), the user and model stars (1-5) and runs and
+  fails. Click a star to rate (`snippet rate`). Click a row for the code, tags, the four parts of the code score,
+  old versions and a 90 day grid.
+- **tools.** Your own tools from `tool list`, with their code and history.
+- It reads the text output of `stats` and `snippet`, so a change in those formats needs a change in the parsers at
+  the top of the file.

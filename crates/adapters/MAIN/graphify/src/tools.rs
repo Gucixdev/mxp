@@ -11,22 +11,26 @@ use crate::{index, store};
 
 pub const SCHEMA_HELP: &str = "\
 files(id,path,lang,hash,size,lines,community)
-nodes(id,file_id,parent,kind,name,qname,line,end_line,sig,community,doc)   kind: file fn method struct enum trait impl class interface type mod const static macro heading table view index trigger signal
+nodes(id,file_id,parent,kind,name,qname,line,end_line,sig,community,doc)   kind: file fn method struct enum trait impl class interface type mod const static macro heading table view index trigger signal route event project section
 members(sym,kind,name,type,line)   kind: field variant param ret column   (type as written)
 typeuse(src,name,role,builtin,line)   every type named in a declaration; role: param ret field type; builtin=1 for String int Vec ... (never graph nodes)
-edges(src,dst,kind,conf,line)   kind: calls extends implements references (to a user type) imports (file->file)   conf: local (same file) near (nearest folder wins) unique (one candidate) name (receiver.method(), matched by name only) ambiguous (2-3 candidates)
-refs(src,file_id,name,kind,line)  unresolved names as written, imports(file_id,target,line), communities(id,name,files,nodes)
-views: fields(owner,owner_kind,kind,name,type,file,line)  typeuses(user,user_kind,type,role,builtin,file,line)  symbols(id,kind,name,qname,file,line,end_line,sig,community,doc)  calls(caller,callee,conf,caller_file,callee_file,line)
+edges(src,dst,kind,conf,line)   conf: local (same file) near (nearest folder wins) unique (one candidate) name (receiver.method(), matched by name only) ambiguous (2-3 candidates)
+  kind: calls extends implements references imports (file->file)
+  finer kinds, always next to a plain one: inherits (extends a class) mixes_in (Ruby include, PHP trait, Dart with, Scala with) embeds (Go) indirect_call (function passed as a value) imports_from re_exports dynamic_import includes
+  rules: requires_env (reads an env var -> the const, YAML key or Dockerfile ENV) handles (route or OpenAPI operationId -> function) emits/listens (-> event symbol) registers (DI registration -> both types) tests (test -> subject) reads_config (config key -> section)
+refs(src,file_id,name,kind,line)  unresolved names as written, imports(file_id,target,line,kind), communities(id,name,files,nodes)
+views: relations(src,rel,dst,confidence,src_file,dst_file,line,seen_in)  every edge by qualified name, plus contains defines method case_of rationale_for cites derived from the tree; instantiates is calls to a class; seen_in is the commit the index was built at
+       fields(owner,owner_kind,kind,name,type,file,line)  typeuses(user,user_kind,type,role,builtin,file,line)  symbols(id,kind,name,qname,file,line,end_line,sig,community,doc)  calls(caller,callee,conf,caller_file,callee_file,line)  file_edges(src,dst,n,imports,calls,types)
 Examples:
  SELECT name,file,line FROM symbols WHERE kind='fn' AND end_line-line>80 ORDER BY end_line-line DESC LIMIT 10   -- longest functions
  SELECT callee,count(*) c FROM calls GROUP BY 1 ORDER BY c DESC LIMIT 10   -- most called
- SELECT f.path,count(*) FROM edges e JOIN nodes n ON n.id=e.dst JOIN files f ON f.id=n.file_id WHERE e.kind='imports' GROUP BY 1 ORDER BY 2 DESC LIMIT 10   -- most imported files
- SELECT s.name,s.file FROM symbols s WHERE s.kind='fn' AND s.id NOT IN (SELECT dst FROM edges WHERE kind='calls') LIMIT 20   -- never called
-
+ SELECT dst,count(*) c FROM relations WHERE rel='imports' GROUP BY 1 ORDER BY c DESC LIMIT 10   -- most imported files
+ SELECT s.name,s.file FROM symbols s WHERE s.kind='fn' AND s.id NOT IN (SELECT dst FROM edges WHERE kind IN ('calls','handles','indirect_call')) LIMIT 20   -- never called
+ SELECT src,dst FROM relations WHERE rel='requires_env'   -- who reads which env var
+ SELECT src,dst FROM relations WHERE rel='handles'   -- route -> handler
  SELECT type,count(*) c FROM typeuses WHERE builtin=0 GROUP BY 1 ORDER BY c DESC LIMIT 10   -- most used own types
  SELECT owner,name FROM fields WHERE kind='field' AND type LIKE '%String%'   -- structs holding strings
- SELECT user,role FROM typeuses WHERE type='Config'   -- who takes or returns Config
-Prefer find/outline/read/trace for lookups: they cost fewer tokens than reading files.";
+Prefer find/show/links for lookups: they cost fewer tokens than SQL or reading files.";
 
 pub(crate) fn rows(c: &Connection, sql: &str, p: &[&dyn ToSql]) -> Result<Vec<Vec<String>>> {
     let mut st = c.prepare(sql)?;
@@ -163,24 +167,153 @@ pub fn t_overview(project: Option<&str>) -> Result<String> {
     Ok(s)
 }
 
-pub fn t_find(project: Option<&str>, name: &str, kind: Option<&str>, limit: Option<usize>) -> Result<String> {
-    let sh = open(project)?;
-    let esc = name.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-    let r = rows(
-        &sh.c,
-        "SELECT n.id,n.kind,n.qname,f.path||':'||n.line,n.sig FROM nodes n JOIN files f ON f.id=n.file_id
-         WHERE n.kind<>'file' AND (n.name=?1 OR n.qname=?1 OR n.name LIKE '%'||?2||'%' ESCAPE '\\') AND (?3 IS NULL OR n.kind=?3)
-         ORDER BY (n.name=?1) DESC, (n.qname=?1) DESC, length(n.name), n.id LIMIT ?4",
-        &[&name, &esc, &kind, &(limit.unwrap_or(20).clamp(1, 200) as i64)],
-    )?;
-    if r.is_empty() {
-        return Ok("(no match)\n".into());
+/// words of a name: `parseHeader`, `parse_header` and `ParseHeader` all give parse, header
+pub(crate) fn words(s: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in s.chars() {
+        if ch.is_alphanumeric() {
+            if ch.is_uppercase() && prev_lower && !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_lower = ch.is_lowercase() || ch.is_ascii_digit();
+            cur.extend(ch.to_lowercase());
+        } else {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+        }
     }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Ranked symbol search. Two rankings are fused with reciprocal rank (k=60, as in hybrid retrieval): BM25 over the
+/// words of the name, path and signature, and graph closeness (hops from `near`, else how many symbols lean on it).
+/// An exact name or qualified name always comes first.
+pub fn t_find(project: Option<&str>, name: &str, kind: Option<&str>, limit: Option<usize>, near: Option<&str>) -> Result<String> {
+    let sh = open(project)?;
+    let limit = limit.unwrap_or(15).clamp(1, 200);
+    let q = name.trim();
+    if q.is_empty() {
+        bail!("find needs q: a name or part of one, e.g. find q=parse_header");
+    }
+    let qw = words(q);
+    // candidates: any symbol whose name contains the whole query or one of its words
+    let mut like: Vec<String> = qw.iter().map(|w| w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")).collect();
+    like.push(q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    like.sort();
+    like.dedup();
+    let cond = like.iter().map(|_| "n.name LIKE '%'||?||'%' ESCAPE '\\'").collect::<Vec<_>>().join(" OR ");
+    let sql = format!(
+        "SELECT n.id,n.kind,n.qname,n.name,f.path,n.line,n.sig,(SELECT count(*) FROM edges e WHERE e.dst=n.id) FROM nodes n JOIN files f ON f.id=n.file_id
+         WHERE n.kind NOT IN ('file','note','cite') AND ({cond}) AND (? IS NULL OR n.kind=?) LIMIT 3000"
+    );
+    let mut params: Vec<&dyn ToSql> = like.iter().map(|x| x as &dyn ToSql).collect();
+    params.push(&kind);
+    params.push(&kind);
+    let cand = rows(&sh.c, &sql, &params)?;
+    if cand.is_empty() {
+        let hint = rows(&sh.c, "SELECT DISTINCT name FROM nodes WHERE kind NOT IN ('file','note','cite') AND length(name)>2 ORDER BY abs(length(name)-?1) LIMIT 3", &[&(q.len() as i64)])?;
+        return Ok(format!("(no match for '{q}'; try a shorter part of the name{})\n", if hint.is_empty() { String::new() } else { format!(", e.g. {}", hint.iter().map(|h| h[0].clone()).collect::<Vec<_>>().join(", ")) }));
+    }
+    // BM25 over a small document per candidate: the name counts three times, path and signature once
+    let docs: Vec<Vec<String>> = cand.iter().map(|r| {
+        let mut d = Vec::new();
+        for _ in 0..3 {
+            d.extend(words(&r[3]));
+        }
+        d.extend(words(&r[4]));
+        d.extend(words(&r[6]).into_iter().take(12));
+        d
+    }).collect();
+    let n = docs.len() as f64;
+    let avg = docs.iter().map(|d| d.len()).sum::<usize>() as f64 / n;
+    let df: Vec<f64> = qw.iter().map(|w| docs.iter().filter(|d| d.contains(w)).count() as f64).collect();
+    let bm25: Vec<f64> = docs.iter().map(|d| {
+        qw.iter().zip(&df).map(|(w, df)| {
+            let tf = d.iter().filter(|x| *x == w).count() as f64;
+            let idf = ((n - df + 0.5) / (df + 0.5) + 1.0).ln();
+            idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * d.len() as f64 / avg))
+        }).sum()
+    }).collect();
+    // graph side: distance in hops from `near` over every edge kind, both directions, up to 4 hops
+    let mut dist: HashMap<i64, usize> = HashMap::new();
+    if let Some(anchor) = near.map(str::trim).filter(|a| !a.is_empty()) {
+        let start: Vec<i64> = match is_file(&sh.c, anchor)? {
+            Some(fid) => rows(&sh.c, "SELECT id FROM nodes WHERE file_id=?", &[&fid])?.iter().filter_map(|r| r[0].parse().ok()).collect(),
+            None => pick(&sh.c, anchor)?.iter().map(|h| h.0).collect(),
+        };
+        if start.is_empty() {
+            bail!("near='{anchor}' is not a known file or symbol: pass a path like src/main.rs or a name from find");
+        }
+        let mut frontier = start.clone();
+        for s in &start {
+            dist.insert(*s, 0);
+        }
+        for d in 1..=4 {
+            let mut next = Vec::new();
+            for id in &frontier {
+                for r in rows(&sh.c, "SELECT dst FROM edges WHERE src=?1 UNION SELECT src FROM edges WHERE dst=?1", &[id])? {
+                    let o: i64 = r[0].parse().unwrap_or(0);
+                    if dist.insert(o, d).is_none() {
+                        next.push(o);
+                    }
+                }
+            }
+            frontier = next;
+        }
+    }
+    let ids: Vec<i64> = cand.iter().map(|r| r[0].parse().unwrap_or(0)).collect();
+    let indeg: Vec<f64> = cand.iter().map(|r| r[7].parse().unwrap_or(0.0)).collect();
+    let rank_of = |keys: Vec<f64>| -> Vec<usize> {
+        let mut ix: Vec<usize> = (0..keys.len()).collect();
+        ix.sort_by(|a, b| keys[*b].partial_cmp(&keys[*a]).unwrap_or(std::cmp::Ordering::Equal));
+        // equal keys share a rank: a tie in one ranking must not cancel a clear signal in the other
+        let mut r = vec![0; keys.len()];
+        let mut rank = 0;
+        for (pos, i) in ix.iter().enumerate() {
+            if pos > 0 && (keys[ix[pos - 1]] - keys[*i]).abs() > 1e-9 {
+                rank = pos;
+            }
+            r[*i] = rank;
+        }
+        r
+    };
+    let graph_key: Vec<f64> = ids.iter().zip(&indeg).map(|(id, d)| match dist.get(id) {
+        Some(h) => 1000.0 - *h as f64 * 100.0 + d.min(99.0),
+        None if near.is_some() => d.min(99.0) - 500.0,
+        None => *d,
+    }).collect();
+    let (rb, rg) = (rank_of(bm25.clone()), rank_of(graph_key));
+    let ql = q.to_lowercase();
+    let mut order: Vec<usize> = (0..cand.len()).collect();
+    let score = |i: usize| -> f64 {
+        let exact = if cand[i][3] == q || cand[i][2] == q { 10.0 } else if cand[i][3].to_lowercase() == ql { 5.0 } else { 0.0 };
+        exact + 1.0 / (60.0 + rb[i] as f64) + 1.0 / (60.0 + rg[i] as f64)
+    };
+    order.sort_by(|a, b| score(*b).partial_cmp(&score(*a)).unwrap_or(std::cmp::Ordering::Equal).then(cand[*a][3].len().cmp(&cand[*b][3].len())));
     let mut s = String::from("id\tkind\tname\tfile:line\tsignature\n");
-    for x in r {
-        s += &format!("{}\t{}\t{}\t{}\t{}\n", x[0], x[1], x[2], x[3], x[4].chars().take(100).collect::<String>());
+    for i in order.into_iter().take(limit) {
+        let x = &cand[i];
+        s += &format!("{}\t{}\t{}\t{}:{}\t{}\n", x[0], x[1], x[2], x[4], x[5], x[6].chars().take(100).collect::<String>());
+    }
+    if cand.len() > limit {
+        s += &format!("({} candidates, showing {limit}; add kind=fn or near=<file> to narrow)\n", cand.len());
     }
     Ok(s)
+}
+
+/// the id of the file a user means by `src/main.rs` or `main.rs`, if it is one
+pub(crate) fn is_file(c: &Connection, t: &str) -> Result<Option<i64>> {
+    if !(t.contains('/') || t.contains('.')) || t.contains("::") {
+        return Ok(None);
+    }
+    Ok(rows(c, "SELECT id FROM files WHERE path=?1 OR path LIKE '%/'||?1 ORDER BY length(path) LIMIT 1", &[&t])?.first().and_then(|r| r[0].parse().ok()))
 }
 
 pub fn t_outline(project: Option<&str>, file: &str) -> Result<String> {

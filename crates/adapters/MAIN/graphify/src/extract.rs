@@ -76,6 +76,19 @@ pub enum Lang {
     Razor,
     Astro,
     Dm,
+    Perl,
+    Vue,
+    Apex,
+    Cobol,
+    Liquid,
+    Robot,
+    Sln,
+    Toc,
+    Clojure,
+    Dfm,
+    DmData,
+    Mli,
+    Dockerfile,
 }
 
 impl Lang {
@@ -86,7 +99,36 @@ impl Lang {
             "Makefile" | "makefile" | "GNUmakefile" => return Some(Lang::Make),
             _ => {}
         }
+        if file == "Dockerfile" || file == "Containerfile" || file.starts_with("Dockerfile.") || file.ends_with(".dockerfile") {
+            return Some(Lang::Dockerfile);
+        }
         let ext = p.rsplit('.').next()?;
+        // Fortran and COBOL sources are often upper case (`.F90`, `.CBL`); `.R` is R already
+        let lower = ext.to_ascii_lowercase();
+        let ext = if matches!(ext, "R") { ext } else if ext != lower && Lang::from_ext(&lower).is_some() { lower.as_str() } else { ext };
+        Lang::from_ext(ext)
+    }
+    /// A script without an extension: the `#!` line names the language (`#!/bin/sh`, `#!/usr/bin/env python3`)
+    pub fn from_shebang(head: &[u8]) -> Option<Lang> {
+        let line = head.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+        let line = String::from_utf8_lossy(line);
+        let mut words = line.split_whitespace();
+        let mut prog = words.next()?.rsplit('/').next()?;
+        if prog == "env" {
+            prog = words.find(|w| !w.starts_with('-') && !w.contains('='))?;
+        }
+        let prog = prog.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        Some(match prog {
+            "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "mksh" => Lang::Bash,
+            "python" => Lang::Python,
+            "node" | "nodejs" | "bun" | "deno" => Lang::Js,
+            "ruby" => Lang::Ruby,
+            "lua" | "luajit" => Lang::Lua,
+            "perl" => Lang::Perl,
+            _ => return None,
+        })
+    }
+    fn from_ext(ext: &str) -> Option<Lang> {
         Some(match ext {
             "rs" => Lang::Rust,
             "py" => Lang::Python,
@@ -137,13 +179,27 @@ impl Lang {
             "glsl" | "vert" | "frag" => Lang::Glsl,
             "graphql" | "gql" => Lang::Graphql,
             "groovy" | "gradle" | "gvy" => Lang::Groovy,
-            "html" | "htm" | "vue" => Lang::Html,
+            "html" | "htm" => Lang::Html,
+            "vue" => Lang::Vue,
+            "pl" | "pm" | "psgi" => Lang::Perl,
+            "cls" | "trigger" => Lang::Apex,
+            "cbl" | "cob" | "cobol" | "cpy" => Lang::Cobol,
+            "liquid" => Lang::Liquid,
+            "robot" | "resource" => Lang::Robot,
+            "sln" => Lang::Sln,
+            "toc" => Lang::Toc,
+            "clj" | "cljs" | "cljc" => Lang::Clojure,
+            "dfm" | "lfm" => Lang::Dfm,
+            "dmf" | "dmi" | "dmm" => Lang::DmData,
+            "mli" => Lang::Mli,
+            "lpk" => Lang::Xml,
+            "dockerfile" => Lang::Dockerfile,
             "json" => Lang::Json,
             "luau" => Lang::Luau,
             "mk" => Lang::Make,
             "nim" | "nims" => Lang::Nim,
             "odin" => Lang::Odin,
-            "pas" | "pp" | "dpr" => Lang::Pascal,
+            "pas" | "pp" | "dpr" | "dpk" | "lpr" | "inc" => Lang::Pascal,
             "rkt" => Lang::Racket,
             "scm" | "ss" => Lang::Scheme,
             "sol" => Lang::Solidity,
@@ -168,6 +224,24 @@ impl Lang {
             "mdx" | "qmd" => Lang::Markdown,
             _ => return None,
         })
+    }
+    /// every language, for turning a name from a rule file back into a `Lang`
+    pub const ALL: &'static [Lang] = &[Lang::Rust, Lang::Python, Lang::Js, Lang::Ts, Lang::Tsx, Lang::Go, Lang::C, Lang::Cpp, Lang::Java, Lang::Bash, Lang::Cs, Lang::Ruby, Lang::Php, Lang::Kotlin, Lang::Lua, Lang::Gd, Lang::Swift, Lang::Scala, Lang::Zig, Lang::Elixir, Lang::Dart, Lang::Haskell, Lang::Ocaml, Lang::Julia, Lang::R, Lang::Hcl, Lang::Nix, Lang::Erlang, Lang::Powershell, Lang::Objc, Lang::Proto, Lang::Sql, Lang::Markdown, Lang::Ada, Lang::Cmake, Lang::Lisp, Lang::Crystal, Lang::Css, Lang::Cuda, Lang::D, Lang::Elisp, Lang::Elm, Lang::Fish, Lang::Fortran, Lang::Fsharp, Lang::Gleam, Lang::Glsl, Lang::Graphql, Lang::Groovy, Lang::Html, Lang::Json, Lang::Luau, Lang::Make, Lang::Nim, Lang::Odin, Lang::Pascal, Lang::Racket, Lang::Scheme, Lang::Solidity, Lang::Svelte, Lang::Sv, Lang::Toml, Lang::Verilog, Lang::Vhdl, Lang::Yaml, Lang::Xml, Lang::Ejs, Lang::Vb, Lang::Razor, Lang::Astro, Lang::Dm, Lang::Perl, Lang::Vue, Lang::Apex, Lang::Cobol, Lang::Liquid, Lang::Robot, Lang::Sln, Lang::Toc, Lang::Clojure, Lang::Dfm, Lang::DmData, Lang::Mli, Lang::Dockerfile];
+    /// `rust`, `c`, `bash` ... as `name()` writes them, plus the common long forms
+    pub fn from_name(n: &str) -> Option<Lang> {
+        let n = n.trim().to_ascii_lowercase();
+        let n = match n.as_str() {
+            "javascript" | "jsx" => "js",
+            "typescript" => "ts",
+            "sh" | "shell" | "zsh" => "bash",
+            "c++" => "cpp",
+            "c#" | "cs" => "csharp",
+            "golang" => "go",
+            "py" => "python",
+            "rs" => "rust",
+            x => x,
+        };
+        Lang::ALL.iter().copied().find(|l| l.name() == n)
     }
     pub fn name(self) -> &'static str {
         match self {
@@ -242,9 +316,22 @@ impl Lang {
             Lang::Razor => "razor",
             Lang::Astro => "astro",
             Lang::Dm => "dm",
+            Lang::Perl => "perl",
+            Lang::Vue => "vue",
+            Lang::Apex => "apex",
+            Lang::Cobol => "cobol",
+            Lang::Liquid => "liquid",
+            Lang::Robot => "robot",
+            Lang::Sln => "sln",
+            Lang::Toc => "toc",
+            Lang::Clojure => "clojure",
+            Lang::Dfm => "dfm",
+            Lang::DmData => "dm-data",
+            Lang::Mli => "ocaml",
+            Lang::Dockerfile => "dockerfile",
         }
     }
-    fn ts(self) -> Option<tree_sitter::Language> {
+    pub(crate) fn ts(self) -> Option<tree_sitter::Language> {
         Some(match self {
             Lang::Rust => tree_sitter_rust::LANGUAGE.into(),
             Lang::Python => tree_sitter_python::LANGUAGE.into(),
@@ -315,6 +402,12 @@ impl Lang {
             Lang::Razor => tree_sitter_razor::LANGUAGE.into(),
             Lang::Astro => tree_sitter_astro_next::LANGUAGE.into(),
             Lang::Dm => tree_sitter_dm::LANGUAGE.into(),
+            Lang::Perl => ts_parser_perl::LANGUAGE.into(),
+            Lang::Vue => tree_sitter_vue_next::LANGUAGE.into(),
+            Lang::Apex => tree_sitter_sfapex::apex::LANGUAGE.into(),
+            Lang::Mli => tree_sitter_ocaml::LANGUAGE_OCAML_INTERFACE.into(),
+            Lang::Dockerfile => tree_sitter_containerfile::LANGUAGE.into(),
+            Lang::Cobol | Lang::Liquid | Lang::Robot | Lang::Sln | Lang::Toc | Lang::Clojure | Lang::Dfm | Lang::DmData => return None,
             Lang::Sql | Lang::Markdown => return None,
         })
     }
@@ -369,6 +462,8 @@ pub struct Parsed {
     pub syms: Vec<Sym>,
     pub refs: Vec<Ref>,
     pub imports: Vec<(String, u32)>,
+    /// for each entry of `imports`: the finer edge kind it also gets ("" when the plain `imports` edge says it all)
+    pub kinds: Vec<&'static str>,
     pub members: Vec<Member>,
     pub types: Vec<TypeUse>,
     pub lines: u32,
@@ -434,7 +529,8 @@ fn spec(l: Lang) -> Option<&'static Spec> {
         Lang::Elixir => s!(&[], &[], &[], &[], &[]),
         Lang::Dart => s!(&[("class_declaration", "class"), ("mixin_declaration", "trait"), ("enum_declaration", "enum"), ("function_declaration", "fn"), ("method_declaration", "fn")], &["call_expression"], &["import_specification"], &[("superclass", "extends"), ("interfaces", "implements"), ("mixins", "implements")], &["type_identifier"]),
         Lang::Haskell => s!(&[("function", "fn"), ("data_type", "struct"), ("newtype", "struct"), ("class", "trait"), ("instance", "impl"), ("type_synonym", "type")], &["apply"], &["import"], &[], &[]),
-        Lang::Ocaml => s!(&[("module_binding", "mod"), ("type_binding", "type"), ("let_binding", "fn")], &["application_expression"], &["open_module"], &[], &[]),
+        Lang::Ocaml | Lang::Mli => s!(&[("module_binding", "mod"), ("type_binding", "type"), ("let_binding", "fn"), ("value_specification", "fn"), ("external", "fn"), ("module_type_definition", "interface")], &["application_expression"], &["open_module"], &[], &[]),
+        Lang::Perl => s!(&[("package_statement", "class"), ("subroutine_declaration_statement", "fn")], &["function_call_expression", "method_call_expression"], &[], &[], &[]),
         Lang::Julia => s!(&[("module_definition", "mod"), ("struct_definition", "struct"), ("abstract_definition", "type"), ("primitive_definition", "type"), ("function_definition", "fn"), ("macro_definition", "macro")], &["call_expression"], &["using_statement", "import_statement"], &[], &[]),
         Lang::R => s!(&[], &["call"], &[], &[], &[]),
         Lang::Hcl => s!(&[], &[], &[], &[], &[]),
@@ -533,7 +629,76 @@ fn tag_line(src: &[u8], at: usize) -> u32 {
     src[..at.min(src.len())].iter().filter(|&&b| b == b'\n').count() as u32 + 1
 }
 
+/// Parse one file, then name the finer kind of every import: `from x import y` is `imports_from`, `export * from`
+/// and `pub use` are `re_exports`, `import()` is `dynamic_import`, `#include` is `includes`. The plain `imports`
+/// edge is kept next to it, so older queries keep their rows.
 pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
+    let mut out = parse_inner(lang, src, path);
+    let text = String::from_utf8_lossy(src);
+    crate::rules::apply(lang, &text, path, &mut out);
+    if !out.imports.is_empty() {
+        let lines: Vec<&str> = text.lines().collect();
+        out.kinds = out.imports.iter().map(|(_, l)| import_kind(lang, lines.get((*l as usize).saturating_sub(1)).copied().unwrap_or(""))).collect();
+    }
+    out
+}
+
+fn import_kind(lang: Lang, line: &str) -> &'static str {
+    let t = line.trim_start();
+    let has = |p: &str| t.contains(p);
+    match lang {
+        Lang::Python => {
+            if has("import_module(") || has("__import__(") {
+                "dynamic_import"
+            } else if t.starts_with("from ") {
+                "imports_from"
+            } else {
+                ""
+            }
+        }
+        Lang::Js | Lang::Ts | Lang::Tsx | Lang::Svelte | Lang::Vue | Lang::Astro => {
+            if t.starts_with("export") && has(" from ") {
+                "re_exports"
+            } else if has("import(") || has("require(") {
+                "dynamic_import"
+            } else {
+                ""
+            }
+        }
+        Lang::Rust => {
+            if t.starts_with("pub use ") || (t.starts_with("pub(") && has(") use ")) {
+                "re_exports"
+            } else {
+                ""
+            }
+        }
+        Lang::C | Lang::Cpp | Lang::Objc | Lang::Cuda | Lang::Glsl => {
+            if t.starts_with('#') && (has("include") || has("import")) { "includes" } else { "" }
+        }
+        Lang::Php => {
+            let l = t.to_ascii_lowercase();
+            if l.starts_with("include") || l.starts_with("require") { "includes" } else { "" }
+        }
+        Lang::Dart => {
+            if t.starts_with("part ") { "includes" } else { "" }
+        }
+        Lang::Bash | Lang::Fish => {
+            if t.starts_with("source ") || t.starts_with(". ") { "includes" } else { "" }
+        }
+        Lang::Make => {
+            if t.starts_with("include ") || t.starts_with("-include ") || t.starts_with("sinclude ") { "includes" } else { "" }
+        }
+        Lang::Ejs | Lang::Razor | Lang::Liquid | Lang::Html => {
+            if has("include") || has("render") || has("partial") { "includes" } else { "" }
+        }
+        Lang::Cobol | Lang::Sv | Lang::Verilog | Lang::Vhdl => {
+            if t.to_ascii_uppercase().starts_with("COPY ") || has("`include") { "includes" } else { "" }
+        }
+        _ => "",
+    }
+}
+
+fn parse_inner(lang: Lang, src: &[u8], path: &str) -> Parsed {
     let mut out = Parsed { lines: src.iter().filter(|&&b| b == b'\n').count() as u32 + 1, ..Default::default() };
     if lang == Lang::Markdown {
         markdown(src, &mut out);
@@ -541,6 +706,10 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
     }
     if lang == Lang::Sql {
         sql(src, &mut out);
+        return out;
+    }
+    if matches!(lang, Lang::Cobol | Lang::Liquid | Lang::Robot | Lang::Sln | Lang::Toc | Lang::Clojure | Lang::Dfm | Lang::DmData) {
+        crate::extra::scan(lang, src, &mut out);
         return out;
     }
     if matches!(lang, Lang::Crystal | Lang::Nim) {
@@ -554,7 +723,12 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
     let Some(tree) = p.parse(src, None) else { return out };
     let root = tree.root_node();
     let lines = out.lines;
-    let mut w = Walk { lang, src, out: &mut out, cand: Vec::new() };
+    if lang == Lang::Dockerfile {
+        crate::extra::dockerfile(root, src, &mut out);
+        return out;
+    }
+    // Apex is Java with SOQL, DML and triggers: the same node kinds, so the Java rules read it
+    let mut w = Walk { lang: if lang == Lang::Apex { Lang::Java } else { lang }, src, out: &mut out, cand: Vec::new() };
     if lang == Lang::Gd {
         // a GDScript file is a class: class_name (or the file name) owns the members and functions below it
         let mut name = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".gd").to_string();
@@ -579,7 +753,7 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
         w.visit(root, Some(0), Some(0), 0);
         return out;
     }
-    if matches!(lang, Lang::Html | Lang::Svelte | Lang::Astro) {
+    if matches!(lang, Lang::Html | Lang::Svelte | Lang::Astro | Lang::Vue) {
         w.markup(root, 0);
     } else if lang == Lang::Xml {
         w.xml(root, None, 0);
@@ -591,9 +765,24 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
     // `map(helper)`, `{"go": helper}`: a function used as a value is called through that name
     for (src, name, line) in std::mem::take(&mut w.cand) {
         if out.syms.iter().any(|s| s.name == name && matches!(s.kind, "fn" | "method")) && !out.refs.iter().any(|r| r.src == src && r.name == name && r.kind == "calls") {
-            out.refs.push(Ref { src, name, kind: "calls", line, method: false });
+            out.refs.push(Ref { src, name: name.clone(), kind: "calls", line, method: false });
+            out.refs.push(Ref { src, name, kind: "indirect_call", line, method: false });
         }
     }
+    // the original graphify names these as their own relations; the plain kinds stay so older queries still match
+    let extra: Vec<Ref> = out
+        .refs
+        .iter()
+        .filter_map(|r| {
+            let k = match (lang, r.kind) {
+                (Lang::Go, "extends") => "embeds",
+                (Lang::Ruby | Lang::Crystal, "implements") => "mixes_in",
+                _ => return None,
+            };
+            Some(Ref { src: r.src, name: r.name.clone(), kind: k, line: r.line, method: r.method })
+        })
+        .collect();
+    out.refs.extend(extra);
     match lang {
         // the grammars see calls only; the declarations came from `outline`, so a call belongs to the routine around it
         Lang::Crystal | Lang::Nim => {
@@ -626,6 +815,22 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
                         }
                     }
                 }
+            }
+        }
+        // a Perl `package Foo;` owns the subs written after it, up to the next `package`
+        Lang::Perl => {
+            let pk: Vec<(usize, u32)> = out.syms.iter().enumerate().filter(|(_, s)| s.kind == "class").map(|(i, s)| (i, s.line)).collect();
+            let owner = |line: u32| pk.iter().filter(|p| p.1 <= line).max_by_key(|p| p.1).map(|p| p.0);
+            for i in 0..out.syms.len() {
+                if out.syms[i].parent.is_none() && matches!(out.syms[i].kind, "fn" | "const" | "note" | "cite") && let Some(o) = owner(out.syms[i].line) {
+                    out.syms[i].parent = Some(o);
+                    if out.syms[i].kind == "fn" {
+                        out.syms[i].kind = "method";
+                    }
+                }
+            }
+            for r in out.refs.iter_mut().filter(|r| r.src.is_none() && matches!(r.kind, "extends" | "implements")) {
+                r.src = owner(r.line);
             }
         }
         // Fortran ignores case: `CALL Greet` must find `subroutine greet`
@@ -897,6 +1102,45 @@ struct Walk<'a> {
     cand: Vec<(Option<usize>, String, u32)>,
 }
 
+/// Rationale comments (`NOTE:`, `HACK:` ...) and decision-record citations (`ADR-0011`, `RFC 793`) inside the text of
+/// one comment that starts on line `first`: each becomes a `note` / `cite` symbol under `parent`.
+pub(crate) fn note_text(out: &mut Parsed, t: &str, first: u32, parent: Option<usize>) {
+    const PREFIXES: [&str; 7] = ["NOTE:", "IMPORTANT:", "HACK:", "WHY:", "RATIONALE:", "TODO:", "FIXME:"];
+    for (i, l) in t.lines().enumerate() {
+        let line = first + i as u32;
+        let body = l.trim().trim_start_matches(['/', '*', '#', ';', '-', '%', '!', '(', '<', ' ']).trim().trim_end_matches(['*', '/', ')', '-', '>']).trim();
+        if PREFIXES.iter().any(|p| body.starts_with(p)) {
+            out.syms.push(Sym { kind: "note", name: clip(body, 80), line, end: line, sig: clip(body, 200), parent, doc: String::new() });
+        }
+        // ADR-0011, adr 11, RFC 793: a decision record the code answers to
+        let b = body.as_bytes();
+        let mut j = 0;
+        while j + 3 < b.len() {
+            let tag = [b[j].to_ascii_uppercase(), b[j + 1].to_ascii_uppercase(), b[j + 2].to_ascii_uppercase()];
+            if (tag == *b"ADR" || tag == *b"RFC") && (j == 0 || !b[j - 1].is_ascii_alphanumeric()) {
+                let mut e = j + 3;
+                if e < b.len() && (b[e] == b'-' || b[e] == b' ') {
+                    e += 1;
+                }
+                let d0 = e;
+                while e < b.len() && b[e].is_ascii_digit() {
+                    e += 1;
+                }
+                if (1..=5).contains(&(e - d0)) && (e == b.len() || !b[e].is_ascii_alphanumeric()) {
+                    let num = &body[d0..e];
+                    let name = if tag == *b"ADR" { format!("ADR-{num:0>4}") } else { format!("RFC-{num}") };
+                    if !out.syms.iter().any(|x| x.kind == "cite" && x.parent == parent && x.name == name) {
+                        out.syms.push(Sym { kind: "cite", name, line, end: line, sig: clip(body, 200), parent, doc: String::new() });
+                    }
+                }
+                j = e.max(j + 3);
+            } else {
+                j += 1;
+            }
+        }
+    }
+}
+
 fn clip(s: &str, n: usize) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.chars().count() <= n { one } else { one.chars().take(n - 1).collect::<String>() + "…" }
@@ -917,7 +1161,7 @@ impl Walk<'_> {
             return Some(self.text(n).to_string());
         }
         let spec_lang = spec(self.lang).is_some();
-        if spec_lang && (matches!(k, "variable" | "value_name" | "atom" | "name" | "alias" | "command_name" | "message_or_enum_type" | "word" | "symbol" | "sym_lit" | "lower_case_identifier" | "upper_case_identifier") || (k.ends_with("_name") && n.named_child_count() == 0)) {
+        if spec_lang && (matches!(k, "function" | "method" | "bareword" | "package" | "variable" | "value_name" | "atom" | "name" | "alias" | "command_name" | "message_or_enum_type" | "word" | "symbol" | "sym_lit" | "lower_case_identifier" | "upper_case_identifier") || (k.ends_with("_name") && n.named_child_count() == 0)) {
             return Some(self.text(n).to_string());
         }
         if matches!(k, "user_type" | "generic_name" | "nullable_type" | "named_type" | "optional_type") && let Some(c) = n.named_child(0) {
@@ -1169,7 +1413,7 @@ impl Walk<'_> {
                 if l == Lang::Haskell && k == "function" && n.child_by_field_name("match").is_none() {
                     return None; // the `a -> b` in a type signature has the same node kind
                 }
-                if l == Lang::Ocaml && k == "let_binding" && !(0..n.named_child_count()).any(|i| n.named_child(i as u32).is_some_and(|c| c.kind() == "parameter")) {
+                if matches!(l, Lang::Ocaml | Lang::Mli) && k == "let_binding" && !(0..n.named_child_count()).any(|i| n.named_child(i as u32).is_some_and(|c| c.kind() == "parameter")) {
                     return None; // a plain value, not a function
                 }
                 if l == Lang::Swift && k == "class_declaration" && n.child_by_field_name("body").is_some_and(|b| b.kind() == "enum_class_body") {
@@ -1302,7 +1546,7 @@ impl Walk<'_> {
     fn attrs(&self, tag: Node) -> Vec<(String, String)> {
         let mut c = tag.walk();
         tag.named_children(&mut c)
-            .filter(|a| a.kind() == "attribute")
+            .filter(|a| matches!(a.kind(), "attribute" | "directive_attribute"))
             .map(|a| {
                 let t = self.text(a);
                 let (k, v) = t.split_once('=').unwrap_or((t, ""));
@@ -1612,7 +1856,7 @@ impl Walk<'_> {
             Lang::Nix => return Some(self.text(n.child_by_field_name("attrpath")?).rsplit('.').next()?.trim_matches('"').to_string()),
             _ => {}
         }
-        const IDENT: &[&str] = &["identifier", "simple_identifier", "type_identifier", "name", "variable", "value_name", "module_name", "alias", "atom", "constant", "type_constructor", "symbol", "sym_lit", "word", "lower_case_identifier", "upper_case_identifier", "bare_key"];
+        const IDENT: &[&str] = &["identifier", "simple_identifier", "type_identifier", "name", "variable", "value_name", "module_name", "alias", "atom", "constant", "type_constructor", "symbol", "sym_lit", "word", "lower_case_identifier", "upper_case_identifier", "bare_key", "bareword", "package"];
         let leaf = |x: Node| IDENT.contains(&x.kind()) || (x.kind().ends_with("_name") && x.named_child_count() == 0);
         if let Some(x) = n.child_by_field_name("name") {
             return if leaf(x) { Some(self.text(x).to_string()) } else { self.spec_name(x, depth + 1) };
@@ -1977,6 +2221,53 @@ impl Walk<'_> {
                     }
                 }
             }
+            // `use Foo::Bar qw(x)`, `use parent -norequire, 'Base'`, `require Other::Mod`, `our @ISA = ('Base')`
+            Lang::Perl if k == "use_statement" => {
+                let module = n.child_by_field_name("module").map(|m| self.text(m).to_string()).unwrap_or_default();
+                if matches!(module.as_str(), "parent" | "base") {
+                    let mut stack = vec![n];
+                    while let Some(x) = stack.pop() {
+                        let mut c = x.walk();
+                        for ch in x.named_children(&mut c) {
+                            match ch.kind() {
+                                "string_content" => {
+                                    let b = self.text(ch).to_string();
+                                    self.out.imports.push((b.clone(), line));
+                                    self.out.refs.push(Ref { src: nc, name: b, kind: "extends", line, method: false });
+                                }
+                                "quoted_word_list" => {
+                                    for b in self.text(ch).trim_matches(['(', ')', '<', '>']).split_whitespace().map(str::to_string).collect::<Vec<_>>() {
+                                        self.out.imports.push((b.clone(), line));
+                                        self.out.refs.push(Ref { src: nc, name: b, kind: "extends", line, method: false });
+                                    }
+                                }
+                                _ => stack.push(ch),
+                            }
+                        }
+                    }
+                } else if !module.is_empty() && !module.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
+                    // lower-case modules are pragmas (strict, warnings, utf8, lib)
+                    self.out.imports.push((module, line));
+                }
+            }
+            Lang::Perl if k == "require_expression" => {
+                if let Some(m) = n.named_child(0).filter(|m| m.kind() == "bareword") {
+                    self.out.imports.push((self.text(m).to_string(), line));
+                }
+            }
+            Lang::Perl if k == "assignment_expression" && n.child_by_field_name("left").is_some_and(|l| self.text(l).contains("@ISA")) => {
+                let mut stack = vec![n];
+                while let Some(x) = stack.pop() {
+                    let mut c = x.walk();
+                    for ch in x.named_children(&mut c) {
+                        if ch.kind() == "string_content" {
+                            self.out.refs.push(Ref { src: nc, name: self.text(ch).to_string(), kind: "extends", line, method: false });
+                        } else {
+                            stack.push(ch);
+                        }
+                    }
+                }
+            }
             Lang::Hcl if k == "block" && n.named_child(0).is_some_and(|c| self.text(c) == "module") => {
                 let mut c = n.walk();
                 for b in n.named_children(&mut c).filter(|x| x.kind() == "body") {
@@ -2034,6 +2325,9 @@ impl Walk<'_> {
                 let mut c = n.walk();
                 for (i, p) in n.children_by_field_name(if lang == Lang::Pascal { "parent" } else { "type" }, &mut c).filter(|p| p.is_named()).enumerate() {
                     if let Some(name) = self.tail(p, 0) {
+                        if i > 0 && lang == Lang::Scala {
+                            self.out.refs.push(Ref { src: Some(me), name: name.clone(), kind: "mixes_in", line, method: false });
+                        }
                         self.out.refs.push(Ref { src: Some(me), name, kind: if i == 0 { rk } else { "implements" }, line, method: false });
                     }
                 }
@@ -2051,6 +2345,9 @@ impl Walk<'_> {
                         let leaf = ch.named_child_count() == 0;
                         if ch.kind().ends_with("type_identifier") || (leaf && (ch.kind() == "identifier" || (ch.kind() == "name" && lang == Lang::Graphql) || (ch.kind() == "simple_identifier" && lang == Lang::Sv))) {
                             self.out.refs.push(Ref { src: Some(me), name: self.text(ch).to_string(), kind: rk, line, method: false });
+                            if lang == Lang::Dart && k == "mixins" {
+                                self.out.refs.push(Ref { src: Some(me), name: self.text(ch).to_string(), kind: "mixes_in", line, method: false });
+                            }
                         } else {
                             stack.push(ch);
                         }
@@ -2150,6 +2447,13 @@ impl Walk<'_> {
                     && let Some(a) = args.and_then(|a| a.named_child(0)).filter(|a| matches!(a.kind(), "string" | "template_string"))
                 {
                     self.out.imports.push((self.text(a).trim_matches(['"', '\'', '`']).to_string(), line));
+                }
+                // `importlib.import_module("pkg.mod")` and `__import__("pkg.mod")` load a module by name
+                if self.lang == Lang::Python
+                    && callee.is_some_and(|c| matches!(self.text(c), "importlib.import_module" | "import_module" | "__import__"))
+                    && let Some(a) = args.and_then(|a| a.named_child(0)).filter(|a| a.kind() == "string")
+                {
+                    self.out.imports.push((self.text(a).trim_matches(['"', '\'']).to_string(), line));
                 }
                 if matches!(self.lang, Lang::Rust | Lang::Python | Lang::Js | Lang::Ts | Lang::Tsx | Lang::Go)
                     && let Some(a) = args
@@ -2370,45 +2674,11 @@ impl Walk<'_> {
     /// Rationale comments (`NOTE:`, `WHY:`, `HACK:` ...) and ADR / RFC citations become `note` and `cite`
     /// symbols under the symbol they sit in, so the reason behind code can be found like code.
     fn note(&mut self, n: Node, parent: Option<usize>) {
-        const PREFIXES: [&str; 7] = ["NOTE:", "IMPORTANT:", "HACK:", "WHY:", "RATIONALE:", "TODO:", "FIXME:"];
         let t = self.text(n).to_string();
         if t.len() > 4000 {
             return;
         }
-        let first = n.start_position().row as u32 + 1;
-        for (i, l) in t.lines().enumerate() {
-            let line = first + i as u32;
-            let body = l.trim().trim_start_matches(['/', '*', '#', ';', '-', '%', '!', '(', '<', ' ']).trim().trim_end_matches(['*', '/', ')', '-', '>']).trim();
-            if PREFIXES.iter().any(|p| body.starts_with(p)) {
-                self.out.syms.push(Sym { kind: "note", name: clip(body, 80), line, end: line, sig: clip(body, 200), parent, doc: String::new() });
-            }
-            // ADR-0011, adr 11, RFC 793: a decision record the code answers to
-            let b = body.as_bytes();
-            let mut j = 0;
-            while j + 3 < b.len() {
-                let tag = [b[j].to_ascii_uppercase(), b[j + 1].to_ascii_uppercase(), b[j + 2].to_ascii_uppercase()];
-                if (tag == *b"ADR" || tag == *b"RFC") && (j == 0 || !b[j - 1].is_ascii_alphanumeric()) {
-                    let mut e = j + 3;
-                    if e < b.len() && (b[e] == b'-' || b[e] == b' ') {
-                        e += 1;
-                    }
-                    let d0 = e;
-                    while e < b.len() && b[e].is_ascii_digit() {
-                        e += 1;
-                    }
-                    if (1..=5).contains(&(e - d0)) && (e == b.len() || !b[e].is_ascii_alphanumeric()) {
-                        let num = &body[d0..e];
-                        let name = if tag == *b"ADR" { format!("ADR-{num:0>4}") } else { format!("RFC-{num}") };
-                        if !self.out.syms.iter().any(|x| x.kind == "cite" && x.parent == parent && x.name == name) {
-                            self.out.syms.push(Sym { kind: "cite", name, line, end: line, sig: clip(body, 200), parent, doc: String::new() });
-                        }
-                    }
-                    j = e.max(j + 3);
-                } else {
-                    j += 1;
-                }
-            }
-        }
+        note_text(self.out, &t, n.start_position().row as u32 + 1, parent);
     }
 
     /// first line of the comment block right above `n` (or of the docstring inside it, for Python)
@@ -2919,10 +3189,13 @@ impl Walk<'_> {
                     let mut c3 = b.walk();
                     for u in b.named_children(&mut c3).filter(|x| x.kind() == "use_declaration") {
                         let mut c4 = u.walk();
-                        found.extend(u.named_children(&mut c4).filter_map(|t| self.tail(t, 0)).map(|s| (s, "implements")));
+                        found.extend(u.named_children(&mut c4).filter_map(|t| self.tail(t, 0)).map(|s| (s, "mixes_in")));
                     }
                 }
                 for (s, k) in found {
+                    if k == "mixes_in" {
+                        add(s.clone(), "implements", self);
+                    }
                     add(s, k, self);
                 }
             }
@@ -3312,12 +3585,12 @@ mod tests {
     /// Every language, once. `index` is an exhaustive match, so a new `Lang` variant does not compile until it is
     /// added there, and `all_list_is_complete` then fails until it is added to `ALL` and given a case.
     const ALL: &[Lang] = &[
-        Lang::Rust, Lang::Python, Lang::Js, Lang::Ts, Lang::Tsx, Lang::Go, Lang::C, Lang::Cpp, Lang::Java, Lang::Bash, Lang::Cs, Lang::Ruby, Lang::Php, Lang::Kotlin, Lang::Lua, Lang::Gd, Lang::Swift, Lang::Scala, Lang::Zig, Lang::Elixir, Lang::Dart, Lang::Haskell, Lang::Ocaml, Lang::Julia, Lang::R, Lang::Hcl, Lang::Nix, Lang::Erlang, Lang::Powershell, Lang::Objc, Lang::Proto, Lang::Sql, Lang::Markdown, Lang::Ada, Lang::Cmake, Lang::Lisp, Lang::Crystal, Lang::Css, Lang::Cuda, Lang::D, Lang::Elisp, Lang::Elm, Lang::Fish, Lang::Fortran, Lang::Fsharp, Lang::Gleam, Lang::Glsl, Lang::Graphql, Lang::Groovy, Lang::Html, Lang::Json, Lang::Luau, Lang::Make, Lang::Nim, Lang::Odin, Lang::Pascal, Lang::Racket, Lang::Scheme, Lang::Solidity, Lang::Svelte, Lang::Sv, Lang::Toml, Lang::Verilog, Lang::Vhdl, Lang::Yaml, Lang::Xml, Lang::Ejs, Lang::Vb, Lang::Razor, Lang::Astro, Lang::Dm,
+        Lang::Rust, Lang::Python, Lang::Js, Lang::Ts, Lang::Tsx, Lang::Go, Lang::C, Lang::Cpp, Lang::Java, Lang::Bash, Lang::Cs, Lang::Ruby, Lang::Php, Lang::Kotlin, Lang::Lua, Lang::Gd, Lang::Swift, Lang::Scala, Lang::Zig, Lang::Elixir, Lang::Dart, Lang::Haskell, Lang::Ocaml, Lang::Julia, Lang::R, Lang::Hcl, Lang::Nix, Lang::Erlang, Lang::Powershell, Lang::Objc, Lang::Proto, Lang::Sql, Lang::Markdown, Lang::Ada, Lang::Cmake, Lang::Lisp, Lang::Crystal, Lang::Css, Lang::Cuda, Lang::D, Lang::Elisp, Lang::Elm, Lang::Fish, Lang::Fortran, Lang::Fsharp, Lang::Gleam, Lang::Glsl, Lang::Graphql, Lang::Groovy, Lang::Html, Lang::Json, Lang::Luau, Lang::Make, Lang::Nim, Lang::Odin, Lang::Pascal, Lang::Racket, Lang::Scheme, Lang::Solidity, Lang::Svelte, Lang::Sv, Lang::Toml, Lang::Verilog, Lang::Vhdl, Lang::Yaml, Lang::Xml, Lang::Ejs, Lang::Vb, Lang::Razor, Lang::Astro, Lang::Dm, Lang::Perl, Lang::Vue, Lang::Apex, Lang::Cobol, Lang::Liquid, Lang::Robot, Lang::Sln, Lang::Toc, Lang::Clojure, Lang::Dfm, Lang::DmData, Lang::Mli, Lang::Dockerfile,
     ];
 
     fn index(l: Lang) -> usize {
         match l {
-            Lang::Rust => 0, Lang::Python => 1, Lang::Js => 2, Lang::Ts => 3, Lang::Tsx => 4, Lang::Go => 5, Lang::C => 6, Lang::Cpp => 7, Lang::Java => 8, Lang::Bash => 9, Lang::Cs => 10, Lang::Ruby => 11, Lang::Php => 12, Lang::Kotlin => 13, Lang::Lua => 14, Lang::Gd => 15, Lang::Swift => 16, Lang::Scala => 17, Lang::Zig => 18, Lang::Elixir => 19, Lang::Dart => 20, Lang::Haskell => 21, Lang::Ocaml => 22, Lang::Julia => 23, Lang::R => 24, Lang::Hcl => 25, Lang::Nix => 26, Lang::Erlang => 27, Lang::Powershell => 28, Lang::Objc => 29, Lang::Proto => 30, Lang::Sql => 31, Lang::Markdown => 32, Lang::Ada => 33, Lang::Cmake => 34, Lang::Lisp => 35, Lang::Crystal => 36, Lang::Css => 37, Lang::Cuda => 38, Lang::D => 39, Lang::Elisp => 40, Lang::Elm => 41, Lang::Fish => 42, Lang::Fortran => 43, Lang::Fsharp => 44, Lang::Gleam => 45, Lang::Glsl => 46, Lang::Graphql => 47, Lang::Groovy => 48, Lang::Html => 49, Lang::Json => 50, Lang::Luau => 51, Lang::Make => 52, Lang::Nim => 53, Lang::Odin => 54, Lang::Pascal => 55, Lang::Racket => 56, Lang::Scheme => 57, Lang::Solidity => 58, Lang::Svelte => 59, Lang::Sv => 60, Lang::Toml => 61, Lang::Verilog => 62, Lang::Vhdl => 63, Lang::Yaml => 64, Lang::Xml => 65, Lang::Ejs => 66, Lang::Vb => 67, Lang::Razor => 68, Lang::Astro => 69, Lang::Dm => 70,
+            Lang::Rust => 0, Lang::Python => 1, Lang::Js => 2, Lang::Ts => 3, Lang::Tsx => 4, Lang::Go => 5, Lang::C => 6, Lang::Cpp => 7, Lang::Java => 8, Lang::Bash => 9, Lang::Cs => 10, Lang::Ruby => 11, Lang::Php => 12, Lang::Kotlin => 13, Lang::Lua => 14, Lang::Gd => 15, Lang::Swift => 16, Lang::Scala => 17, Lang::Zig => 18, Lang::Elixir => 19, Lang::Dart => 20, Lang::Haskell => 21, Lang::Ocaml => 22, Lang::Julia => 23, Lang::R => 24, Lang::Hcl => 25, Lang::Nix => 26, Lang::Erlang => 27, Lang::Powershell => 28, Lang::Objc => 29, Lang::Proto => 30, Lang::Sql => 31, Lang::Markdown => 32, Lang::Ada => 33, Lang::Cmake => 34, Lang::Lisp => 35, Lang::Crystal => 36, Lang::Css => 37, Lang::Cuda => 38, Lang::D => 39, Lang::Elisp => 40, Lang::Elm => 41, Lang::Fish => 42, Lang::Fortran => 43, Lang::Fsharp => 44, Lang::Gleam => 45, Lang::Glsl => 46, Lang::Graphql => 47, Lang::Groovy => 48, Lang::Html => 49, Lang::Json => 50, Lang::Luau => 51, Lang::Make => 52, Lang::Nim => 53, Lang::Odin => 54, Lang::Pascal => 55, Lang::Racket => 56, Lang::Scheme => 57, Lang::Solidity => 58, Lang::Svelte => 59, Lang::Sv => 60, Lang::Toml => 61, Lang::Verilog => 62, Lang::Vhdl => 63, Lang::Yaml => 64, Lang::Xml => 65, Lang::Ejs => 66, Lang::Vb => 67, Lang::Razor => 68, Lang::Astro => 69, Lang::Dm => 70, Lang::Perl => 71, Lang::Vue => 72, Lang::Apex => 73, Lang::Cobol => 74, Lang::Liquid => 75, Lang::Robot => 76, Lang::Sln => 77, Lang::Toc => 78, Lang::Clojure => 79, Lang::Dfm => 80, Lang::DmData => 81, Lang::Mli => 82, Lang::Dockerfile => 83,
         }
     }
 
@@ -3326,6 +3599,29 @@ mod tests {
 
     /// Markdown and SQL are read by hand, not by a grammar; they have cases too, so nothing is exempt.
     const CASES: &[Case] = &[
+            (Lang::Perl, "package Dog;\nuse strict;\nuse parent -norequire, 'Animal';\nuse Foo::Bar qw(baz);\nrequire Other::Mod;\nsub speak { helper(1); $self->bark(2); }\nsub helper { 1 }\n", &["class Dog", "method speak", "method helper"], &["helper", "bark"], &["Animal", "Foo::Bar", "Other::Mod"], &["extends Animal"]),
+            (Lang::Vue, "<template>\n  <MyButton @click=\"onSave\" />\n</template>\n<script>\nimport X from './X.vue'\nfunction onSave() { helper() }\nfunction helper() {}\n</script>\n", &["fn onSave", "fn helper"], &["helper", "MyButton", "onSave"], &["./X.vue"], &[]),
+            (Lang::Apex, "public class Acct extends Base implements Iface {\n  public void save() { helper(); }\n  private void helper() {}\n}\n", &["class Acct", "method save", "method helper"], &["helper"], &[], &["extends Base", "implements Iface"]),
+            (Lang::Cobol, "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. PAYROLL.\n       DATA DIVISION.\n       WORKING-STORAGE SECTION.\n       01 EMP-REC.\n          05 EMP-NAME PIC X(20).\n       COPY CUSTCOPY.\n       PROCEDURE DIVISION.\n       MAIN-PARA.\n           PERFORM CALC-PARA.\n           CALL \"TAXCALC\".\n           GO TO END-PARA.\n       CALC-PARA.\n           DISPLAY EMP-NAME.\n       END-PARA.\n           STOP RUN.\n", &["mod payroll", "struct emp-rec", "fn main-para", "fn calc-para", "fn end-para"], &["calc-para", "taxcalc", "end-para"], &["CUSTCOPY"], &[]),
+            (Lang::Liquid, "{% layout 'theme' %}\n{% render 'card', product: p %}\n{% section 'header' %}\n{% assign total = 1 %}\n<script src=\"{{ 'app.js' | asset_url }}\"></script>\n", &["const total"], &[], &["layouts/theme", "snippets/card", "sections/header", "assets/app.js"], &[]),
+            (Lang::Robot, "*** Settings ***\nResource    common.resource\nLibrary     Collections\n\n*** Variables ***\n${HOST}    localhost\n\n*** Test Cases ***\nLogin Works\n    Open Browser To Login\n    Given Valid Credentials\n\n*** Keywords ***\nOpen Browser To Login\n    Log    ${HOST}\n    Helper Step\n\nHelper Step\n    No Operation\n", &["const ${HOST}", "fn Login Works", "fn open browser to login", "fn helper step"], &["open browser to login", "valid credentials", "helper step", "log"], &["common.resource", "Collections"], &[]),
+            (Lang::Sln, "Microsoft Visual Studio Solution File, Format Version 12.00\nProject(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"App\", \"src\\App\\App.csproj\", \"{AAAAAAAA-0000-0000-0000-000000000001}\"\n\tProjectSection(ProjectDependencies) = postProject\n\t\t{BBBBBBBB-0000-0000-0000-000000000002} = {BBBBBBBB-0000-0000-0000-000000000002}\n\tEndProjectSection\nEndProject\nProject(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"Lib\", \"src\\Lib\\Lib.csproj\", \"{BBBBBBBB-0000-0000-0000-000000000002}\"\nEndProject\n", &["project App", "project Lib"], &[], &["src/App/App.csproj", "src/Lib/Lib.csproj"], &["references Lib"]),
+            (Lang::Toc, "## Interface: 110000\n## Title: Demo Addon\n## Dependencies: LibStub, Ace3\n## SavedVariables: DemoDB\nCore\\Init.lua\nUI.xml\n", &["mod Demo Addon", "const DemoDB"], &[], &["LibStub", "Ace3", "Core/Init.lua", "UI.xml"], &[]),
+            (Lang::Clojure, "(ns demo.core\n  (:require [clojure.string :as str]\n            [demo.util :refer [helper]]))\n\n(defprotocol Speaker\n  (speak [this]))\n\n(defrecord Dog [name] Speaker\n  (speak [this] (helper name)))\n\n(defn greet [n]\n  (str/upper-case (helper n)))\n\n(def limit 10)\n", &["mod demo.core", "trait Speaker", "method speak", "struct Dog", "fn greet", "const limit"], &["helper", "upper-case"], &["clojure.string", "demo.util"], &["implements Speaker"]),
+            (Lang::Dfm, "object Form1: TForm1\n  Caption = 'x'\n  OnCreate = FormCreate\n  object Button1: TButton\n    OnClick = Button1Click\n  end\nend\n", &["class TForm1", "section Button1"], &["FormCreate", "Button1Click"], &[], &[]),
+            (Lang::DmData, "\"a\" = (/turf/floor,/obj/item{name = \"x\"},/area/hall)\n", &[], &[], &[], &["references floor", "references item", "references hall"]),
+            (Lang::Mli, "val greet : string -> string\ntype t = A | B\nmodule type S = sig val x : int end\n", &["fn greet", "type t", "interface S"], &[], &[], &[]),
+            (Lang::Dockerfile, "ARG BASE=alpine\nFROM alpine AS build\nENV APP_HOME=/app\nCOPY scripts/setup.sh /src/\nRUN make build\nFROM build AS final\nCOPY --from=build /src/out /bin/out\n", &["type build", "type final", "const BASE", "const APP_HOME"], &[], &["scripts/setup.sh"], &["extends alpine", "extends build", "references build"]),
+            (Lang::Python, "import os\n\ndef boot():\n    key = os.environ[\"API_KEY\"]\n    url = os.getenv(\"DB_URL\", \"x\")\n    return key, url\n", &["fn boot"], &[], &[], &["requires_env API_KEY", "requires_env DB_URL"]),
+            (Lang::Js, "const app = express();\nfunction list(req, res) {}\napp.get('/users', list);\nfunction boot() {\n  const port = process.env.PORT;\n  bus.emit('user:created', 1);\n  bus.on('user:created', list);\n  return config.get('server.timeout');\n}\n", &["fn list", "route GET /users", "event user:created"], &[], &[], &["handles list", "requires_env PORT", "emits user:created", "listens user:created", "reads_config server.timeout"]),
+            (Lang::Python, "@app.route('/ping')\ndef ping():\n    return 'ok'\n\n@router.post('/items')\nasync def add_item():\n    pass\n", &["route GET /ping", "route POST /items"], &[], &[], &["handles ping", "handles add_item"]),
+            (Lang::Go, "package main\n\nfunc main() {\n\tr.HandleFunc(\"/health\", health)\n\t_ = os.Getenv(\"HOME_DIR\")\n}\n\nfunc health() {}\n\nfunc TestHealth(t *testing.T) {}\n", &["route ANY /health"], &[], &[], &["handles health", "requires_env HOME_DIR"]),
+            (Lang::Rust, "fn app() -> Router {\n    Router::new().route(\"/v1/ping\", get(ping_handler))\n}\n\nasync fn ping_handler() {}\n\nfn key() -> String { std::env::var(\"TOKEN_FILE\").unwrap() }\n", &["route GET /v1/ping"], &[], &[], &["handles ping_handler", "requires_env TOKEN_FILE"]),
+            (Lang::Java, "class Ctl {\n  @GetMapping(\"/orders\")\n  public List<Order> orders() { return null; }\n}\n", &["route GET /orders"], &[], &[], &["handles orders"]),
+            (Lang::Cs, "class Boot {\n  void Wire(IServiceCollection services) {\n    services.AddScoped<IMailer, SmtpMailer>();\n  }\n}\n", &["method Wire"], &[], &[], &["registers IMailer", "registers SmtpMailer"]),
+            (Lang::Ruby, "get '/home', to: 'pages#show'\n", &["route GET /home"], &[], &[], &["handles show"]),
+            (Lang::Yaml, "openapi: 3.0.0\npaths:\n  /x:\n    get:\n      operationId: listThings\njobs:\n  - uses: ./.github/actions/setup\n", &[], &[], &["./.github/actions/setup"], &["handles listThings"]),
+            (Lang::Python, "def test_parse_header():\n    assert parse_header('x')\n", &["fn test_parse_header"], &[], &[], &["tests parse_header"]),
             (Lang::Swift, "import Foundation\nclass P: Base { func greet() -> String { return helper(name) } }\nfunc helper(_ s: String) -> String { return s }", &["class P", "method greet", "fn helper"], &["helper"], &["Foundation"], &[]),
             (Lang::Scala, "import a.b.c\ntrait G { def g(): String }\nclass P extends B { def g(): String = helper(x) }", &["trait G", "class P", "method g"], &["helper"], &["a.b.c"], &[]),
             (Lang::Zig, "const std = @import(\"std\");\npub fn helper(a: i32) i32 { return a; }\npub fn main() void { _ = helper(1); }", &["fn helper", "fn main"], &["helper"], &["std"], &[]),
@@ -3517,6 +3813,26 @@ mod tests {
         for (f, l) in [("a.csproj", Lang::Xml), ("a.xaml", Lang::Xml), ("a.ejs", Lang::Ejs), ("a.vb", Lang::Vb), ("a.cshtml", Lang::Razor), ("a.astro", Lang::Astro), ("a.dm", Lang::Dm), ("a.ino", Lang::Cpp), ("a.metal", Lang::Cpp), ("a.mm", Lang::Objc), ("a.ets", Lang::Ts), ("a.escript", Lang::Erlang), ("a.psd1", Lang::Powershell), ("a.mdx", Lang::Markdown)] {
             assert_eq!(Lang::from_path(f), Some(l), "{f}");
         }
+    }
+
+    /// CODE_EXTENSIONS of the original graphify (detect.py, v0.9.133), without the dot: every one must map to a language
+    const ORIGINAL_CODE_EXTENSIONS: &[&str] = &[
+        "py", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "ejs", "ets", "go", "rs", "vb", "liquid", "css", "cbl", "cob", "cobol", "cpy", "java", "groovy", "gradle", "cpp", "cc", "cxx", "c", "h", "hpp", "cu", "cuh", "metal", "ino", "rb", "rake", "swift", "kt", "kts", "cs", "scala", "php", "lua", "luau", "toc", "zig", "ps1", "psm1", "psd1", "ex", "exs", "m", "mm", "ml", "mli", "jl", "vue", "svelte", "astro", "dart", "v", "sv", "svh", "vh", "sql", "r", "f", "F", "f90", "F90", "f95", "F95", "f03", "F03", "f08", "F08", "pas", "pp", "dpr", "dpk", "lpr", "inc", "dfm", "lfm", "lpk", "sh", "bash", "json", "yaml", "yml", "tf", "tfvars", "hcl", "dm", "dme", "dmi", "dmm", "dmf", "sln", "slnx", "csproj", "fsproj", "vbproj", "xaml", "razor", "cshtml", "cls", "trigger", "lisp", "cl", "lsp", "asd", "robot", "resource", "sol", "erl", "hrl", "escript",
+    ];
+
+    #[test]
+    fn every_extension_of_the_original_graphify_maps_to_a_language() {
+        assert_eq!(ORIGINAL_CODE_EXTENSIONS.len(), 117);
+        let missing: Vec<&str> = ORIGINAL_CODE_EXTENSIONS.iter().copied().filter(|e| Lang::from_path(&format!("dir/file.{e}")).is_none()).collect();
+        assert!(missing.is_empty(), "{} of 117 extensions of the original are not mapped: {:?}", missing.len(), missing);
+    }
+
+    #[test]
+    fn extensions_ignore_case_where_the_original_does() {
+        for f in ["A.F90", "a.F", "a.F03", "A.PY", "a.RS"] {
+            assert!(Lang::from_path(f).is_some(), "{f}");
+        }
+        assert_eq!(Lang::from_path("a.F90"), Lang::from_path("a.f90"));
     }
 
     #[test]

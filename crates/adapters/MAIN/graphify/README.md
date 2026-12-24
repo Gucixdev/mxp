@@ -1,62 +1,297 @@
 # graphify
 
-A map of your code. The model asks "who calls this?" and gets three lines back instead of reading ten files.
+A map of your code. The model asks "who calls this?" and gets three lines back instead of reading ten files. It also
+runs a small set of static checks from the same parse, with no other program installed.
 
 **For everyone.** When an AI assistant works on a project it has to find things: where a function lives, what breaks if
 it changes, how two files are connected. Without help it reads files until it finds out, and every file read costs
 time and money. graphify reads the project once, remembers the pieces and the links between them in a small database,
 and answers those questions from the database. Nothing leaves your machine.
 
-**For engineers.** Tree-sitter parses 71 languages (139 file extensions) into symbols and edges (calls, imports,
-extends, implements, references, type use) and stores them in one SQLite file per project. Twenty-two tools query it,
-or you write one read-only SQL `SELECT`.
-
-## Try it
-
-The model sends this through the gateway (`call`, tool `graphify.find`):
-
-```json
-{"project": "/path/to/mxp", "name": "cache_key"}
-```
-
-```
-id   kind  name       file:line                         signature
-607  fn    cache_key  crates/mxp-core/src/catalog.rs:35  pub fn cache_key(cfg: &ServerCfg) -> u64
-```
-
-Then "what can I break by changing it?" (`graphify.impact`, `{"symbol": "cache_key", "depth": 2}`):
-
-```
-cache_key  crates/mxp-core/src/catalog.rs:35
-change reaches 7 symbols in 2 files within 2 hops
-  crates/mxp-core/src/catalog.rs  Catalog::load (1), Catalog::set_tools (1), Catalog::sync (1)
-  crates/mxp-core/src/hub.rs      sig (1), Hub::index (2), Hub::new (2), Hub::reload_from (2)
-```
-
-The first call indexes the project; later calls only reparse files that changed. `graphify.overview` on this repo
-(57 files, 839 symbols, 1113 call edges) is a one-screen answer to "what is this project?".
+**For engineers.** Tree-sitter parses 84 languages into symbols and edges (calls, imports, extends, implements,
+references, type use) and stores them in one SQLite file per project. Seven tools query it, or you write one read-only
+SQL `SELECT`. `map view=check` reports 50 syntax and graph rules (shell, C and C++, Rust, Python, JS and TS) and your
+own rules from `.graphify/rules.toml`.
 
 ## Tools
 
-| Question | Tools |
+| Tool | What it does |
 |---|---|
-| What is this project? | `overview`, `report`, `architecture`, `projects`, `questions` |
-| Where is it, what is in it? | `find`, `outline` (a file's shape), `members` (a struct at a glance), `read` (one symbol's source) |
-| What is connected? | `trace` (callers or callees), `path` (symbol to symbol), `impact` (what breaks), `deps` and `filepath` (file to file) |
-| The big picture | `god` (what everything leans on), `surprising` (odd links), `diagram` and `flow` (Mermaid) |
-| Anything else | `sql` (one read-only `SELECT`; `schema` lists the tables), `index` |
-| Secrets in code | `secrets`: file, line and kind of every key, token or password; the value is never shown |
+| `find` | symbols by name, ranked (`q`, `kind`, `near`, `n`) |
+| `show` | source and members of a symbol, or the outline of a file (`target`, `n`) |
+| `links` | who uses a target and what breaks if it changes; `dir=out` for what it uses; `to=` for the chain between two |
+| `map` | project views: `overview`, `arch`, `flow`, `report`, `god`, `surprising`, `questions`, `env`, `diagram`, `secrets`, `check` |
+| `sql` | one read-only `SELECT`; empty `q` prints the schema |
+| `history` | commits that touched a target, the target at an older commit, or what changed between two |
+| `projects` | list indexed projects, or index a folder (others index on first use) |
 
-Every other tool shows such values masked as well, so a leaked key does not travel through the model by accident.
+The tool list the model has to read is 3818 bytes (a test caps it at 4000). Values of secrets are masked in every
+tool. The first call of a project indexes it; later calls only reparse files that changed. Files without an extension
+whose first line is a `#!` line (sh, bash, python, node, ruby, perl, lua) are indexed as well.
+
+## check
+
+`map view=check` (shell: `graphify check -p PROJECT [focus] [n]`) runs the rules below on the files in the index and
+prints findings grouped by rule. Everything comes from the syntax tree of each file and from the graph already in the
+index. It runs no external program and uses no network.
+
+```
+map view=check                       warn and error findings, 5 hits per rule
+map view=check focus=src/net         only that file or folder
+map view=check focus=info n=20       info findings, 20 hits per rule
+map view=check focus=rs-unwrap       one rule, every severity
+map view=check focus=rules           the rule table (id, severity, origin, languages, what it corresponds to)
+map view=check focus=all             every severity
+```
+
+A real run on this repository (`graphify check -p . crates/mxp-core error`, from the repo root):
+
+```
+72 findings in 14 files, 50 rules (warn and error)
+rs-unwrap	warn	68	.unwrap() outside tests panics on None and Err
+  crates/mxp-core/src/audit.rs:32 #5ee14a84  self.file.lock().unwrap()
+  crates/mxp-core/src/bin/mxp.rs:12 #bf21beaf  hub.catalog.read().unwrap()
+  crates/mxp-core/src/child.rs:76 #3f04d869  self.kill.lock().unwrap()
+  crates/mxp-core/src/child.rs:167 #b1a90650  self.meta.lock().unwrap()
+  crates/mxp-core/src/child.rs:172 #d9f116cf  self.meta.lock().unwrap()
+  ... 63 more (n=20 shows more, or focus=rs-unwrap for this rule only)
+rs-as-narrowing	warn	4	`as` to a smaller integer from a value the code shows is wider
+  crates/mxp-core/src/child.rs:425 #fbbbe0be  t0.elapsed().as_millis() as u64  [u128 as u64]
+  crates/mxp-core/src/child.rs:478 #ab1e092a  t0.elapsed().as_millis() as u64  [u128 as u64]
+  crates/mxp-core/src/hub.rs:345 #2d0296fe  t0.elapsed().as_millis() as u64  [u128 as u64]
+  crates/mxp-core/src/hub.rs:622 #b9f0f6f4  d.as_millis() as i64  [u128 as i64]
+70 info findings hidden (focus=info)
+```
+
+Each finding is `file:line #id  text`. The id is 8 hex digits from the rule, the file, the text of the hit and how many
+identical hits came before it in the file, so it survives edits elsewhere in the file. A clean result says
+`clean: N files, M rules`. The default severity filter is warn and above; `info` rules are hidden until asked for.
+`map view=check.json` returns the same data as JSON (`files`, `rules`, `counts`, `findings[{id, rule, sev, file, line,
+text, note, msg}]`, `warnings`) for the dashboard.
+
+Speed, all 50 rules, index already built: 0.76 s for this repository (109 files), 0.6 s for 24 C files, 0.9 s for a
+folder of 47 files that holds 40 shell scripts. The machine was under load.
+
+### Rules and what they correspond to
+
+"Corresponds to" names the check in another tool that looks for the same pattern. It does not mean the same
+results; see the measured comparison below.
+
+| Rule | Sev | Looks for | shellcheck / clippy / clang-tidy / ruff / eslint |
+|---|---|---|---|
+| sh-unquoted-expansion | warn | unquoted `$var` as a command argument or in `[ ]` | shellcheck SC2086, SC2068 |
+| sh-unquoted-cmdsub | warn | unquoted `$(...)` argument | SC2046 |
+| sh-backticks | info | `` `cmd` `` | SC2006 |
+| sh-cd-no-exit | warn | `cd` with no `\|\| exit`, in a script without `set -e` | SC2164 |
+| sh-rm-rf-var | error | `rm -r $var/*` without `:?` | SC2115 |
+| sh-test-eq | warn | `==` in `[ ]` of a POSIX sh script | SC3014 |
+| sh-useless-cat | info | `cat f \| cmd` | SC2002 |
+| sh-for-ls | warn | `for x in $(ls)` | SC2045 |
+| sh-read-no-r | info | `read` without `-r` | SC2162 |
+| sh-and-or-chain | info | `A && B \|\| C` | SC2015 |
+| c-gets | error | `gets()` | clang-analyzer-security.insecureAPI.gets |
+| c-unsafe-string | warn | `strcpy/strcat/sprintf` (not with a string literal source) | insecureAPI.strcpy, bugprone-unsafe-functions |
+| c-unchecked-alloc | warn | `malloc`/`calloc`/`realloc`/`strdup` result used before any check | clang-analyzer-core.NullDereference |
+| c-format-nonliteral | warn | `printf(var)` with no further arguments | clang-diagnostic-format-security |
+| c-switch-no-default | info | `switch` on literal cases with no `default` | bugprone-switch-missing-default-case |
+| c-missing-return | warn | non-void function with no `return` anywhere | clang-diagnostic-return-type |
+| c-assign-in-condition | warn | `if (a = b)` | -Wparentheses, bugprone-assignment-in-if-condition |
+| c-empty-body | warn | `if (x);` | -Wempty-body |
+| rs-unwrap | warn | `.unwrap()` outside tests | clippy::unwrap_used |
+| rs-expect | info | `.expect()` outside tests | clippy::expect_used |
+| rs-unsafe-no-safety | warn | `unsafe` block with no `SAFETY` comment | clippy::undocumented_unsafe_blocks |
+| rs-as-narrowing | warn | `as` to a smaller integer when the source type is visible | clippy::cast_possible_truncation |
+| rs-todo | warn | `todo!`, `unimplemented!` | clippy::todo, unimplemented |
+| rs-dbg | warn | `dbg!` | clippy::dbg_macro |
+| rs-let-underscore-result | info | `let _ =` on a known fallible std call | clippy::let_underscore_must_use |
+| rs-needless-return | warn | `return x;` as the last statement | clippy::needless_return |
+| rs-len-zero | warn | `.len() == 0` | clippy::len_zero |
+| rs-bool-comparison | warn | `x == true` where x is plainly a bool | clippy::bool_comparison |
+| rs-collapsible-if | info | `if a { if b { .. } }` with no `else` and no `let` | clippy::collapsible_if |
+| py-bare-except | warn | `except:` | ruff E722 |
+| py-mutable-default | warn | `def f(x=[])` | ruff B006 |
+| py-eq-none | warn | `== None` | ruff E711 |
+| py-eval-exec | error | `eval(` / `exec(` | ruff S307, S102 |
+| py-is-literal | warn | `x is "a"`, `x is 3` | ruff F632 |
+| py-except-pass | info | `except ...: pass` | ruff S110 |
+| py-shell-true | warn | `subprocess...(shell=True)` | ruff S602 |
+| js-loose-eq | warn | `==`, `!=` (not against `null`, `undefined`, `typeof`) | eslint eqeqeq |
+| js-empty-catch | warn | `catch {}` | eslint no-empty |
+| js-eval | error | `eval`, `new Function` | eslint no-eval |
+| js-debugger | warn | `debugger` | eslint no-debugger |
+| js-cond-assign | warn | `if (a = b)` | eslint no-cond-assign |
+| ts-any | info | `: any` | typescript-eslint no-explicit-any |
+| dup-definition | warn | same function defined twice in one scope (python, js/ts, shell) | ruff F811, eslint no-redeclare |
+| complex-function | info | more than 30 branch points | clippy::cognitive_complexity, clang-tidy readability-function-cognitive-complexity |
+| unused-private | warn | private function nothing calls or names | rustc dead_code, clang -Wunused-function, shellcheck SC2329 |
+| import-cycle | warn | files that import each other in a circle (python, js, ts) | pylint R0401, eslint import/no-cycle |
+| unresolved-import | warn | relative import or `mod x;` pointing at a missing file | rustc E0583, tsc TS2307 |
+| unresolved-include | info | `#include "x.h"` found nowhere in the project | clangd pp_file_not_found |
+| long-function | info | more than 150 lines | clang-tidy readability-function-size |
+| untested-public | info | public function no test reaches within 4 calls | coverage tools, by graph reachability |
+
+A flat `match` whose arms only yield a literal or a name does not count towards `complex-function`. Rust test code
+(`#[cfg(test)]`, `#[test]`, files under `tests/`) is exempt from the Rust rules. `unused-private` skips Rust names that
+start with `_`, items under `#[allow(dead_code)]`, and functions whose name is built at run time (`"vm_$cmd"`).
+
+### Silencing and tuning
+
+- In code: `// graphify-ignore: rs-unwrap, rs-expect` on the line or the line above (`graphify-ignore` alone silences
+  every rule there). In shell, an existing `# shellcheck disable=SC2086` also silences the rules that correspond to
+  SC2086.
+- A hit inside a region the grammar could not parse (an `ERROR` node) is dropped, not guessed. The output says how many
+  files have syntax errors.
+
+### Your own rules
+
+`.graphify/rules.toml` in the project, and `~/.config/graphify/rules.toml` for all projects (the project file wins on
+the same id). A rule is a tree-sitter query whose `@hit` capture marks the finding, or a `deny_call` list.
+
+```toml
+disable = ["rs-unwrap", "untested-public"]   # built-in ids to switch off
+
+[severity]
+rs-todo = "error"                            # change a built-in's severity
+
+[limits]
+max_fn_lines = 200
+max_complexity = 40
+
+[[rule]]
+id = "no-println"
+language = "rust"                            # a name or a list: ["c", "cpp"]
+query = '(macro_invocation macro: (identifier) @m (#eq? @m "println")) @hit'
+message = "use tracing, not println"
+severity = "warn"                            # error | warn | info, default warn
+
+[[rule]]
+id = "no-system"
+language = ["c", "cpp"]
+deny_call = ["system", "popen"]
+message = "run programs with exec*, not a shell"
+```
+
+`deny_call` entries: `name` is a plain call, `.name` a method call (cpp, rust, python, js, ts, go), `a.b` or `a::b` a
+qualified call, `name!` a Rust macro. A problem in a rule is reported once as `.graphify/rules.toml:LINE: what is wrong;
+rule skipped` and that rule is skipped. A TOML syntax error skips the whole file; the other rules still run. A rule id
+equal to a built-in id is refused. Files over 256 KB are ignored.
+
+### Measured against the real tools
+
+Run on 2026-12-24 with shellcheck 0.11.0, cargo clippy from this repo's toolchain, and the installed clang-tidy. Lines
+are `file:line` pairs; "shared" means both tools report the same line.
+
+**Shell**, on 40 bash scripts (13 of them make tree-sitter-bash report parse errors on valid code):
+
+| | shellcheck | graphify | shared |
+|---|---|---|---|
+| SC2086 unquoted variable / sh-unquoted-expansion | 23 | 4 | 3 |
+| SC2015 `A && B \|\| C` / sh-and-or-chain | 49 | 4 | 3 |
+| SC2329 unused function / unused-private | 17 | 0 | 0 |
+| SC2016, SC2012, SC2317, SC2013, SC2001, SC1091 | 39 | no such rule | 0 |
+| All findings | 129 (7.5 s) | 8 in the rules above | 6 |
+
+graphify finds 6 of the 72 lines shellcheck reports for SC2086 and SC2015. It is not a replacement for shellcheck on
+shell. Two causes. First, hits inside parse-error regions are dropped on purpose: with that filter off, the same
+rule reported 202 unquoted variables where shellcheck reported 23, and the ones I read were false (`"$@"` inside
+quotes, plain assignments). Second, shellcheck follows data flow: it knows `dry=0` makes `$dry` safe, or that `set -e`
+makes a failing `cd` stop the script. graphify imitates three of those cases (a variable only ever assigned a literal
+or a number, `${x:+--flag}` and `${a[@]+"${a[@]}"}`, `set -e` before a `cd`), by name across the file, not by scope.
+Of the 8 graphify hits, 2 are not in shellcheck's list. One is `$d` in a function with a local `d=0`, reported because
+another function assigns `d` from a variable: the check works by name, so that is a false positive.
+
+**Rust**, on this repository (`cargo clippy --workspace` with the matching lints turned on; 108 files):
+
+| Rule / clippy lint | graphify | clippy | shared |
+|---|---|---|---|
+| rs-unwrap / unwrap_used | 105 | 108 | 104 |
+| rs-expect / expect_used | 1 | 1 | 1 |
+| rs-unsafe-no-safety / undocumented_unsafe_blocks | 7 | 7 | 7 |
+| rs-as-narrowing / cast_possible_truncation | 24 | 99 | 24 |
+| rs-let-underscore-result / let_underscore_must_use | 35 | 99 | 31 |
+| rs-collapsible-if / collapsible_if | 0 | 26 | 0 |
+| complex-function (over 30) / cognitive_complexity (over 25) | 51 | 15 | 15 |
+| long-function (over 150) / too_many_lines (over 100) | 11 | 18 | 10 |
+
+The `gitlab` crate was being edited between the clippy run and the graphify run, so the 1 `unwrap` and 4 `let _ =` lines
+graphify reports there, and the 1 `long-function` in a `.js` file, are not comparable. Without them graphify has no extra hits. For unwrap, expect and unsafe, graphify has 112 of the 116 lines clippy
+reports; the other 4 are inside macro arguments (`writeln!`, `bail!`, `json!`), which graphify does not parse. clippy
+knows types: for `as` it reports 99 casts and graphify only the 24 where the source type shows in the same expression
+or a nearby `let`. `rs-collapsible-if` misses all 26: in edition 2024 clippy joins `if a { if let .. }` with a let
+chain, and graphify handles plain boolean conditions only. Branch counts are not the same measure as clippy's
+cognitive complexity, so only "shared" says something there: every function clippy flags is also flagged here. The
+repo has no `todo!`, `dbg!`, `return x;` or `len() == 0` that either tool reports, so those four rules are tested on
+fixtures only.
+
+**C**, on 14 `.c` files of a C project (fzf): clang-tidy took 28.9 s, graphify 0.6 s. `bugprone-switch-missing-default-case`
+reports 3 switches and `c-switch-no-default` 2: it only looks at switches with literal `case` labels, so the one on
+enum names is missed. clang-tidy's `insecureAPI.strcpy` reports 0; graphify reported 1 (`strcpy(o->scheme, "default")`)
+until strcpy of a string literal was exempted, now 0. `clang-analyzer-core.NullDereference` reports 1 (it follows
+paths); graphify reports none, because `c-unchecked-alloc` does not follow paths. clang-tidy's
+`insecureAPI.DeprecatedOrUnsafeBufferHandling` reports 62 times on `snprintf`, `memcpy` and `memset` (a C11 Annex K
+advice); graphify has no rule for that on purpose.
+
+**Python and JS/TS** were not measured: ruff and eslint are not installed here. Those rules have fixtures only.
+
+**False positives**, from reading a random sample of 20 findings (fixed seed, taken from this repo and the shell folder,
+all rules except `untested-public`): 17 were right, 1 was right but deliberate (`let _ = w.send(..)` on a channel whose
+receiver may be gone, an info rule), 2 were wrong, a 10 percent rate. The 2 were a flat `match` with dozens of arms counted as
+complexity 85, and `list_build $rr` where `rr` is empty or `-r`. Both are fixed and have fixtures. Reading unfiltered
+output during development found more noise that is also fixed and tested: `c-missing-return` reported 69 functions
+that a macro (`S(name) { ... }`) defines, `rs-let-underscore-result` reported dozens of `write!` calls into a `String`, and
+`rs-bool-comparison` reported `json["ok"] == true`.
+
+### What it does not do
+
+It reads syntax and the graph. It does not have:
+
+- **Types.** No type inference, so no "this value may be None", no overload or trait resolution, no borrow checking.
+  `rs-as-narrowing` works only when the source type is written next to the cast.
+- **Flow analysis.** No null dereference paths, no use-after-free, no "variable used before assignment". The shell
+  rules cover the three fixed cases above, by name.
+- **Macro expansion.** A call inside `println!(..)` or a C macro body is not parsed as a call; a macro that defines a
+  function looks like a function with no return type.
+- **Cross-file inference** of the kind clangd does (headers, templates, compile flags). `unresolved-include` only checks
+  that a quoted header exists somewhere in the project.
+- **Unresolved calls.** There is no rule for "this call has no definition": without builtin tables for every language it
+  was noisier than useful.
+- **The compiler's own checks** (unused variable, unused import, unreachable code, lifetimes). `unused-private` covers
+  whole functions only.
+- **A complete shell grammar.** tree-sitter-bash reports a parse error on 13 of 40 scripts in the sample, mostly around
+  here-documents and long `&&` chains. Findings inside those regions are not reported, so a broken region looks clean.
+
+So graphify is a fast first pass that needs no installation and gives the dashboard a list to link to. Keep
+shellcheck, clippy and clang-tidy for what they check.
 
 ## Good to know
 
 - **Honest limits.** No type inference and no macro expansion. A call with several candidates is marked `local`,
-  `unique` or `ambiguous` in `trace`, so you can see how sure the graph is.
-- **Against the Python graphify** (safishamsi/graphify): 91 of its 112 code extensions are covered, plus 48 it does
-  not have (Haskell, Nix, Gleam, Odin, Nim, GraphQL, protobuf and others). Missing: COBOL, Apex, Liquid, Robot
-  Framework. It reads code and text structure only; documents go to `markitdown`.
+  `unique` or `ambiguous` in `links`, so you can see how sure the graph is.
+- **Against the Python graphify** (safishamsi/graphify): it reads code and text structure only; documents go to
+  `markitdown`.
 - **Data.** One shard per project in `~/.local/share/mxp/graph` (override: `MXP_GRAPH_DIR`).
-- **From a shell.** `graphify index|sql|overview|find|outline|trace|read|path|diagram|projects|schema ...`.
-- **Build and test.** `cargo test -p graphify` (14 tests; `every_language_has_a_case` fails when a language has no
-  test case).
+- **From a shell.** `graphify index|sql|overview|find|outline|trace|read|path|diagram|projects|schema|check ...`.
+- **Build and test.** `cargo test -p graphify`. Every built-in syntax rule has one fixture that must fire and one that
+  must stay quiet (`check::tests`); `every_language_has_a_case` fails when a language has no test case.
+
+## Dashboard widget
+
+`widget.js` is the graphify tab of the MXP dashboard. Open it at `#w-graphify/PROJECT|graph` (a folder path or an
+indexed name). Tabs: `graph`, `overview`, `architecture`, `flow`, `search`, `sql`, `diagram`.
+
+- **graph.** A force-directed canvas, no library and no network. Files are nodes (size = links, colour = module),
+  links are calls, imports and references. Drag a node, wheel to zoom, drag the background to pan. Hover shows a
+  node and its neighbours and dims the rest. Click opens the outline, who it uses and who uses it. "its symbols"
+  draws the functions of one file with their callers and callees. Search by path, sliders for centre, repel, link
+  strength, distance and size, a legend that hides a module, pause physics.
+- **search.** Pick a symbol to get a small graph of its callers and callees (1 or 2 hops) above the source and
+  the text answers.
+- **Limit.** At most 400 nodes are drawn (select 200 to 1500). Above that, folders are drawn and a double click
+  zooms into one.
+- **How it reads.** It uses `sql` only, in pages of 1000 rows, because one answer is cut near 6000 characters.
+  The first call of a project indexes it; give the server `call_timeout_s` of a few minutes for a project with
+  thousands of files.
+- **Measured** (headless Chromium, software canvas, machine under load): 400 nodes 2 ms per frame, 800 nodes
+  5 ms, 1500 nodes 13 ms (tick plus draw). The layout stops by itself after about 200 ticks (alpha decay, then no more frames are scheduled).
+- **Check hook.** `map view=check.json` gives the findings as JSON; a widget tab can list them and link
+  `file:line` and the `#id` of each finding.

@@ -17,6 +17,7 @@ rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+toml = "1.2.3"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "io-util"] }
 tree-sitter = "0.27.3"
 tree-sitter-c = "0.24.2"
@@ -90,3 +91,8 @@ tree-sitter-vb-dotnet = "0.1.0"
 tree-sitter-razor = "0.1.0"
 tree-sitter-astro-next = "0.1.1"
 tree-sitter-dm = "0.26.1"
+# added for the original graphify's language list (Vue, Apex, Perl) and for Dockerfiles; each depends only on tree-sitter-language
+ts-parser-perl = "2.1.4"
+tree-sitter-vue-next = "0.1.0"
+tree-sitter-sfapex = "3.0.2"
+tree-sitter-containerfile = "0.9.2"

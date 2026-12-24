@@ -67,16 +67,32 @@ fn list(root: &Path) -> Vec<(String, PathBuf, Lang, i64, u64)> {
         if crate::secrets::sensitive_file(&rel) {
             continue;
         }
-        let Some(lang) = Lang::from_path(&rel) else { continue };
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
         let Ok(m) = e.metadata() else { continue };
         if m.len() > MAX_FILE {
             continue;
         }
+        let lang = match Lang::from_path(&rel) {
+            Some(l) => l,
+            // `bin/tool` with no extension: the first line decides
+            None if !name.contains('.') && m.len() > 4 => match shebang(p) {
+                Some(l) => l,
+                None => continue,
+            },
+            None => continue,
+        };
         let mt = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(0);
         v.push((rel, p.to_path_buf(), lang, mt, m.len()));
     }
     v.sort_by(|a, b| a.0.cmp(&b.0));
     v
+}
+
+fn shebang(p: &Path) -> Option<Lang> {
+    use std::io::Read;
+    let mut buf = [0u8; 128];
+    let n = std::fs::File::open(p).ok()?.read(&mut buf).ok()?;
+    Lang::from_shebang(&buf[..n])
 }
 
 pub fn index(root: &Path, force: bool) -> Result<Stats> {
@@ -192,9 +208,9 @@ pub fn index(root: &Path, force: bool) -> Result<Stats> {
                     ins_ref.execute(params![src, fid, t.name, "references", t.line, false])?;
                 }
             }
-            let mut imp = tx.prepare_cached("INSERT INTO imports(file_id,target,line) VALUES(?,?,?)")?;
-            for (t, l) in &parsed.imports {
-                imp.execute(params![fid, t, l])?;
+            let mut imp = tx.prepare_cached("INSERT INTO imports(file_id,target,line,kind) VALUES(?,?,?,?)")?;
+            for (i, (t, l)) in parsed.imports.iter().enumerate() {
+                imp.execute(params![fid, t, l, parsed.kinds.get(i).copied().unwrap_or("")])?;
             }
         }
     }
@@ -208,6 +224,11 @@ pub fn index(root: &Path, force: bool) -> Result<Stats> {
     }
     tx.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('root',?)", [root.to_string_lossy()])?;
     tx.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('indexed_at',?)", [now().to_string()])?;
+    // provenance: the commit this index was built against, shown as `seen_in` on every relation
+    match head_commit(root) {
+        Some(h) => tx.execute("INSERT OR REPLACE INTO meta(k,v) VALUES('commit',?)", [h])?,
+        None => tx.execute("DELETE FROM meta WHERE k='commit'", [])?,
+    };
     tx.commit()?;
     st.nodes = db.query_row("SELECT count(*) FROM nodes", [], |r| r.get(0))?;
     st.edges = db.query_row("SELECT count(*) FROM edges", [], |r| r.get(0))?;
@@ -216,7 +237,30 @@ pub fn index(root: &Path, force: bool) -> Result<Stats> {
     Ok(st)
 }
 
+/// short hash of HEAD, only when the project is a git work tree (a `.git` entry at its root: no process is started otherwise)
+fn head_commit(root: &Path) -> Option<String> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let o = std::process::Command::new("git").arg("-C").arg(root).args(["rev-parse", "--short=12", "HEAD"]).output().ok()?;
+    o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|h| !h.is_empty())
+}
+
 const CALLABLE: &[&str] = &["fn", "method", "macro", "class", "struct"];
+/// a mixin may be a Ruby module, a Dart mixin, a PHP trait or a Scala trait
+const MIXABLE: &[&str] = &["class", "struct", "trait", "interface", "type", "mod"];
+/// kinds from rules.rs: what they may point at
+const RULE_TARGETS: &[(&str, &[&str])] = &[
+    ("requires_env", &["const", "section", "env"]),
+    ("handles", &["fn", "method"]),
+    ("emits", &["event"]),
+    ("listens", &["event"]),
+    ("registers", &["class", "struct", "trait", "interface", "type"]),
+    ("tests", &["fn", "method", "class", "struct", "trait", "interface", "enum"]),
+    ("reads_config", &["section", "const"]),
+];
+/// these name things in other languages (an env var, a config key, an HTTP handler, an event): no family check
+const CROSS_FAMILY: &[&str] = &["requires_env", "handles", "emits", "listens", "reads_config"];
 const TYPES: &[&str] = &["class", "struct", "trait", "interface", "type", "enum", "table", "view"];
 
 /// Which package a file belongs to (nearest folder with a Cargo.toml, package.json or go.mod that names one), and
@@ -275,6 +319,7 @@ fn resolve(c: &Connection, root: &Path) -> Result<()> {
             by_name.entry(r.3).or_default().push((r.0, r.1, r.2));
         }
     }
+    let node_kind: HashMap<i64, String> = by_name.values().flatten().map(|c| (c.0, c.2.clone())).collect();
     let mut ins = c.prepare("INSERT OR IGNORE INTO edges(src,dst,kind,conf,line) VALUES(?,?,?,?,?)")?;
     // includes and imports first: C has no other way to say which file a call can reach
     imports(c, &mut ins, &pk, &pkg_of)?;
@@ -317,10 +362,13 @@ fn resolve(c: &Connection, root: &Path) -> Result<()> {
         let mut parts = full.rsplit(|c| c == ':' || c == '.').filter(|s| !s.is_empty());
         let bare = parts.next().unwrap_or(full);
         let qual = parts.next();
-        let Some(cands) = by_name.get(bare) else { continue };
-        let ok: &[&str] = if is_macro { &["macro"] } else if kind == "calls" { CALLABLE } else { TYPES };
+        // event names (`user:created`) and config keys (`server.timeout`) are whole names, not paths
+        let whole = CROSS_FAMILY.contains(&kind.as_str()) && by_name.contains_key(full);
+        let Some(cands) = by_name.get(if whole { full } else { bare }) else { continue };
+        let cross = CROSS_FAMILY.contains(&kind.as_str());
+        let ok: &[&str] = if is_macro { &["macro"] } else if let Some(k) = RULE_TARGETS.iter().find(|r| r.0 == kind) { k.1 } else if kind == "calls" || kind == "indirect_call" { CALLABLE } else if kind == "mixes_in" { MIXABLE } else { TYPES };
         let mine = family.get(&fid);
-        let mut cands: Vec<&(i64, i64, String)> = cands.iter().filter(|c| ok.contains(&c.2.as_str()) && c.0 != src && family.get(&c.1) == mine && pk_allows(pkg_of.get(&fid).copied().flatten(), pkg_of.get(&c.1).copied().flatten())).collect();
+        let mut cands: Vec<&(i64, i64, String)> = cands.iter().filter(|c| ok.contains(&c.2.as_str()) && c.0 != src && (cross || family.get(&c.1) == mine) && pk_allows(pkg_of.get(&fid).copied().flatten(), pkg_of.get(&c.1).copied().flatten())).collect();
         // C and C++ have no package boundary: a call reaches a file that is included, shares a header's name, or lives
         // in the same folder tree. Independent programs in one repo often define the same helper names.
         if mine.is_some_and(|f| f == "c") {
@@ -359,6 +407,10 @@ fn resolve(c: &Connection, root: &Path) -> Result<()> {
         };
         for d in pick {
             ins.execute(params![src, d, kind, conf, line])?;
+            // a class that extends a class (not a trait or interface) also gets the original's `inherits`
+            if kind == "extends" && node_kind.get(&d).is_some_and(|k| matches!(k.as_str(), "class" | "struct")) {
+                ins.execute(params![src, d, "inherits", conf, line])?;
+            }
         }
     }
     drop(st);
@@ -403,9 +455,17 @@ fn imports(c: &Connection, ins: &mut rusqlite::Statement, pk: &Pkgs, pkg_of: &Ha
             file_node.insert(r.1, (r.0, r.2, r.3));
         }
     }
-    let mut st = c.prepare("SELECT file_id,target,line FROM imports")?;
-    let rows: Vec<(i64, String, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.flatten().collect();
-    for (fid, target, line) in rows {
+    let mut st = c.prepare("SELECT file_id,target,line,kind FROM imports")?;
+    let rows: Vec<(i64, String, i64, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.flatten().collect();
+    // the plain `imports` edge plus, when the statement has a finer kind, a second edge of that kind
+    let put = |ins: &mut rusqlite::Statement, me: i64, h: i64, conf: &str, line: i64, kind: &str| -> Result<()> {
+        ins.execute(params![me, h, "imports", conf, line])?;
+        if !kind.is_empty() {
+            ins.execute(params![me, h, kind, conf, line])?;
+        }
+        Ok(())
+    };
+    for (fid, target, line, ikind) in rows {
         let Some((me, path, lang)) = file_node.get(&fid) else { continue };
         // Rust `mod x;` names the file next to this one
         if let Some(m) = target.strip_prefix("mod:") {
@@ -415,7 +475,7 @@ fn imports(c: &Connection, ins: &mut rusqlite::Statement, pk: &Pkgs, pkg_of: &Ha
             let join = |d: &str, x: &str| if d.is_empty() { x.to_string() } else { format!("{d}/{x}") };
             let hit = [join(&base, &format!("{m}.rs")), join(&base, &format!("{m}/mod.rs")), join(dir, &format!("{m}.rs")), join(dir, &format!("{m}/mod.rs"))].iter().find_map(|p| by_path.get(p).copied());
             if let Some(h) = hit.filter(|h| h != me) {
-                ins.execute(params![me, h, "imports", "unique", line])?;
+                put(ins, *me, h, "unique", line, &ikind)?;
             }
             continue;
         }
@@ -493,7 +553,7 @@ fn imports(c: &Connection, ins: &mut rusqlite::Statement, pk: &Pkgs, pkg_of: &Ha
                 if hit.len() <= 3 {
                     let conf = if hit.len() == 1 { "unique" } else { "ambiguous" };
                     for h in hit {
-                        ins.execute(params![me, h, "imports", conf, line])?;
+                        put(ins, *me, h, conf, line, &ikind)?;
                     }
                 }
                 break;

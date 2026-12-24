@@ -1,28 +1,20 @@
 {
   "tools": [
     {
-      "description": "How the project is built, in one page: manifests and external dependencies, entry points, layers of folders (what sits on what), dependency cycles, strongest links, files used by most others, the flow out of the main entry, and functions nothing names. Start here on a project you do not know.",
+      "name": "find",
+      "description": "Find symbols by name, ranked. Use instead of grep.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "project": {
+          "kind": {
+            "description": "fn, struct, class, ...",
             "type": [
               "string",
               "null"
             ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "architecture"
-    },
-    {
-      "description": "File to file: what one file needs and what needs it (imports, calls, type links; weights and kinds per file), transitively by hop, with test files marked and a note when it sits in a dependency cycle. Raw rows: SQL view `file_edges`.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "depth": {
-            "description": "Hops to follow, default 2, max 6.",
+          },
+          "n": {
+            "description": "Max rows, default 15.",
             "format": "uint",
             "minimum": 0,
             "type": [
@@ -30,134 +22,59 @@
               "null"
             ]
           },
-          "file": {
-            "description": "File path, or its end (`src/main.rs`, `main.rs`) when that is unique.",
-            "type": "string"
-          },
-          "project": {
+          "near": {
+            "description": "File or symbol; ranks symbols close to it first.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "project": {
+            "description": "Folder or name; omit if one project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "q": {
+            "description": "Name or part of a name. A file path or file:line also works.",
+            "type": "string"
           }
         },
         "required": [
-          "file"
+          "q"
         ],
         "type": "object"
-      },
-      "name": "deps"
+      }
     },
     {
-      "description": "Mermaid diagram of the architecture: communities and the edges between them, or the files of one community.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "community": {
-            "description": "Community id (from `overview`) to draw its files; omit for the communities of the whole project.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "diagram"
-    },
-    {
-      "description": "The shortest chain of files between two files (a needs ... needs b, else the other way, else ignoring direction): how does X reach Y.",
+      "name": "history",
+      "description": "Git time: commits that touched target, target at an older commit, or what changed between two.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "from": {
-            "description": "Start file.",
-            "type": "string"
+            "description": "Older commit: shows target then, or changes since.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Symbol, file or file:line. Omit with from and to for all changes.",
             "type": [
               "string",
               "null"
             ]
           },
           "to": {
-            "description": "End file.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "from",
-          "to"
-        ],
-        "type": "object"
-      },
-      "name": "filepath"
-    },
-    {
-      "description": "Find symbols by name: id, kind, qualified name, file:line, signature. Use instead of grep.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "kind": {
-            "description": "fn method struct enum trait impl class interface type mod const macro heading",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "limit": {
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "name": {
-            "description": "Symbol name, or part of it (exact matches first), or `Type::method`.",
-            "type": "string"
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "name"
-        ],
-        "type": "object"
-      },
-      "name": "find"
-    },
-    {
-      "description": "Diagram of how files and folders feed each other (like gitdiagram): mermaid flowchart, folders as groups, entry files marked, edge weight = links. Big projects are drawn per folder; pass `focus` to zoom into one folder file by file.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "focus": {
-            "description": "Folder or file prefix to zoom into, e.g. `src/net`. Files inside are drawn one by one, the rest as folders.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "format": {
-            "description": "`mermaid` (default) or `json` (nodes with layer, edges with weight).",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "project": {
+            "description": "Newer commit, with from.",
             "type": [
               "string",
               "null"
@@ -165,41 +82,69 @@
           }
         },
         "type": "object"
-      },
-      "name": "flow"
+      }
     },
     {
-      "description": "God nodes: the symbols most code leans on (by distinct files) and the hub files by fan-in and fan-out. Change these with care.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "limit": {
-            "description": "How many rows, default 10 (questions: 3 per kind).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "god"
-    },
-    {
-      "description": "What a change to one symbol can break: everything that calls, references, extends or implements it, transitively, grouped by file, with the test files among them.",
+      "name": "links",
+      "description": "Who uses target and what breaks if it changes; dir=out for what it uses; to= for the chain between two.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "depth": {
-            "description": "Hops to follow, default 3, max 8.",
+            "description": "Hops, default 3.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "dir": {
+            "description": "in (who uses target, default) or out (what it uses).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Symbol, file path or file:line.",
+            "type": "string"
+          },
+          "to": {
+            "description": "Second end: returns the shortest chain from target to it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "name": "map",
+      "description": "Project overview. Start here on an unknown project.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "focus": {
+            "description": "flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, or rules.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n": {
+            "description": "Max rows for god, surprising, questions, secrets; check: hits per rule.",
             "format": "uint",
             "minimum": 0,
             "type": [
@@ -213,20 +158,20 @@
               "null"
             ]
           },
-          "symbol": {
-            "description": "Symbol name, `Type::method`, or node id from `find`.",
-            "type": "string"
+          "view": {
+            "description": "overview (default), arch, flow, report, god, surprising, questions, env, diagram, secrets, check.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
-        "required": [
-          "symbol"
-        ],
         "type": "object"
-      },
-      "name": "impact"
+      }
     },
     {
-      "description": "Index a project folder into its graph (symbols, calls, imports, communities). Incremental. Other tools index on first use and refresh themselves, so you rarely need this.",
+      "name": "projects",
+      "description": "List indexed projects, or index a folder (others index on first use).",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -238,90 +183,56 @@
             ]
           },
           "path": {
-            "description": "Project folder to (re)index. Only changed files are parsed.",
+            "description": "Folder to index. Omit to list indexed projects.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    {
+      "name": "show",
+      "description": "Source and members of a symbol, or outline of a file.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "n": {
+            "description": "Max source lines.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "description": "Symbol name, Type::method, node id, file path or file:line.",
             "type": "string"
           }
         },
         "required": [
-          "path"
+          "target"
         ],
         "type": "object"
-      },
-      "name": "index"
+      }
     },
     {
-      "description": "Fields, enum variants, parameters, return type and methods of one symbol, with the types as written: a struct or class at a glance.",
+      "name": "sql",
+      "description": "Read-only SQL over the code graph; empty q prints the schema.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "symbol": {
-            "description": "Symbol name, `Type::method`, or node id from `find`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "symbol"
-        ],
-        "type": "object"
-      },
-      "name": "members"
-    },
-    {
-      "description": "Symbols of one file with line ranges and signatures: the shape of a file for a fraction of its tokens. Use before reading a file.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "file": {
-            "description": "File path, or the end of it (`hub.rs`).",
-            "type": "string"
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "file"
-        ],
-        "type": "object"
-      },
-      "name": "outline"
-    },
-    {
-      "description": "One screen about a project: languages, symbol kinds, communities (the modules), most depended-on symbols. Start here instead of listing folders.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "project": {
-            "description": "Project folder or name. Omit when only one is indexed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "overview"
-    },
-    {
-      "description": "Shortest chain of calls, inheritance and imports between two symbols.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "from": {
-            "type": "string"
-          },
-          "max_hops": {
-            "description": "Default 6.",
+          "n": {
+            "description": "Max rows, default 40.",
             "format": "uint",
             "minimum": 0,
             "type": [
@@ -335,41 +246,8 @@
               "null"
             ]
           },
-          "to": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "from",
-          "to"
-        ],
-        "type": "object"
-      },
-      "name": "path"
-    },
-    {
-      "description": "Indexed projects with size and age.",
-      "inputSchema": {
-        "properties": {},
-        "type": "object"
-      },
-      "name": "projects"
-    },
-    {
-      "description": "Questions this graph can answer, found from the graph itself: what breaks, why one symbol bridges communities, which ambiguous call, which cycle, which file nothing links to.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "limit": {
-            "description": "How many rows, default 10 (questions: 3 per kind).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
+          "q": {
+            "description": "One SELECT. Empty: print the schema.",
             "type": [
               "string",
               "null"
@@ -377,193 +255,7 @@
           }
         },
         "type": "object"
-      },
-      "name": "questions"
-    },
-    {
-      "description": "Source of one symbol with line numbers, not the whole file.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "max_lines": {
-            "description": "Default 120.",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "symbol": {
-            "description": "Symbol name, `Type::method`, or node id from `find`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "symbol"
-        ],
-        "type": "object"
-      },
-      "name": "read"
-    },
-    {
-      "description": "One page like the original graphify's GRAPH_REPORT: shape of the project, god nodes, surprising links, questions. Start here when you want the original's overview.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "report"
-    },
-    {
-      "description": "Tables, columns and example SQL for `sql`.",
-      "inputSchema": {
-        "properties": {},
-        "type": "object"
-      },
-      "name": "schema"
-    },
-    {
-      "description": "Where secrets sit in the code (keys, tokens, passwords, private keys): file, line and kind, never the value. Every other tool shows such values masked as «secret».",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "limit": {
-            "description": "Max rows (default 60).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "secrets"
-    },
-    {
-      "description": "Query the code graph with SQL (read-only, one SELECT). Returns compact tab separated rows. Cheapest way to answer structural questions: longest functions, what calls X, unused code, most imported files.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "budget": {
-            "description": "Max tokens of output (default 1500).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "limit": {
-            "description": "Max rows (default 40).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "description": "Project folder or name (see `projects`). Omit when only one is indexed.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "query": {
-            "description": "One SELECT. Tables: files, nodes, edges, refs, imports, communities; views: symbols, calls. Call `schema` once.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "query"
-        ],
-        "type": "object"
-      },
-      "name": "sql"
-    },
-    {
-      "description": "Surprising links: relations that cross communities (the only one between two), languages, or hang an edge of the graph on a hub, scored, with the reason and the INFERRED/AMBIGUOUS mark.",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "limit": {
-            "description": "How many rows, default 10 (questions: 3 per kind).",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
-      "name": "surprising"
-    },
-    {
-      "description": "Callers (impact) or callees of a symbol, breadth first, with confidence (local, unique, ambiguous).",
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "properties": {
-          "depth": {
-            "description": "1-4, default 2",
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "dir": {
-            "description": "callers (who uses it: the impact of changing it) or callees (what it uses)",
-            "type": "string"
-          },
-          "project": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "symbol": {
-            "description": "Symbol name, `Type::method`, or node id from `find`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "symbol",
-          "dir"
-        ],
-        "type": "object"
-      },
-      "name": "trace"
+      }
     }
   ]
 }
