@@ -3,6 +3,7 @@
 export * as brave from "./brave/adapter.ts";
 export * as coderabbit from "./coderabbit/adapter.ts";
 export * as ddg from "./ddg/adapter.ts";
+export * as deepwiki from "./deepwiki/adapter.ts";
 export * as digitalocean from "./digitalocean/adapter.ts";
 export * as gmail from "./gmail/adapter.ts";
 export * as hetzner from "./hetzner/adapter.ts";

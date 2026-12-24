@@ -82,6 +82,21 @@ const ADAPTERS_PRELUDE: &str = r#"(globalThis as any).adapters=new Proxy(await i
 /// `mx server.tool '{"json":"args"}'`: prints the result (text, or JSON); fails with the tool's error.
 const BASH_PRELUDE: &str = r#"mx(){ local a=${2:-'{}'}; printf '{"op":"call","tool":"%s","args":%s}\n' "$1" "$a" | socat - "UNIX-CONNECT:$MX_SOCK" | jq -er 'if .ok then (.value|if type=="string" then . else tojson end) else (.error|halt_error(1)) end'; }; "#;
 
+/// PATH inside the sandbox: the host PATH, then the toolbox folder (release binaries kept out of the
+/// system: ast-grep, difft, mlr, hyperfine, uutils as `uu-NAME`). Last, so it never shadows a system tool.
+/// `over` is `MXP_TOOLBOX`; a folder that does not exist changes nothing.
+fn with_toolbox(path: &str, home: &str, over: Option<&str>) -> String {
+    let dir = match over {
+        Some(d) if !d.is_empty() => PathBuf::from(d),
+        _ => Path::new(home).join(".local/share/mxp/toolbox/bin"),
+    };
+    if dir.is_dir() && !path.split(':').any(|p| Path::new(p) == dir) {
+        format!("{path}:{}", dir.display())
+    } else {
+        path.to_string()
+    }
+}
+
 fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut c = Command::new("bwrap");
@@ -104,6 +119,7 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
         c.arg("--bind").arg(b).arg(b).arg("--setenv").arg("MX_SOCK").arg(b.join("s"));
     }
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
+    let path = with_toolbox(&path, &home, std::env::var("MXP_TOOLBOX").ok().as_deref());
     c.args(["--setenv", "PATH", &path, "--setenv", "HOME", &home, "--setenv", "LANG", "C.UTF-8", "--setenv", "TERM", "dumb"]);
     c
 }
@@ -196,4 +212,19 @@ pub async fn run(s: Spec) -> Outcome {
 
 fn early(msg: &str) -> Outcome {
     Outcome { exit: Some(127), timed_out: false, ms: 0, stdout: String::new(), stderr: msg.into(), out_total: 0, err_total: msg.len() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_toolbox;
+
+    #[test]
+    fn toolbox_is_added_last_once_and_only_when_it_exists() {
+        let here = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(with_toolbox("/usr/bin:/bin", "/nope", Some(here)), format!("/usr/bin:/bin:{here}"));
+        let again = format!("/usr/bin:{here}");
+        assert_eq!(with_toolbox(&again, "/nope", Some(here)), again);
+        assert_eq!(with_toolbox("/usr/bin", "/nope", Some("/no/such/dir")), "/usr/bin");
+        assert_eq!(with_toolbox("/usr/bin", "/nope", None), "/usr/bin");
+    }
 }

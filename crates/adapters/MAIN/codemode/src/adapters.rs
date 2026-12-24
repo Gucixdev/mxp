@@ -33,14 +33,14 @@ macro_rules! ad {
 
 type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 const RAW: &[Raw] = &[
-    ad!("brave"), ad!("coderabbit"), ad!("ddg"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
+    ad!("brave"), ad!("coderabbit"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
     ad!("license", "spdx.json"), ad!("linode"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
 ];
 
 /// Written for every run that names an adapter: the shared transport and `adapters.list()`.
 const ALWAYS: &[(&str, &str)] = &[("core.ts", include_str!("../adapters/core.ts")), ("list.ts", include_str!("../adapters/list.ts"))];
 /// Written when a selected adapter lists the name in its manifest `shared`.
-const SHARED: &[(&str, &str)] = &[("web.ts", include_str!("../adapters/web.ts"))];
+const SHARED: &[(&str, &str)] = &[("web.ts", include_str!("../adapters/web.ts")), ("privacy.ts", include_str!("../adapters/privacy.ts"))];
 const MOD: &str = include_str!("../adapters/mod.ts");
 
 pub fn all() -> &'static Vec<Adapter> {
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn every_manifest_is_valid_and_ids_do_not_collide_with_providers() {
         assert_eq!(validate(all(), &names()), Vec::<String>::new());
-        assert!(all().len() >= 16, "{}", all().len());
+        assert!(all().len() >= 17, "{}", all().len());
     }
 
     #[test]
@@ -384,6 +384,12 @@ mod tests {
         assert!(!d2.join("web.ts").exists() && !d2.join("gmail").exists());
         write_core(&d2.join("again")).unwrap();
         assert!(d2.join("again/core.ts").is_file());
+        // deepwiki brings its shared privacy.ts and no other adapter
+        let d3 = std::env::temp_dir().join(format!("adapters-lib3-{}", std::process::id()));
+        write_lib(&d3, "await adapters.deepwiki.ask('a/b', 'q')", false).unwrap();
+        let mut got: Vec<String> = walk(&d3).iter().map(|e| e.strip_prefix(&d3).unwrap().to_string_lossy().into_owned()).collect();
+        got.sort();
+        assert_eq!(got, ["core.ts", "deepwiki/adapter.ts", "list.ts", "mod.ts", "privacy.ts"]);
     }
 
     fn walk(d: &Path) -> Vec<std::path::PathBuf> {

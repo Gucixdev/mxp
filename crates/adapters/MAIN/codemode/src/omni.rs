@@ -65,7 +65,7 @@ pub async fn op(op: &str, req: &Value) -> Result<Value, String> {
 
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
 /// Request headers a script may set; everything else (Authorization, Cookie, Host, x-api-key) comes from the table or is refused.
-const HEADERS: &[&str] = &["content-type", "accept", "prefer", "notion-version", "anthropic-version"];
+const HEADERS: &[&str] = &["content-type", "accept", "prefer", "notion-version", "anthropic-version", "mcp-protocol-version", "mcp-session-id"];
 const MAX_BODY: usize = 32 << 20;
 
 pub struct Cfg {
@@ -712,6 +712,23 @@ fn csec() -> String {
         http(&cj, &json!({"adapter": "jev", "method": "POST", "path": "/v1/systemone", "json": {}})).await.unwrap();
         let e = http(&cj, &json!({"adapter": "jev", "method": "POST", "path": "/v1/other", "json": {}})).await.unwrap_err();
         assert!(e.contains("confirm"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn deepwiki_posts_to_mcp_with_the_mcp_headers_and_nothing_else() {
+        let (url, log) = fake(|_, _| (200, "text/event-stream".into(), b"data: {}\n\n".to_vec())).await;
+        let c = cfg(&url, &[]);
+        let h = json!({"accept": "application/json, text/event-stream", "mcp-protocol-version": "2025-11-25", "mcp-session-id": "abc-123"});
+        let r = http(&c, &json!({"adapter": "deepwiki", "method": "POST", "path": "/mcp", "json": {"a": 1}, "headers": h})).await.unwrap();
+        assert_eq!(r["headers"]["content-type"], "text/event-stream");
+        assert!(r["text"].as_str().unwrap().contains("data:"));
+        let sent = log.lock().unwrap()[0].to_lowercase();
+        assert!(sent.starts_with("post /deepwiki/mcp") && sent.contains("mcp-session-id: abc-123") && sent.contains("mcp-protocol-version: 2025-11-25"), "{sent}");
+        let e = http(&c, &json!({"adapter": "deepwiki", "method": "POST", "path": "/other", "json": {}})).await.unwrap_err();
+        assert!(e.contains("confirm"), "{e}");
+        let e = http(&c, &json!({"adapter": "deepwiki", "method": "POST", "path": "/mcp", "json": {}, "headers": {"mcp-session-id": "a\nb"}})).await.unwrap_err();
+        assert!(e.contains("header"), "{e}");
+        assert_eq!(log.lock().unwrap().len(), 1);
     }
 
     #[test]

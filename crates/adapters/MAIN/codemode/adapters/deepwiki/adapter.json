@@ -1,0 +1,28 @@
+{
+  "id": "deepwiki",
+  "about": "DeepWiki (Cognition) over its public MCP server, no key: wiki structure, contents and questions for a PUBLIC GitHub repo. The repo name and the question leave the machine. Read only.",
+  "kind": "docs",
+  "base": "https://mcp.deepwiki.com",
+  "auth": {
+    "t": "none"
+  },
+  "headers": {
+    "User-Agent": "mxp-codemode/0.1 (+https://github.com/Gucixdev/mxp)"
+  },
+  "guard": true,
+  "read_post": [
+    "/mcp"
+  ],
+  "hosts": [
+    "mcp.deepwiki.com"
+  ],
+  "shared": [
+    "privacy.ts"
+  ],
+  "writes": [],
+  "notes": "Privacy: the repo name and the question are sent to mcp.deepwiki.com (Cognition); a question that looks like a secret, a local path or an e-mail address is refused before anything is sent. Public repos only: private repos need an API key and the other server, https://mcp.devin.ai/mcp, which this adapter does not support. Speaks MCP 2025-11-25 over Streamable HTTP (initialize, notifications/initialized, tools/call; JSON or SSE replies; an MCP-Session-Id header is kept when the server sends one). No rate limit is published; HTTP 429 is reported as such. An answer to ask() can take over a minute: give codemode.run timeout_s 120 or more.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://docs.devin.ai/work-with-devin/deepwiki-mcp"
+  }
+}

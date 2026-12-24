@@ -17,6 +17,12 @@ const f = startFake({
   hetzner: (h) => h.method === "GET" ? { json: { servers: [{ id: 1, name: "a", status: "running" }], meta: { pagination: { next_page: null } } } } : { json: { ok: true } },
   ddg: () => ({ text: ddgPage }),
   searxng: () => ({ json: { results: [{ title: "SX", url: "https://sx.test/?utm_source=a", content: "c" }] } }),
+  deepwiki: (h) => {
+    const m = JSON.parse(h.body || "{}");
+    const sse = (result: unknown) => ({ text: `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: m.id, result })}\n\n`, headers: { "content-type": "text/event-stream" } });
+    return m.method === "initialize" ? sse({ protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "Fake", version: "1" } })
+      : m.method === "tools/call" ? sse({ content: [{ type: "text", text: "answer about " + m.params.arguments.repoName }] }) : { status: 202, text: "" };
+  },
   license: (h) => h.path === "/text/MIT.txt" ? { text: "MIT License\n\nCopyright (c) <year> <copyright holders>\n" } : { status: 404, text: "no" },
 });
 
@@ -115,7 +121,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:20") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:22") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -125,7 +131,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":16') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":17') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -158,6 +164,19 @@ await t("license: lookup and compatibility run offline, the text comes through t
   eq(f.log.length, before, "no request for a lookup");
   const t = await run(`console.log(await adapters.license.ask("MIT text", { holder: "Ada", year: 2026 }));`);
   ok(t.text.includes("Copyright (c) 2026 Ada"), t.text);
+});
+
+await t("deepwiki: MCP over the host (initialize, initialized, tools/call with the MCP headers), SSE read; a leaking question sends nothing", async () => {
+  const before = f.sent("deepwiki").length;
+  const r = await run(`console.log(await adapters.deepwiki.ask("denoland/deno", "what is it?"));
+    try { await adapters.deepwiki.ask("denoland/deno", "mail me at a@example.test"); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }`);
+  ok(r.text.includes("answer about denoland/deno") && r.text.includes("refused: deepwiki: the question looks like it holds an e-mail address") && !r.text.includes("WENT-OUT"), r.text);
+  const hits = f.sent("deepwiki").slice(before);
+  eq(hits.map((h) => JSON.parse(h.body).method ?? "?"), ["initialize", "notifications/initialized", "tools/call"]);
+  eq(hits.map((h) => h.path), ["/mcp", "/mcp", "/mcp"]);
+  eq(hits[2].headers.get("mcp-protocol-version"), "2025-11-25");
+  const x = await run(`try { await __mx({ op: "omni.http", req: { adapter: "deepwiki", method: "POST", path: "/other", json: {} } }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }`);
+  ok(x.text.includes("refused: deepwiki: POST /other changes something") && !x.text.includes("WENT-OUT"), x.text);
 });
 
 // own-tool wrappers: saved into a temporary store (MXP_TOOLS_DIR), never the live one; save runs a test first
@@ -195,6 +214,7 @@ await cold("one omniapi call", `await omni.llm.ask({ prompt: "ping", model: "gro
 await cold("one adapter call (hetzner, HTTP through the host)", `await adapters.hetzner.servers();`);
 await cold("one adapter call (license, offline, 740-row table)", `await adapters.license.ask("GPL-3.0-only -> MIT");`);
 await cold("one adapter call (websearch, ddg page parsed)", `await adapters.websearch.search({ query: "x" });`);
+await cold("one adapter call (deepwiki ask: 3 POSTs, SSE reply)", `await adapters.deepwiki.ask("denoland/deno", "what is it?");`);
 
 await w.close();
 try { child.kill(); } catch { /* gone */ }

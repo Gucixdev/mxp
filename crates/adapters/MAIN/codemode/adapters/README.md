@@ -48,11 +48,42 @@ console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
 | `hosting` | the four above behind one call (`servers`, `plans`, `create`, `remove`) | those four | those four | create, remove | 3 |
 | `coderabbit` | `get` under `/v1/`, read only | api.coderabbit.ai | CODERABBIT_API_KEY | none | 2 |
 | `jev` | `ask({state, questions})` | api.typesafe.ai | TYPESAFE_API_KEY | none | 2 |
+| `deepwiki` | `structure(repo)`, `contents(repo, topic?)`, `ask(repo, question)` over the public DeepWiki MCP server; `repo` is `owner/name`; text capped at 12,000 bytes | mcp.deepwiki.com | none | none | 9 |
 | `license` | lookup by id or text, permissive or copyleft, what may be combined, compatibility with MIT, Apache-2.0, GPL; licence text | raw.githubusercontent.com (text only; all else is offline) | none | none | 10 |
 | `websearch` | `search({query, n?, backend?, site?, recency?})` with failover ddg, searxng, brave; `backends()` | none itself | none | none | 5 |
 | `ddg`, `searxng`, `brave` | one backend each | html.duckduckgo.com, `$SEARXNG_URL`, api.search.brave.com | none, SEARXNG_URL, BRAVE_API_KEY | none | 5, 3, 3 |
 
-`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 58 Deno tests in the folder in total.
+`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 67 Deno tests in the folder in total.
+
+### deepwiki: what it is and what was checked (2026-12-24)
+
+- Service: DeepWiki, the generated wiki of Cognition (Devin) for GitHub repos. Public MCP server `https://mcp.deepwiki.com/mcp`
+  (Streamable HTTP; `/sse` is legacy and being deprecated), free, no authentication, public repos only
+  ([docs](https://docs.devin.ai/work-with-devin/deepwiki-mcp)).
+- Tools (names and fields from the server's own tool list): `read_wiki_structure {repoName}`, `read_wiki_contents {repoName}`
+  (no topic argument: `contents(repo, topic)` filters the sections on our side), `ask_wiki_question {repoName, question}`
+  (the server also takes a list of up to 10 repos; this adapter sends one). Reply: `result.content[{type:"text", text}]`.
+- Protocol: JSON-RPC 2.0 over POST with `Accept: application/json, text/event-stream`, per MCP
+  [2025-11-25 Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports): `initialize`,
+  then `notifications/initialized` (202), then `tools/call`; `MCP-Protocol-Version` on later requests, `MCP-Session-Id`
+  when the server mints one. Seen on 2026-12-24: `initialize` answered `200 text/event-stream` (`event: message` and a `data:`
+  line), `serverInfo` DeepWiki 4.0.2, protocolVersion 2025-11-25, no session id header. The client reads JSON and SSE
+  replies and keeps a session id if one comes (tested on the fake only).
+- MCP revision 2026-07-28 ([streamable-http](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http))
+  drops `initialize` and sessions for per-request `_meta` and `Mcp-Method` headers. DeepWiki answered the 2025-11-25 form, so
+  this adapter does not speak the stateless form; it would be a second client path if the server moves.
+- Limits and terms: no rate limit is published for the MCP server (searched the docs 2026-12-24); HTTP 429 is reported as
+  "rate limited". No terms page is named for the MCP server itself; `api_terms` points to its docs page. The docs call the
+  public Q and A "basic"; the full Ask Devin is in the Devin app.
+- Private repos: need a Devin account and `https://mcp.devin.ai/mcp` with `Authorization: Bearer <API key>`. NOT supported
+  here (no key is read, no other host is allowed).
+- Privacy: the repo name and the question go to `mcp.deepwiki.com`. `ask` refuses a question that looks like a secret (provider
+  key shapes, bearer token or JWT, `password=...`, long random token), a local path (`/home/...`, `~/...`, `C:\...`) or an
+  e-mail address, before anything is sent (`privacy.ts`; a filter against accidents, not a guarantee).
+- Size: every call returns at most 12,000 bytes, cut at a line, with a last line `[cut: N of M bytes shown; ...]` that says how
+  to get the rest (`contents(repo, "<topic>")` for one page, a narrower question for `ask`). An answer can take a while:
+  one real `ask` took 10.1 s for the three requests, so pass `timeout_s` of 120 or more to `codemode.run`.
+- The MCP client (under 90 lines) lives in `deepwiki/adapter.ts`; it moves to a shared `mcp.ts` when a second adapter needs MCP over HTTP.
 
 Web search backends and what they cost:
 
@@ -72,6 +103,7 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 |---|---|
 | `core.ts` | Shared transport: `Transport` (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `OmniError`, `plan()` for dry-runs; every adapter imports it. |
 | `web.ts` | Helpers of the web backends (query checks, tracking-parameter scrubbing, text decoding); written only when a search adapter is in the run. |
+| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`) is in the run. |
 | `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, writes, licence line of every adapter. |
 | `mod.ts` | `export * as <id>` per adapter; the host filters its lines per run, so it is also the list that `src/adapters.rs` must match (a cargo test compares them). |
 | `<id>/adapter.ts` | The adapter code. |
@@ -93,11 +125,11 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 ```
 $ cd crates/adapters/MAIN/codemode
 $ deno test --no-lock --allow-net=127.0.0.1 --allow-read --allow-write --allow-run=python3 adapters/ omniapi/
-ok | 73 passed | 0 failed
+ok | 82 passed | 0 failed
 $ CARGO_TARGET_DIR=target-omni cargo test --offline -p codemode
-test result: ok. 24 passed; 0 failed
+test result: ok. 26 passed; 0 failed
 $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemode
-15/15 e2e checks passed
+16/16 e2e checks passed
 ```
 
 ## Add an adapter
@@ -110,5 +142,8 @@ $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemod
 
 - Field names of Gmail, Outlook, Notion, Hetzner, DigitalOcean, Vultr, Linode, CodeRabbit and jev come from their
   documentation and the Python code and are tested against the fake only, never against a live account.
+- `deepwiki`: tested on a fake MCP server plus one real `ask` (denoland/deno, 2026-12-24). The real `structure` and `contents`
+  were not called, so the section split behind `contents(repo, topic)` (headings of the highest level) is checked against a
+  guessed page format only.
 - `hosting` creates and removes only on Hetzner and DigitalOcean; Vultr and Linode are read only.
 - `coderabbit` is stricter than the old tool: only `GET /v1/...`.

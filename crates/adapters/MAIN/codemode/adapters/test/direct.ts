@@ -49,7 +49,11 @@ export function useFake(fake: { url: string }, keys: Record<string, string>, env
       const u = new URL(`${fake.url}/${r.name}${q.path}`);
       for (const [k, v] of Object.entries(q.query ?? {})) for (const x of Array.isArray(v) ? v : [v]) u.searchParams.append(k, String(x));
       const h = new Headers(r.headers ?? {});
-      for (const [k, v] of Object.entries(q.headers ?? {})) if (!/^(authorization|x-api-key|host|cookie)$/i.test(k)) h.set(k, String(v));
+      // src/omni.rs HEADERS: a script may set only these; the real host refuses any other
+      for (const [k, v] of Object.entries(q.headers ?? {})) {
+        if (!/^(content-type|accept|prefer|notion-version|anthropic-version|mcp-protocol-version|mcp-session-id)$/i.test(k) || /[\x00-\x1f"\\\x7f]/.test(String(v))) throw new Error(`header ${JSON.stringify(k)} is not allowed (or has a bad value)`);
+        h.set(k, String(v));
+      }
       const a = r.auth ?? { t: "none" };
       if (a.t === "bearer") h.set("authorization", `Bearer ${keys[a.env]}`);
       else if (a.t === "header") h.set(a.name, keys[a.env]);

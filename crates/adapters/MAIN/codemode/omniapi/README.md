@@ -38,7 +38,7 @@ something are plans until `confirm: true`. The plan, the reasons and the limits 
 ```
 $ cd crates/adapters/MAIN/codemode/omniapi
 $ deno test --no-lock --allow-net=127.0.0.1 --allow-read --allow-write omniapi/ adapters/
-ok | 73 passed | 0 failed
+ok | 82 passed | 0 failed
 
 $ CARGO_TARGET_DIR=target-omni cargo build --release --offline -p codemode
 $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemode
@@ -47,7 +47,7 @@ ok    the script cannot read a key: no env, ~/.secrets is masked, the key file i
 ok    the host refuses a write without confirm even when the library is bypassed
 ok    omni_ask is saved after a passing test run, then runs with net [] and no key
 cold start of one omniapi call through codemode.run: min 38 ms, median 39 ms, max 46 ms (7 runs)
-15/15 e2e checks passed
+16/16 e2e checks passed
 ```
 
 Nothing here talks to a real service: `OMNIAPI_FAKE=http://127.0.0.1:PORT` (host side, the sandbox cannot set it) turns

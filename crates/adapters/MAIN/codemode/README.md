@@ -58,12 +58,15 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
 - Tools get no environment variables, so a tool cannot read an API key; `omni.*` calls ask the host, which adds it.
 - Rebuilding codemode from inside a `codemode.run` kills that run (the gateway reloads the binary). Build into another
   target dir and swap the file.
+- Toolbox: if `~/.local/share/mxp/toolbox/bin` exists (override: `MXP_TOOLBOX`) it is added to the end of the sandbox
+  PATH, so tools that are not installed in the system are still there: `ast-grep`, `difft`, `mlr`, `hyperfine` and
+  uutils as `coreutils` and `uu-NAME` (`uu-ls`). At the end, so no system tool is shadowed.
 - Data: snippets and stats in `codemode.db` (`~/.local/state/mxp`), tools in `~/.local/share/mxp/codemode/tools`
   (override: `MXP_TOOLS_DIR`).
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
   omniapi and the adapters (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `adapters.rs` the registry,
-  manifest checks and lazy file selection of the adapters. `cargo test -p codemode` runs 24 tests.
+  manifest checks and lazy file selection of the adapters. `cargo test -p codemode` runs 26 tests.
 
 ## omniapi
 
@@ -77,7 +80,7 @@ for the Python server. See [omniapi/README.md](omniapi/README.md).
 
 A script that mentions `adapters` gets the adapter library in `adapters/`, one folder per service, loaded only for the
 adapters the script names: `adapters.gmail`, `outlook`, `obsidian`, `notion`, `hetzner`, `digitalocean`, `vultr`,
-`linode`, `hosting`, `coderabbit`, `jev`, `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
+`linode`, `hosting`, `coderabbit`, `jev`, `deepwiki` (the public DeepWiki MCP server, text only, capped), `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
 (hosts it may reach, key variable names, which operations write, SPDX licence and API terms link) and its own tests;
 writes are plans until `confirm: true`. A call took 25 to 32 ms through `codemode.run` (median of 7, local fake).
 Table of adapters, web search costs and the files: [adapters/README.md](adapters/README.md).
