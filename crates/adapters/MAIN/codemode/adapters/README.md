@@ -91,7 +91,7 @@ bearer, header, query or basic key means the adapter works without it and the ho
 ### context7: what it is and what was checked (2026-12-24)
 
 - Service: Context7 by Upstash, up-to-date library docs for coding assistants. This adapter is the old `docs` tool of mediactx
-  (Python, `crates/adapters/mediactx/moved-out/docs`) as TypeScript. It uses the REST API, not the MCP server, so no MCP client is needed.
+  (Python, `crates/adapters/MAIN/codemode/adapters/context7/py`) as TypeScript. It uses the REST API, not the MCP server, so no MCP client is needed.
 - Endpoints (from the [API guide](https://github.com/upstash/context7/blob/master/docs/api-guide.mdx) and seen live): `GET https://context7.com/api/v2/libs/search?libraryName&query`
   gives `{"results":[{id,title,description,totalSnippets,versions,...}]}`; `GET /api/v2/context?libraryId&query[&version]` gives markdown text
   (`text/plain`). Errors are JSON `{"error","message"}`: `library_not_found` (404), `no_libraries_found` (404), `invalid_api_key` (401),
@@ -139,7 +139,7 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 | `ddg/fixture.html`, `ddg/anomaly.html` | Saved answer shape and bot-check page for the `ddg` parser tests. |
 | `license/spdx.json` | 740 licences and 86 exceptions from the SPDX list (CC0-1.0), 53,466 bytes; made by `license/build-data.ts`. |
 | `license/build-data.ts` | Rebuilds `spdx.json` from the SPDX `licenses.json` (offline, read only unless pointed at a file). |
-| `license/cases.json` | 37 questions with the expected answers of the Python `license` tool of mediactx (that code moved to `crates/adapters/mediactx/moved-out/license`, the comparison test still runs it). |
+| `license/cases.json` | 37 questions with the expected answers of the Python `license` tool of mediactx (the Python original is in `license/py`, the comparison test still runs it). |
 | `license/compare.json` | The Python answers to those 37 questions, 11,355 bytes; the test also runs the Python tool live when `python3` exists. |
 | `test/fake.ts` | Fake HTTP server on 127.0.0.1, one handler per adapter, every request logged. |
 | `test/direct.ts` | Test transport with the same rules as `src/omni.rs` (hosts, guard, auth, scrub) pointed at the fake. |

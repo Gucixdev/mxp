@@ -74,7 +74,7 @@ def test_license_moved_to_codemode(srv):
     assert "license" not in [t["name"] for t in srv.tools()]
     t, err = srv.call("license", {"q": "MIT"})
     assert err and "adapters.license" in t and "codemode" in t
-    assert (ROOT / "moved-out/license/mx/license.py").exists() and not (ROOT / "mx/license.py").exists()
+    assert not (ROOT / "mx/license.py").exists() and not (ROOT / "moved-out").exists()
 
 
 def test_docs_moved_to_codemode(srv):
@@ -82,7 +82,7 @@ def test_docs_moved_to_codemode(srv):
     assert "docs" not in [t["name"] for t in srv.tools()]
     t, err = srv.call("docs", {"lib": "tokio", "q": "spawn a task"})
     assert err and "adapters.context7" in t and "codemode" in t and "adapters.context7.docs(" in t
-    assert (ROOT / "moved-out/docs/mx/docs.py").exists() and not (ROOT / "mx/docs.py").exists()
+    assert not (ROOT / "mx/docs.py").exists()
 
 
 def test_errors_say_the_fix(srv):

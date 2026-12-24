@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent  # moved-out/docs, holds the package `mx` with docs.py
+ROOT = Path(__file__).resolve().parent.parent  # context7/py, holds the package `mx` with docs.py
 
 
 class Fake(BaseHTTPRequestHandler):

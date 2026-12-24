@@ -26,8 +26,8 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 | coderabbit | `adapters.coderabbit.get` | Read only, `/v1/` paths only (stricter than the old tool). |
 | jev | `adapters.jev.ask` | One POST to `/v1/systemone`; the request shape is from the Python code, not checked live. |
 | (new) web search | `adapters.websearch` | ddg (no key, scraping), searxng (self-hosted), brave (key). |
-| (moved) license | `adapters.license` | TypeScript port of the `license` tool of mediactx; the Python code is in `crates/adapters/mediactx/moved-out/license`. |
-| (moved) docs | `adapters.context7` | The `docs` tool of mediactx (Context7 library docs); the Python code is in `crates/adapters/mediactx/moved-out/docs`. |
+| (moved) license | `adapters.license` | TypeScript port of the `license` tool of mediactx; the Python original is in `crates/adapters/MAIN/codemode/adapters/license/py`. |
+| (moved) docs | `adapters.context7` | The `docs` tool of mediactx (Context7 library docs); the Python original is in `crates/adapters/MAIN/codemode/adapters/context7/py`. |
 | budget, stats, status | later | They need state that survives a run (a counter file or a codemode db table); a run is a fresh process. Each answer carries provider, model, tokens and tried providers instead. |
 | blender, gimp, krita, godot | dropped | They start local programs: they belong to the `dcc` adapter, not to an API library. |
 | video | dropped | Is `mediactx` / yt-dlp now. |

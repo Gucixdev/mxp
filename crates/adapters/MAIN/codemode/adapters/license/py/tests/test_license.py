@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parent.parent  # moved-out/license, holds the package `mx` with license.py
+ROOT = Path(__file__).resolve().parent.parent  # license/py, holds the package `mx` with license.py
 
 
 @pytest.fixture(scope="module")

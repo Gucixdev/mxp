@@ -3,8 +3,7 @@
 One server for reading and converting: documents, web pages and videos to Markdown,
 images (Pillow, and ImageMagick for svg, heic, avif, jxl, psd, pdf and more), video, 3D models, fonts and where to find
 free ones, OpenSCAD and Blender. Five tools. Software licences and library docs are not here any more: they are the
-codemode adapters `adapters.license` and `adapters.context7` (the Python code stays in `moved-out/license/` and
-`moved-out/docs/`, see below).
+codemode adapters `adapters.license` and `adapters.context7`; calling `license` or `docs` here returns a message that names them.
 
 **For everyone.** Ask the assistant to read a PDF, shrink a photo, turn an SVG logo
 into a padded PNG, find an installed font under the SIL Open Font License that has Polish letters, cut a clip or build a
@@ -124,12 +123,6 @@ Free and local. Library docs, the one lookup whose question leaves the machine, 
 - `bright` is `-evaluate Multiply` and `contrast` is `-brightness-contrast 0x((F-1)*100)`, an approximation of Pillow's
   contrast; `tests/test_magick.py` renders ten steps in both backends and allows 6 percent of the pixels to differ.
 
-## Licences
-
-The `license` tool is gone: it is the codemode adapter `adapters.license` (TypeScript, 10 tests). Calling `license` here returns
-a message that names it. The Python code (`license.py`, `spdx.tsv` with 740 licences, `exceptions.tsv` with 86) is kept in
-`moved-out/license/`, because the codemode test `adapters/license/adapter.test.ts` runs it and compares the answers.
-
 ## Files
 
 - `mediactx.py`: protocol loop and tool list. `python3 mediactx.py --manifest` prints `tools.json`, the manifest the
@@ -137,10 +130,6 @@ a message that names it. The Python code (`license.py`, `spdx.tsv` with 740 lice
 - `mx/`: one module per tool, plus `common.py` for shared helpers. New: `im.py` (ImageMagick: path checks, step to argument
   translation, `identify`, contact sheet), `fonts.py` (fontconfig search, name table reader, licence classes, FreeFont hint),
   `magick/policy.xml` (the ImageMagick security policy above).
-- `moved-out/docs/`: the library docs tool, moved and not deleted (now the codemode adapter `adapters.context7`): `mx/docs.py`, a
-  frozen `common.py`, its two tests and a README. Run its tests with `python3 -m pytest -q -p no:cacheprovider tests` in that folder.
-- `moved-out/license/`: the licence tool, moved and not deleted: `mx/license.py`, the two tables, a frozen `common.py`, its
-  two tests and a README. Run its tests with `python3 -m pytest -q -p no:cacheprovider tests` in that folder.
 - `tests/` and `check`: `./check` runs 116 tests (21 `fonts`, 79 ImageMagick, 16 the rest) with pytest
   through uv; it adds `fonttools` (MIT) to build the font fixtures. They drive the server over stdio with
   `tests/mcpclient.py` against a private media dir and HOME (uv keeps its real cache), with a fake yt-dlp and a fake
