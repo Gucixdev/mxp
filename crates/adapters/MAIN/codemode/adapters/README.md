@@ -63,8 +63,20 @@ bearer, header, query or basic key means the adapter works without it and the ho
 | `websearch` | `search({query, n?, backend?, site?, recency?})` with failover ddg, searxng, brave; `backends()` | none itself | none | none | 5 |
 | `models` | `ask(q, {model?, system?, task?, max?, max_tokens?, timeout_s?, tries?})` over groq, gemini, openrouter (`:free` models), sambanova, cerebras, nvidia in that order; `council`, `best`, `list`, `budget({limit?})`, `stats`, `research` (uses `websearch`); answer capped at 12,000 bytes (`max` 500 to 100,000) | the six hosts of the table (see the note above) | GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, CEREBRAS_API_KEY, NVIDIA_API_KEY (each optional: a provider without a key is skipped) | none | 23 |
 | `ddg`, `searxng`, `brave` | one backend each | html.duckduckgo.com, `$SEARXNG_URL`, api.search.brave.com | none, SEARXNG_URL, BRAVE_API_KEY | none | 5, 3, 3 |
+| `slack` | `search(query)`, `channels()`, `history(channel, {oldest, latest})`, `users()`, `post({channel, text, thread})` | slack.com | SLACK_TOKEN | post | 7 |
+| `gcal` | `calendars()`, `events({from, to, q, calendar})`, `get(id)`, `create({summary, start, end, attendees, notify})` | www.googleapis.com, oauth2.googleapis.com | GOOGLE_ACCESS_TOKEN or GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN | create | 7 |
+| `gdrive` | `search(query)`, `recent()`, `get(id)`, `read(id)` (Docs and Slides as text, Sheets as CSV, text files; binary files and folders refused) | www.googleapis.com, oauth2.googleapis.com | the same GOOGLE_* | none | 4 |
+| `gdocs` | `read(id)`, `create({title})`, `append({id, text})` | docs.googleapis.com, oauth2.googleapis.com | the same GOOGLE_* | create, append | 4 |
+| `gsheets` | `info(id)`, `read(id, range)`, `append`, `update` (values are stored as typed text, never evaluated as formulas) | sheets.googleapis.com, oauth2.googleapis.com | the same GOOGLE_* | append, update | 4 |
+| `mscal` | `events({from, to})`, `search(query)`, `get(id)`, `create({subject, start, end, attendees})` (Graph invites the attendees when it creates the event; the plan says so) | graph.microsoft.com, login.microsoftonline.com | MS_ACCESS_TOKEN or MS_CLIENT_ID, MS_CLIENT_SECRET, MS_REFRESH_TOKEN | create | 5 |
+| `onedrive` | `list({path})`, `search(query)`, `get(id)`, `upload({path, text, replace})` | graph.microsoft.com, login.microsoftonline.com | the same MS_* | upload | 5 |
 
-`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 99 Deno tests in the folder (76 before `models`), plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
+The seven rows from `slack` down share `svc.ts` (capped answers with the `[cut: ...]` footer, error messages with the wait on a 429,
+the missing-key and refused-refresh messages, the `privacy.ts` check of everything that leaves). Reads answer as short tab-separated
+lines, not JSON. A search text, a message or a cell that looks like a secret, a local path or an e-mail address is refused; so an
+address cannot be searched for, and attendees are the one place an address may appear (checked for shape).
+
+`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 150 Deno tests in the folder (114 before the seven service adapters), plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
 
 ### deepwiki: what it is and what was checked (2026-12-24)
 
@@ -165,7 +177,8 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 | `core.ts` | Shared transport: `Transport` (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `OmniError`, `plan()` for dry-runs; every adapter imports it. |
 | `web.ts` | Helpers of the web backends (query checks, tracking-parameter scrubbing, text decoding); written only when a search adapter is in the run. |
 | `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`, `models`) is in the run. |
-| `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, writes, licence line of every adapter. |
+| `svc.ts` | Shared by `slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive`: error mapping, answer cap, tab tables, key hints; written (with `privacy.ts`) only when one of them is in the run. |
+| `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, `enabled`, writes, licence line of every adapter. `enabled` is the dashboard switch (`adapters action=set`); an adapter that is switched off reads as `keyed: false`. |
 | `mod.ts` | `export * as <id>` per adapter; the host filters its lines per run, so it is also the list that `src/adapters.rs` must match (a cargo test compares them). |
 | `<id>/adapter.ts` | The adapter code. |
 | `<id>/adapter.json` | The manifest (fields above). |
@@ -187,9 +200,9 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 ```
 $ cd crates/adapters/MAIN/codemode
 $ deno test --no-lock --allow-net=127.0.0.1 --allow-read --allow-write --allow-run=python3 adapters/ omniapi/
-ok | 114 passed | 0 failed | 1 ignored
+ok | 150 passed | 0 failed | 1 ignored
 $ CARGO_TARGET_DIR=target-omni cargo test --offline -p codemode
-test result: ok. 27 passed; 0 failed
+test result: ok. 39 passed; 0 failed
 $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemode
 18/18 e2e checks passed
 ```
@@ -209,5 +222,11 @@ $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemod
   were not called, so the section split behind `contents(repo, topic)` (headings of the highest level) is checked against a
   guessed page format only.
 - `models`: tested on fake servers (23 Deno tests, one end-to-end check through the real sandbox, host and curl) and one anonymous read of the OpenRouter model list. No key was available, so no real `chat/completions` call, 429, `Retry-After` or `x-ratelimit-*` header was seen; those shapes come from the providers' docs. The free limits above are the docs of 2026-12-24 and change.
+- `slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive`: field names and limits come from the services' docs (read through Context7, 2026-12-24); tested against fake servers only, no account, token or real call. Things to know:
+  - Slack `search` uses `search.messages`, which needs a user token (xoxp); Slack points new apps to `assistant.search.context`. `history` is limited to 1 request a minute and 15 messages for apps that are not in the Marketplace and were created after 2025-05-29; Slack answers 200 with `ok: false`, the adapter turns that into one line.
+  - Google: the refresh token must have been consented for the scope of each adapter (Calendar, Drive, Docs, Sheets); a 403 names the scope. Token refresh happens on the host, as for `gmail`.
+  - Microsoft: the same for `Calendars.ReadWrite` and `Files.ReadWrite`.
+  - `onedrive` cannot read file content: Graph answers `/content` with a redirect to another host and the host does not follow redirects. `upload` takes text up to 200,000 characters (Graph's simple upload limit is 4 MB); the `conflictBehavior` values are from the docs and checked against the fake only.
+  - `gdrive` `read` exports Docs and Slides as text and Sheets as CSV (Drive caps an export at 10 MB); files over 4 MiB are refused.
 - `hosting` creates and removes only on Hetzner and DigitalOcean; Vultr and Linode are read only.
 - `coderabbit` is stricter than the old tool: only `GET /v1/...`.

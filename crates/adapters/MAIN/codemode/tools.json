@@ -1,6 +1,44 @@
 {
   "tools": [
     {
+      "description": "Adapters (`adapters.NAME` in a run) with an on/off switch each: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines) and action set (id, enabled=true|false). A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use}; `state` is ready, no key (key missing) or switched off (by you).",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "list (default) | set",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "as": {
+            "description": "For list: `json` gives {adapters, core, off}; default is text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "For set: true switches the adapter on, false off.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "For set: the adapter id (see list).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "name": "adapters"
+    },
+    {
       "description": "Run bash or TypeScript (Deno) in a bubblewrap sandbox: disk read-only, only cwd writable, no network unless net=true, secrets folders hidden. Bash is for the system (files, processes, pipes); TypeScript is for calling APIs with types: `tools.server.tool(args)` calls any gateway tool (see `types`), bash has `mx server.tool '{json}'`; check=true type-checks ts first. At most 200 tool calls a run; codemode.run is not callable from inside. Use `snippet` to run a saved one, `save_as` to keep a good one. Returns exit code, ms, stdout, stderr (cut at 16 KiB each).",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -164,13 +202,29 @@
       "name": "snippet"
     },
     {
-      "description": "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails.",
+      "description": "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails, and history: every bash command ever run through `run`, whole and newest first, with time, folder, exit code, duration and snippet name (q = substring or /regex/, limit, page, as=json). Secrets in a command are masked before it is stored; output is not stored.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "as": {
+            "description": "For history: `json` gives {entries, page, limit, next_page}; default is text.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "days": {
             "description": "Look back this many days (default 30).",
             "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "limit": {
+            "description": "For history: entries per page (default 50, at most 200).",
+            "format": "uint64",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -183,8 +237,24 @@
               "null"
             ]
           },
+          "page": {
+            "description": "For history: page, from 1 (default 1).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "q": {
+            "description": "For history: a case-insensitive substring of the command, snippet name or folder, or a regular expression written /like this/.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "view": {
-            "description": "heatmap | top | recent | fails",
+            "description": "heatmap | top | recent | fails | history (every bash command ever run, whole, newest first)",
             "type": "string"
           }
         },
@@ -194,6 +264,68 @@
         "type": "object"
       },
       "name": "stats"
+    },
+    {
+      "description": "Own tools: reusable TypeScript or bash files kept in a git repo of their own (MXP_TOOLS_DIR), one file per tool; the way to wrap an API or a local job once and call it from any run as `tools.own.NAME(args)` (ts) or `mx own.NAME '{json}'` (bash). Actions: save (name, lang, code with the header line, args for a test run that must exit 0; then it is committed, never pushed), run (name, args), list (query), get (name, version), history (name), delete (name; stays in git). The header `// mxp-tool: {\"about\":\"..\",\"net\":[\"host\"],\"tags\":\"..\"}` lists the only hosts a ts tool can reach (none by default); a bash tool has no network. The tool reads `args` (ts) or $ARGS (bash) and prints its result, JSON when it parses. An own tool cannot call another own tool.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "action": {
+            "description": "save | run | list | get | history | delete | set (name, enabled: the dashboard on/off switch of an own tool)",
+            "type": "string"
+          },
+          "args": {
+            "description": "save: `args` for the test run, which must exit 0 before the tool is stored and committed. run: the args of the call."
+          },
+          "code": {
+            "description": "save: the whole file; its first line is the header `// mxp-tool: {\"about\":\"...\",\"net\":[\"host\"],\"tags\":\"a,b\"}` (`#` in bash).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "description": "set: true switches the tool on, false off (a switched-off tool is refused by `run` and `tools.own.NAME`).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "lang": {
+            "description": "save: ts (default) or bash.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Tool name: a-z, 0-9, _ (starts with a letter).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "query": {
+            "description": "list: words; all must appear in name, about, tags or hosts.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "get: a commit id from `history` (default: the current file).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "name": "tool"
     },
     {
       "description": "TypeScript declarations (`declare const tools: {...}`) for the gateway's tools, made from their schemas. Read them before writing ts for `run`: `tools.server.tool(args)` is a call through the gateway and returns its text (or structured result). With run check=true Deno proves the code fits them.",

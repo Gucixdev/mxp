@@ -77,7 +77,8 @@ const OMNI_PRELUDE: &str = r#"(globalThis as any).omni=await import("./omniapi/m
 
 /// `adapters` is the adapter library (`adapters.gmail.search(...)`): a namespace of the adapters this run names; any other
 /// name is an error that says so instead of `undefined is not a function`.
-const ADAPTERS_PRELUDE: &str = r#"(globalThis as any).adapters=new Proxy(await import("./adapters/mod.ts"),{get:(t:any,k:any)=>{if(typeof k==="string"&&!(k in t)&&k!=="then")throw new Error("no adapter "+k+" in this run: write it as adapters."+k+" (a literal name) or it does not exist; adapters.list() names them");return t[k]}}); "#;
+/// `__OFF__` becomes the JSON list of the adapters switched off in the dashboard (src/switch.rs): naming one says so.
+const ADAPTERS_PRELUDE: &str = r#"(globalThis as any).adapters=new Proxy(await import("./adapters/mod.ts"),{get:(t:any,k:any)=>{if(typeof k==="string"&&__OFF__.includes(k))throw new Error("adapter "+k+" is switched off in the dashboard");if(typeof k==="string"&&!(k in t)&&k!=="then")throw new Error("no adapter "+k+" in this run: write it as adapters."+k+" (a literal name) or it does not exist; adapters.list() names them");return t[k]}}); "#;
 
 /// `mx server.tool '{"json":"args"}'`: prints the result (text, or JSON); fails with the tool's error.
 const BASH_PRELUDE: &str = r#"mx(){ local a=${2:-'{}'}; printf '{"op":"call","tool":"%s","args":%s}\n' "$1" "$a" | socat - "UNIX-CONNECT:$MX_SOCK" | jq -er 'if .ok then (.value|if type=="string" then . else tojson end) else (.error|halt_error(1)) end'; }; "#;
@@ -162,7 +163,8 @@ pub async fn run(s: Spec) -> Outcome {
                 // the declarations for `check` import the libraries, so they have to be there then too (all adapters)
                 let lib = (want_omni || check) && crate::omni::write_lib(&b.join("omniapi")).is_ok();
                 let ads = (want_ad || check) && crate::adapters::write_lib(&b.join("adapters"), &s.code, check).is_ok();
-                let full = format!("{TS_PRELUDE}{}{}{}", if want_omni && lib { OMNI_PRELUDE } else { "" }, if want_ad && ads { ADAPTERS_PRELUDE } else { "" }, s.code);
+                let ad_prelude = ADAPTERS_PRELUDE.replace("__OFF__", &crate::switch::off_json());
+                let full = format!("{TS_PRELUDE}{}{}{}", if want_omni && lib { OMNI_PRELUDE } else { "" }, if want_ad && ads { ad_prelude.as_str() } else { "" }, s.code);
                 let _ = std::fs::write(b.join("main.ts"), &full);
                 if let Some(d) = &s.dts {
                     let _ = std::fs::write(b.join("tools.d.ts"), d);

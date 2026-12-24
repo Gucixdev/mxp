@@ -1,0 +1,32 @@
+{
+  "id": "gsheets",
+  "about": "Google Sheets: info, read a range, append rows, update a range. Values are written RAW; writes are plans until confirm.",
+  "kind": "sheets",
+  "base": "https://sheets.googleapis.com/v4",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "access_env": "GOOGLE_ACCESS_TOKEN",
+    "client_id_env": "GOOGLE_CLIENT_ID",
+    "client_secret_env": "GOOGLE_CLIENT_SECRET",
+    "refresh_env": "GOOGLE_REFRESH_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "sheets.googleapis.com",
+    "oauth2.googleapis.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "append",
+    "update"
+  ],
+  "notes": "The token needs the spreadsheets scope. Values are sent RAW: =FORMULA text stays text. At most 200 rows and 5000 cells per call.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://developers.google.com/terms/api-services-user-data-policy"
+  }
+}

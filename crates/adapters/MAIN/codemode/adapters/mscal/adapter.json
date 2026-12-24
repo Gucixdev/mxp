@@ -1,0 +1,35 @@
+{
+  "id": "mscal",
+  "about": "Outlook calendar (Microsoft Graph): events, search, get, create. OAuth refresh on the host; create is a plan until confirm.",
+  "kind": "calendar",
+  "base": "https://graph.microsoft.com/v1.0/me",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    "access_env": "MS_ACCESS_TOKEN",
+    "client_id_env": "MS_CLIENT_ID",
+    "client_secret_env": "MS_CLIENT_SECRET",
+    "refresh_env": "MS_REFRESH_TOKEN",
+    "scope": "Calendars.ReadWrite offline_access"
+  },
+  "headers": {
+    "Prefer": "outlook.timezone=\"UTC\", outlook.body-content-type=\"text\""
+  },
+  "guard": true,
+  "hosts": [
+    "graph.microsoft.com",
+    "login.microsoftonline.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "create"
+  ],
+  "notes": "Default calendar only. The refresh token must have been consented for Calendars.ReadWrite. Graph invites attendees when an event is created.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://learn.microsoft.com/legal/microsoft-graph/"
+  }
+}

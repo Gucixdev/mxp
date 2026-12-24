@@ -297,6 +297,14 @@ impl Db {
         let _ = tx.commit();
     }
 
+    /// Every bash run in the table, oldest first. Only the first 60 characters of the code were ever stored (`first`).
+    pub fn old_bash_runs(&self) -> Vec<crate::history::OldRun> {
+        let c = self.c.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT ts,snippet,ms,exit,first FROM runs WHERE lang='bash' ORDER BY id") else { return Vec::new() };
+        let rows = st.query_map([], |r| Ok(crate::history::OldRun { ts: r.get(0)?, snippet: r.get(1)?, ms: r.get(2)?, exit: r.get(3)?, first: r.get(4)? }));
+        rows.map(|r| r.flatten().collect()).unwrap_or_default()
+    }
+
     pub fn stats(&self, view: &str, days: i64, of: Option<&str>) -> Result<String, String> {
         let c = self.c.lock().unwrap();
         let since = now() - days * 86400;
@@ -398,6 +406,9 @@ mod tests {
         let h = d.stats("heatmap", 30, Some("cmd:ls")).unwrap();
         assert!(h.contains("3 uses"), "{h}");
         assert!(d.stats("top", 30, None).unwrap().contains("ls"));
+        d.record_run("ts", "console.log(1)", None, 1, Some(0), true, 1);
+        let old = d.old_bash_runs();
+        assert_eq!((old.len(), old[0].snippet.as_deref(), old[0].exit), (3, Some("ls-big"), Some(1)), "bash runs only");
         assert!(d.delete_snippet("ls-big").is_ok() && d.get_snippet("ls-big").is_none());
     }
 

@@ -403,6 +403,10 @@ pub async fn http(cfg: &Cfg, req: &Value) -> Result<Value, String> {
             (n, table().iter().find(|r| s(r, "name") == n).ok_or_else(|| format!("unknown provider {n:?}"))?)
         }
     };
+    // the dashboard switch (src/switch.rs): an adapter that is off sends nothing, also when another adapter imports it
+    if req["adapter"].is_string() && crate::switch::off().contains(name) {
+        return Err(format!("adapter {name} is switched off in the dashboard"));
+    }
     let (path, method) = (s(req, "path"), req["method"].as_str().unwrap_or("GET").to_uppercase());
     if !path_ok(path) {
         return Err(format!("bad path {path:?} (starts with one /, no .., no ? or #: use `query`)"));

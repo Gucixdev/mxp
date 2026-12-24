@@ -26,9 +26,10 @@ export type ProviderInfo = {
   name: string; kind: string; keyed: boolean; keyless: boolean; local: boolean; paid: boolean; free_only: boolean;
   prefer: string[]; models: string[]; image?: string; stt?: string; tts?: { model: string; voice: string }; signup: string;
 };
-/** One adapter as the host sees it. `keys` are variable names; a value never appears here. */
+/** One adapter as the host sees it. `keys` are variable names; a value never appears here. `keyed` is false while the
+ * adapter is switched off in the dashboard (`enabled: false`), also when its key is set (`key_set`). */
 export type AdapterInfo = {
-  id: string; about: string; kind: string; hosts: string[]; keys: string[]; keyed: boolean; writes: string[]; uses: string[];
+  id: string; about: string; kind: string; hosts: string[]; keys: string[]; keyed: boolean; enabled?: boolean; key_set?: boolean; writes: string[]; uses: string[];
   license: { spdx: string; api_terms: string }; notes: string;
 };
 export type Transport = { http(r: Req | AReq): Promise<Res>; providers(): Promise<ProviderInfo[]>; adapters(): Promise<AdapterInfo[]> };

@@ -122,7 +122,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:24") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:32") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -132,7 +132,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":19') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":26') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -228,6 +228,59 @@ await t("omni_mail_search reads gmail through the oauth token that only the host
   const r = await tool({ action: "run", name: "omni_mail_search", args: { service: "gmail" } });
   ok(r.includes('"subject":"hello"') && !r.includes(GTOK), r);
   eq(f.sent("gmail")[0].headers.get("authorization"), "Bearer " + GTOK);
+});
+
+// ---- bash history and the dashboard switches (src/history.rs, src/switch.rs) ----
+const call = async (name: string, args: Record<string, unknown>): Promise<string> => {
+  const r = await rpc("tools/call", { name, arguments: args });
+  return (r.result?.content ?? []).map((c: any) => c.text).join("\n") || JSON.stringify(r.error);
+};
+const stateDir = `${home}/.local/state/mxp`;
+await t("history: a bash command is kept whole with its folder and exit code, a token in it never reaches the file", async () => {
+  const tok = ["ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("");
+  const long = "x".repeat(400);
+  await run(`echo hist-marker-one ${long}\nexit 3`, { lang: "bash" });
+  await run(`echo hist-marker-two token=${tok} >/dev/null`, { lang: "bash" });
+  const j = JSON.parse(await call("stats", { view: "history", q: "hist-marker", as: "json" }));
+  eq(j.entries.map((e: any) => e.exit), [0, 3], "newest first");
+  ok(j.entries[1].cmd.includes(long) && j.entries[1].cmd.endsWith("exit 3"), "the whole command, not cut");
+  eq(j.entries[1].cwd, await Deno.realPath(work));
+  const file = await Deno.readTextFile(`${stateDir}/history.jsonl`);
+  ok(!file.includes(tok), "the token is in the history file");
+  ok(j.entries[0].cmd.includes("token=***"), j.entries[0].cmd);
+  eq((await Deno.stat(`${stateDir}/history.jsonl`)).mode! & 0o777, 0o600);
+  const text = await call("stats", { view: "history", q: "/marker-(one|two)/", limit: 1 });
+  ok(text.includes("hist-marker-two") && !text.includes("hist-marker-one"), text);
+  eq(JSON.parse(await call("stats", { view: "history", q: "hist-marker", limit: 1, as: "json" })).next_page, 2);
+});
+await t("switches: an adapter that is off is not in the run and says so, the list shows state, core stays on", async () => {
+  ok((await call("adapters", { action: "set", id: "ddg", enabled: false })).includes("ddg: off"));
+  eq(JSON.parse(await Deno.readTextFile(`${stateDir}/adapters-off.json`)).off, ["ddg"]);
+  const r = await run(`try { await adapters.ddg.search({ query: "x" }); console.log("RAN"); } catch (e) { console.log("err: " + e.message); }
+    const l = await adapters.list(); console.log(JSON.stringify(l.filter((x) => ["ddg", "brave"].includes(x.id)).map((x) => [x.id, x.enabled, x.keyed])));
+    console.log("dirs:" + [...Deno.readDirSync(new URL("./adapters/", import.meta.url))].map((e) => e.name).filter((n) => n === "ddg").length);`);
+  ok(r.text.includes("err: adapter ddg is switched off in the dashboard") && !r.text.includes("RAN"), r.text);
+  ok(r.text.includes('["ddg",false,false]'), r.text);
+  const l = JSON.parse(await call("adapters", { action: "list", as: "json" }));
+  eq([l.off, l.adapters.find((a: any) => a.id === "ddg").state, l.adapters.find((a: any) => a.id === "brave").state], [["ddg"], "switched off", "no key"]);
+  ok((await call("adapters", { action: "set", id: "core", enabled: false })).includes("cannot be switched off"));
+  ok((await call("adapters", { action: "set", id: "nosuch", enabled: false })).includes("unknown adapter"));
+  // websearch still runs without ddg (it is a dependency of websearch): the other backend answers
+  const w = await run(`const b = await adapters.websearch.backends(); console.log(JSON.stringify(b.map((x) => [x.name, x.configured])));`);
+  ok(!w.text.includes('["ddg",true]'), "ddg is not configured while it is off: " + w.text);
+  ok((await call("adapters", { action: "set", id: "ddg", enabled: true })).includes("ddg: on"));
+  const on = await run(`const a = await adapters.websearch.search({ query: "rust async", n: 1 }); console.log(a.backend);`);
+  ok(on.text.includes("\nddg\n"), on.text);
+});
+await t("switches: an own tool that is off refuses to run (tools.own.NAME ends in the same store::run; this e2e has no gateway for it)", async () => {
+  ok((await call("tool", { action: "set", name: "omni_mail_search", enabled: false })).includes("omni_mail_search: off"));
+  ok((await call("tool", { action: "run", name: "omni_mail_search", args: { service: "gmail" } })).includes("own tool omni_mail_search is switched off in the dashboard"));
+  eq(JSON.parse(await call("adapters", { action: "list", as: "json" })).off, ["tool:omni_mail_search"]);
+  ok((await call("tool", { action: "set", name: "nosuch", enabled: false })).includes("unknown adapter or own tool"));
+  await call("tool", { action: "set", name: "omni_mail_search", enabled: true });
+  ok(!(await call("tool", { action: "run", name: "omni_mail_search", args: { service: "gmail" } })).includes("switched off"));
+  const used = JSON.parse(await Deno.readTextFile(`${stateDir}/last-use.json`));
+  ok(used["tool:omni_mail_search"] > 0 && used.ddg > 0, JSON.stringify(used));
 });
 
 // cold start: one call per run, a fresh sandbox and a fresh deno each time

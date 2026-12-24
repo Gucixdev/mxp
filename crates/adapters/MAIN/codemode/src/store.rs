@@ -115,7 +115,7 @@ fn file(name: &str) -> Result<String, String> {
     find(name).map(|f| format!("{name}.{}", f.1))
 }
 
-fn names() -> Vec<String> {
+pub fn names() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(dir()).into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str().and_then(|f| f.strip_suffix(".ts").or_else(|| f.strip_suffix(".sh"))).map(String::from)).collect();
     v.sort();
     v.dedup();
@@ -208,6 +208,11 @@ async fn run_code(lang: &str, code: &str, m: &Meta, args: Value, gw: Option<Arc<
 
 pub async fn run(name: &str, args: Value, gw: Option<Arc<bridge::Gateway>>, nested: bool) -> Result<Value, String> {
     let (code, lang) = find(name)?;
+    // the dashboard switch (src/switch.rs); `find` came first, so a name that does not exist still says so
+    if crate::switch::tool_off(name) {
+        return Err(format!("own tool {name} is switched off in the dashboard"));
+    }
+    crate::switch::touch(&[crate::switch::tool_key(name)], std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
     let m = meta(&code)?;
     run_code(lang, &code, &m, args, gw, nested).await
 }

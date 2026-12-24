@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
+regex = "1.13.2"
 rmcp = { version = "3.16.0", features = ["server", "macros", "transport-io"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = "1.2.3"

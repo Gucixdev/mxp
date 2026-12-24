@@ -18,6 +18,7 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 | research | `adapters.models.research` | `adapters.websearch.search`, then one `ask` over the snippets with `[n]` citations; if the search fails it asks alone and says so. The old search-grounded alternative stays: `omni.llm.ask({model: "perplexity"})`. |
 | gmail_search/read/draft/send | `adapters.gmail.*` | OAuth refresh happens on the host side. |
 | outlook_search/read/draft/send | `adapters.outlook.*` | Same. |
+| (new, no openapi tool) slack, Google calendar/drive/docs/sheets, Microsoft calendar/OneDrive | `adapters.slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive` | Reads first (search, list, read); writes are plans until `confirm: true`. Same Google and Microsoft variables as gmail and outlook; `SLACK_TOKEN`. Fake servers only. See `crates/adapters/MAIN/codemode/adapters/README.md`. |
 | obsidian_search/read/write | `adapters.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
 | notion_search/read/create | `adapters.notion.*` | |
 | hosting_plans/servers/create/delete | `adapters.hosting.*`, `adapters.hetzner` ... | Create and remove: Hetzner and DigitalOcean; Vultr and Linode read only. |
@@ -115,7 +116,9 @@ Every line of code is own code (author of openapi and MXP), MIT in MXP; nothing 
 |---|---|---|
 | llm (all rows) | own code, MIT | the URL in the row's `signup` field of `providers.json` |
 | gmail (adapter) | own code, MIT | https://developers.google.com/terms/api-services-user-data-policy |
-| outlook | own code, MIT | https://learn.microsoft.com/legal/microsoft-graph/ |
+| outlook, mscal, onedrive | own code, MIT | https://learn.microsoft.com/legal/microsoft-graph/ |
+| gcal, gdrive, gdocs, gsheets | own code, MIT | https://developers.google.com/terms/api-services-user-data-policy |
+| slack | own code, MIT | https://slack.com/terms-of-service/api |
 | notion | own code, MIT | https://developers.notion.com (terms linked there) |
 | obsidian | own code, MIT | none: reads and writes a folder |
 | hetzner, digitalocean, vultr, linode | own code, MIT | https://www.hetzner.com/legal/terms-and-conditions, https://www.digitalocean.com/legal/terms-of-service-agreement, https://www.vultr.com/legal/tos/, https://www.linode.com/legal-tos/ |

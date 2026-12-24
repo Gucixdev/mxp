@@ -1,0 +1,32 @@
+{
+  "id": "gdocs",
+  "about": "Google Docs: read as text, create, append. OAuth refresh on the host; writes are plans until confirm.",
+  "kind": "docs",
+  "base": "https://docs.googleapis.com/v1",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "access_env": "GOOGLE_ACCESS_TOKEN",
+    "client_id_env": "GOOGLE_CLIENT_ID",
+    "client_secret_env": "GOOGLE_CLIENT_SECRET",
+    "refresh_env": "GOOGLE_REFRESH_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "docs.googleapis.com",
+    "oauth2.googleapis.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "create",
+    "append"
+  ],
+  "notes": "The token needs the documents scope. append only adds text at the end; nothing is replaced or deleted.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://developers.google.com/terms/api-services-user-data-policy"
+  }
+}

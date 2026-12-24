@@ -1,0 +1,32 @@
+{
+  "id": "onedrive",
+  "about": "OneDrive (Microsoft Graph): list, search, get, upload a text file. OAuth refresh on the host; upload is a plan until confirm.",
+  "kind": "files",
+  "base": "https://graph.microsoft.com/v1.0/me/drive",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    "access_env": "MS_ACCESS_TOKEN",
+    "client_id_env": "MS_CLIENT_ID",
+    "client_secret_env": "MS_CLIENT_SECRET",
+    "refresh_env": "MS_REFRESH_TOKEN",
+    "scope": "Files.ReadWrite offline_access"
+  },
+  "guard": true,
+  "hosts": [
+    "graph.microsoft.com",
+    "login.microsoftonline.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "upload"
+  ],
+  "notes": "The refresh token must have been consented for Files.ReadWrite. File content is not read (Graph redirects to another host). upload fails on an existing file unless replace: true.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://learn.microsoft.com/legal/microsoft-graph/"
+  }
+}

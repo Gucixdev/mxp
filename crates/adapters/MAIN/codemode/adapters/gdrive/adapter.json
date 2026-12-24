@@ -1,0 +1,29 @@
+{
+  "id": "gdrive",
+  "about": "Google Drive, read only: search, recent, get, read as text. OAuth refresh on the host.",
+  "kind": "files",
+  "base": "https://www.googleapis.com/drive/v3",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "access_env": "GOOGLE_ACCESS_TOKEN",
+    "client_id_env": "GOOGLE_CLIENT_ID",
+    "client_secret_env": "GOOGLE_CLIENT_SECRET",
+    "refresh_env": "GOOGLE_REFRESH_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "www.googleapis.com",
+    "oauth2.googleapis.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [],
+  "notes": "The token needs drive.readonly. read: Docs and Slides as text, Sheets as CSV (first sheet), text files as they are; binary files are refused.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://developers.google.com/terms/api-services-user-data-policy"
+  }
+}

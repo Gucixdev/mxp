@@ -1,0 +1,31 @@
+{
+  "id": "gcal",
+  "about": "Google Calendar: calendars, events, get, create. OAuth refresh on the host; create is a plan until confirm.",
+  "kind": "calendar",
+  "base": "https://www.googleapis.com/calendar/v3",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "access_env": "GOOGLE_ACCESS_TOKEN",
+    "client_id_env": "GOOGLE_CLIENT_ID",
+    "client_secret_env": "GOOGLE_CLIENT_SECRET",
+    "refresh_env": "GOOGLE_REFRESH_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "www.googleapis.com",
+    "oauth2.googleapis.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "create"
+  ],
+  "notes": "The token needs the calendar scope. create tells attendees only with notify: true.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://developers.google.com/terms/api-services-user-data-policy"
+  }
+}

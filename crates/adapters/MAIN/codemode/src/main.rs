@@ -1,21 +1,24 @@
 //! codemode: run bash or TypeScript for the model in a sandbox, keep snippets, count what is used.
 //!
-//! Tools: `run`, `snippet`, `stats`. Everything is local: one SQLite file in the state dir.
+//! Tools: `run`, `types`, `snippet`, `tool`, `stats` (also the history of bash commands) and `adapters` (the on/off switches).
+//! Everything is local: one SQLite file, `history.jsonl` and `adapters-off.json` in the state dir.
 
 mod adapters;
 mod bridge;
 mod db;
 mod dts;
 mod exec;
+mod history;
 mod omni;
 mod store;
+mod switch;
 
 use std::sync::Arc;
 
 use rmcp::{ServiceExt, handler::server::wrapper::Parameters, model::{CallToolResult, ContentBlock}, tool, tool_handler, tool_router, transport::stdio, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Deserialize, JsonSchema)]
 struct RunArgs {
@@ -71,7 +74,7 @@ struct SnippetArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ToolArgs {
-    /// save | run | list | get | history | delete
+    /// save | run | list | get | history | delete | set (name, enabled: the dashboard on/off switch of an own tool)
     action: String,
     /// Tool name: a-z, 0-9, _ (starts with a letter).
     name: Option<String>,
@@ -85,21 +88,50 @@ struct ToolArgs {
     query: Option<String>,
     /// get: a commit id from `history` (default: the current file).
     version: Option<String>,
+    /// set: true switches the tool on, false off (a switched-off tool is refused by `run` and `tools.own.NAME`).
+    enabled: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 struct StatsArgs {
-    /// heatmap | top | recent | fails
+    /// heatmap | top | recent | fails | history (every bash command ever run, whole, newest first)
     view: String,
     /// Look back this many days (default 30).
     days: Option<i64>,
     /// For heatmap: "cmd:git" (one command), "snippet:name", or "ts" / "bash". Default: all runs.
     of: Option<String>,
+    /// For history: a case-insensitive substring of the command, snippet name or folder, or a regular expression written /like this/.
+    q: Option<String>,
+    /// For history: entries per page (default 50, at most 200).
+    limit: Option<u64>,
+    /// For history: page, from 1 (default 1).
+    page: Option<u64>,
+    /// For history: `json` gives {entries, page, limit, next_page}; default is text.
+    #[serde(rename = "as")]
+    format: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AdaptersArgs {
+    /// list (default) | set
+    action: Option<String>,
+    /// For set: the adapter id (see list).
+    id: Option<String>,
+    /// For set: true switches the adapter on, false off.
+    enabled: Option<bool>,
+    /// For list: `json` gives {adapters, core, off}; default is text.
+    #[serde(rename = "as")]
+    format: Option<String>,
 }
 
 #[derive(Clone)]
 struct Codemode {
     db: Arc<db::Db>,
+    hist: Arc<history::History>,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn text(s: String) -> CallToolResult {
@@ -148,6 +180,8 @@ impl Codemode {
         } else {
             None
         };
+        let started = now();
+        let cwd_used = std::fs::canonicalize(a.cwd.as_deref().unwrap_or(".")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| a.cwd.clone().unwrap_or_else(|| ".".into()));
         let spec = exec::Spec {
             bridge: br.as_ref().map(|b| b.dir.clone()),
             dts,
@@ -162,6 +196,12 @@ impl Codemode {
         let o = exec::run(spec).await;
         let ok = o.exit == Some(0);
         self.db.record_run(&lang, &code, snip.as_deref(), o.ms, o.exit, ok, o.out_total + o.err_total);
+        if lang == "ts" {
+            switch::touch(&adapters::named_in(&code).iter().map(|x| x.to_string()).collect::<Vec<_>>(), started);
+        }
+        if lang == "bash" {
+            self.hist.add(&history::Run { ts: started, cwd: &cwd_used, exit: o.exit, ms: o.ms, snippet: snip.as_deref(), timed_out: o.timed_out, cmd: &code });
+        }
         let mut head = match (o.timed_out, o.exit) {
             (true, _) => format!("timeout after {} s, killed", a.timeout_s.unwrap_or(30).clamp(1, 600)),
             (_, Some(c)) => format!("exit {c}  {} ms", o.ms),
@@ -246,6 +286,14 @@ impl Codemode {
             "get" => store::get(&name, a.version.as_deref()).await,
             "history" => store::history(&name).await,
             "delete" => store::delete(&name).await,
+            "set" => match a.enabled {
+                Some(on) => {
+                    let known: Vec<String> = store::names().iter().map(|n| switch::tool_key(n)).collect();
+                    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+                    switch::set(&known, &switch::tool_key(&name), on).map(|_| format!("{name}: {}; takes effect in the next call", if on { "on" } else { "off" }))
+                }
+                None => Err("set needs name and enabled (true or false)".into()),
+            },
             x => Err(format!("unknown action {x:?}")),
         };
         match r {
@@ -254,13 +302,66 @@ impl Codemode {
         }
     }
 
-    #[tool(description = "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails.")]
+    #[tool(description = "Usage of codemode: heatmap (weekday x hour of runs, or of one command `cmd:git`, or one snippet `snippet:name`), top (snippets, commands, slowest), recent, fails, and history: every bash command ever run through `run`, whole and newest first, with time, folder, exit code, duration and snippet name (q = substring or /regex/, limit, page, as=json). Secrets in a command are masked before it is stored; output is not stored.")]
     async fn stats(&self, Parameters(a): Parameters<StatsArgs>) -> CallToolResult {
+        if a.view == "history" {
+            let (limit, page) = (a.limit.unwrap_or(50).clamp(1, history::MAX_PAGE as u64) as usize, a.page.unwrap_or(1).max(1) as usize);
+            return match self.hist.query(a.q.as_deref().unwrap_or(""), limit, page) {
+                Ok((rows, more)) if a.format.as_deref() == Some("json") => text(json!({"entries": rows, "page": page, "limit": limit, "next_page": more.then_some(page + 1), "q": a.q.clone().unwrap_or_default()}).to_string()),
+                Ok((rows, more)) => text(history::render_text(&rows, page, more)),
+                Err(e) => fail(e),
+            };
+        }
         match self.db.stats(&a.view, a.days.unwrap_or(30).clamp(1, 3650), a.of.as_deref()) {
             Ok(s) => text(s),
             Err(e) => fail(e),
         }
     }
+
+    #[tool(description = "Adapters (`adapters.NAME` in a run) with an on/off switch each: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines) and action set (id, enabled=true|false). A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use}; `state` is ready, no key (key missing) or switched off (by you).")]
+    async fn adapters(&self, Parameters(a): Parameters<AdaptersArgs>) -> CallToolResult {
+        let known: Vec<&str> = adapters::all().iter().map(|x| x.id).collect();
+        match a.action.as_deref().unwrap_or("list") {
+            "list" => text(adapter_list(a.format.as_deref() == Some("json"))),
+            "set" => match (a.id.as_deref(), a.enabled) {
+                (Some(id), Some(on)) => match switch::set(&known, id, on) {
+                    Ok(_) => text(format!("{id}: {}; takes effect in the next run", if on { "on" } else { "off" })),
+                    Err(e) => fail(e),
+                },
+                _ => fail("set needs id and enabled (true or false)".into()),
+            },
+            x => fail(format!("unknown action {x:?}: list or set")),
+        }
+    }
+}
+
+/// The listing of the `adapters` tool: the host's own view of every adapter, with the switch.
+fn adapter_list(json_out: bool) -> String {
+    let rows = adapters::info(omni::cfg());
+    let rows: Vec<Value> = rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let writes = r["writes"].as_array().is_some_and(|w| !w.is_empty());
+            let mut tags = vec![r["kind"].as_str().unwrap_or("").to_string(), if writes { "writes".into() } else { "read only".into() }];
+            tags.push(if r["key_set"] == true { "key set".into() } else { "no key".into() });
+            if r["hosts"].as_array().is_some_and(|h| h.is_empty()) {
+                tags.push("no network".into());
+            }
+            let mut o = r.clone();
+            o["tags"] = json!(tags);
+            o
+        })
+        .collect();
+    if json_out {
+        return json!({"adapters": rows, "core": switch::CORE, "off": switch::off(), "last_use": switch::last_use()}).to_string();
+    }
+    let mut s = String::new();
+    for r in &rows {
+        s += &format!("{:<14} {:<3}  {}  {}\n", r["id"].as_str().unwrap_or(""), if r["enabled"] == true { "on" } else { "OFF" }, r["tags"].as_array().map(|t| t.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default(), r["about"].as_str().unwrap_or(""));
+    }
+    s + &format!("core ({}) is part of every run and cannot be switched off", switch::CORE.join(", "))
 }
 
 #[tool_handler(
@@ -277,6 +378,13 @@ async fn main() -> anyhow::Result<()> {
     });
     std::fs::create_dir_all(&dir)?;
     let db = Arc::new(db::Db::open(&dir.join("codemode.db"))?);
-    Codemode { db }.serve(stdio()).await?.waiting().await?;
+    switch::init(&dir);
+    let hist = Arc::new(history::History::new(&dir));
+    // runs from before the history file: copied once, read only (the old table keeps 60 characters, the gateway's audit 90)
+    let n = hist.import(&db.old_bash_runs(), &dir.join("audit.jsonl"));
+    if n > 0 {
+        eprintln!("codemode: history: imported {n} older bash runs (first lines only)");
+    }
+    Codemode { db, hist }.serve(stdio()).await?.waiting().await?;
     Ok(())
 }

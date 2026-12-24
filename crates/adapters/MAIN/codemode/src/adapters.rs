@@ -33,14 +33,14 @@ macro_rules! ad {
 
 type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 const RAW: &[Raw] = &[
-    ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
-    ad!("license", "spdx.json"), ad!("linode"), ad!("models", "providers.json"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
+    ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gcal"), ad!("gdocs"), ad!("gdrive"), ad!("gmail"), ad!("gsheets"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
+    ad!("license", "spdx.json"), ad!("linode"), ad!("models", "providers.json"), ad!("mscal"), ad!("notion"), ad!("obsidian"), ad!("onedrive"), ad!("outlook"), ad!("searxng"), ad!("slack"), ad!("vultr"), ad!("websearch"),
 ];
 
 /// Written for every run that names an adapter: the shared transport and `adapters.list()`.
 const ALWAYS: &[(&str, &str)] = &[("core.ts", include_str!("../adapters/core.ts")), ("list.ts", include_str!("../adapters/list.ts"))];
 /// Written when a selected adapter lists the name in its manifest `shared`.
-const SHARED: &[(&str, &str)] = &[("web.ts", include_str!("../adapters/web.ts")), ("privacy.ts", include_str!("../adapters/privacy.ts"))];
+const SHARED: &[(&str, &str)] = &[("web.ts", include_str!("../adapters/web.ts")), ("privacy.ts", include_str!("../adapters/privacy.ts")), ("svc.ts", include_str!("../adapters/svc.ts"))];
 const MOD: &str = include_str!("../adapters/mod.ts");
 
 pub fn all() -> &'static Vec<Adapter> {
@@ -87,8 +87,29 @@ pub fn key_names(m: &Value) -> Vec<String> {
     v
 }
 
-/// The op `omni.adapters`: every adapter, `keyed` when everything it needs on the host is set. No key, no address.
+/// The adapters a piece of code names as `adapters.ID` or `adapters["ID"]` (for the last-use time stamps).
+pub fn named_in(code: &str) -> Vec<&'static str> {
+    let ident = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    all()
+        .iter()
+        .filter(|a| {
+            let dot = format!("adapters.{}", a.id);
+            let dotted = code.match_indices(&dot).any(|(i, _)| !ident(code[i + dot.len()..].chars().next()));
+            dotted || code.contains(&format!("adapters[\"{}\"]", a.id)) || code.contains(&format!("adapters['{}']", a.id))
+        })
+        .map(|a| a.id)
+        .collect()
+}
+
+/// The op `omni.adapters`: every adapter, `keyed` when everything it needs on the host is set and it is switched on (a
+/// switched-off adapter reads as unconfigured, so `hosting` and `websearch` skip it). `enabled` is the dashboard switch,
+/// `key_set` the key alone. No key, no address.
 pub fn info(cfg: &Cfg) -> Value {
+    info_with(cfg, &crate::switch::off())
+}
+
+pub fn info_with(cfg: &Cfg, off: &std::collections::BTreeSet<String>) -> Value {
+    let used = crate::switch::last_use();
     Value::Array(
         all()
             .iter()
@@ -96,9 +117,12 @@ pub fn info(cfg: &Cfg) -> Value {
                 let m = &a.manifest;
                 let http = m["base"].is_string() || m["base_env"].is_string();
                 let row = rows().iter().find(|r| s(r, "name") == a.id);
+                let key_set = !http || row.is_some_and(|r| crate::omni::keyed(cfg, r));
+                let enabled = !off.contains(a.id);
                 json!({
                     "id": a.id, "about": m["about"], "kind": m["kind"], "hosts": m["hosts"], "keys": key_names(m),
-                    "keyed": !http || row.is_some_and(|r| crate::omni::keyed(cfg, r)),
+                    "keyed": key_set && enabled, "key_set": key_set, "enabled": enabled, "last_use": used.get(a.id),
+                    "state": if !enabled { "switched off" } else if !key_set { "no key" } else { "ready" },
                     "writes": m["writes"], "uses": m.get("uses").cloned().unwrap_or(json!([])), "license": m["license"], "notes": s(m, "notes"),
                 })
             })
@@ -117,12 +141,17 @@ fn dynamic(code: &str) -> bool {
 }
 
 /// The adapters a run needs: those whose id the code names, plus what they `uses`; all of them for a dynamic lookup or `all`.
+/// Switched-off adapters (see `switch`) are not asked for; one that an enabled adapter `uses` is still written (the code
+/// imports it) but is not in `mod.ts`, and the host refuses its HTTP calls.
+#[cfg(test)]
 pub fn select(code: &str, all_of_them: bool) -> Vec<&'static Adapter> {
+    select_off(code, all_of_them, &crate::switch::off())
+}
+
+pub fn select_off(code: &str, all_of_them: bool, off: &std::collections::BTreeSet<String>) -> Vec<&'static Adapter> {
     let every = all();
-    if all_of_them || dynamic(code) {
-        return every.iter().collect();
-    }
-    let mut want: HashSet<&str> = every.iter().filter(|a| code.contains(a.id)).map(|a| a.id).collect();
+    let named = all_of_them || dynamic(code);
+    let mut want: HashSet<&str> = every.iter().filter(|a| !off.contains(a.id) && (named || code.contains(a.id))).map(|a| a.id).collect();
     loop {
         let more: Vec<&str> = every.iter().filter(|a| want.contains(a.id)).flat_map(|a| a.manifest["uses"].as_array().into_iter().flatten().filter_map(Value::as_str)).filter(|u| !want.contains(u)).collect();
         if more.is_empty() {
@@ -133,9 +162,9 @@ pub fn select(code: &str, all_of_them: bool) -> Vec<&'static Adapter> {
     every.iter().filter(|a| want.contains(a.id)).collect()
 }
 
-/// `mod.ts` with only the selected adapters.
-fn mod_for(sel: &[&Adapter]) -> String {
-    let ids: HashSet<&str> = sel.iter().map(|a| a.id).collect();
+/// `mod.ts` with only the selected adapters that are switched on.
+fn mod_for(sel: &[&Adapter], off: &std::collections::BTreeSet<String>) -> String {
+    let ids: HashSet<&str> = sel.iter().map(|a| a.id).filter(|id| !off.contains(*id)).collect();
     MOD.lines()
         .filter(|l| match l.strip_prefix("export * as ") {
             Some(r) => r.split_whitespace().next().is_some_and(|id| ids.contains(id)),
@@ -153,11 +182,15 @@ pub fn write_core(dir: &Path) -> std::io::Result<()> {
 
 /// The files of a run: the shared transport, `list.ts`, a `mod.ts` of the selected adapters and each of them with its data.
 pub fn write_lib(dir: &Path, code: &str, all_of_them: bool) -> std::io::Result<()> {
+    write_lib_off(dir, code, all_of_them, &crate::switch::off())
+}
+
+pub fn write_lib_off(dir: &Path, code: &str, all_of_them: bool, off: &std::collections::BTreeSet<String>) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for (n, t) in ALWAYS {
         std::fs::write(dir.join(n), t)?;
     }
-    let sel = select(code, all_of_them);
+    let sel = select_off(code, all_of_them, off);
     let shared: HashSet<&str> = sel.iter().flat_map(|a| a.manifest["shared"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
     for (n, t) in SHARED.iter().filter(|(n, _)| shared.contains(n)) {
         std::fs::write(dir.join(n), t)?;
@@ -170,7 +203,7 @@ pub fn write_lib(dir: &Path, code: &str, all_of_them: bool) -> std::io::Result<(
             std::fs::write(d.join(n), t)?;
         }
     }
-    std::fs::write(dir.join("mod.ts"), mod_for(&sel))
+    std::fs::write(dir.join("mod.ts"), mod_for(&sel, off))
 }
 
 /// What is wrong with the manifests (empty when all is well). `providers` are the names of the model-provider table.
@@ -422,6 +455,21 @@ mod tests {
         assert_eq!((row["keyed"].clone(), row["keys"].clone(), row["hosts"].clone()), (json!(true), json!([]), json!([])));
     }
 
+    #[test]
+    fn the_service_adapters_bring_privacy_and_svc_and_name_their_hosts_and_keys() {
+        let d = std::env::temp_dir().join(format!("adapters-svc-{}", std::process::id()));
+        write_lib(&d, "await adapters.slack.search('q')", false).unwrap();
+        let mut got: Vec<String> = walk(&d).iter().map(|e| e.strip_prefix(&d).unwrap().to_string_lossy().into_owned()).collect();
+        got.sort();
+        assert_eq!(got, ["core.ts", "list.ts", "mod.ts", "privacy.ts", "slack/adapter.ts", "svc.ts"]);
+        let none = Cfg { fake: None, key: Box::new(|_| None) };
+        let rows = info(&none);
+        let hosts = |id: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap()["hosts"].clone();
+        assert_eq!(hosts("slack"), json!(["slack.com"]));
+        assert_eq!(hosts("gsheets"), json!(["sheets.googleapis.com", "oauth2.googleapis.com"]));
+        assert_eq!(hosts("onedrive"), json!(["graph.microsoft.com", "login.microsoftonline.com"]));
+    }
+
     fn walk(d: &Path) -> Vec<std::path::PathBuf> {
         let mut o = Vec::new();
         for e in std::fs::read_dir(d).unwrap().flatten() {
@@ -452,5 +500,35 @@ mod tests {
         assert_eq!(by("searxng")["keys"], json!(["SEARXNG_URL"]));
         assert_eq!(by("brave")["keyed"], false);
         assert!(by("gmail")["license"]["api_terms"].as_str().unwrap().starts_with("https://"));
+    }
+
+    #[test]
+    fn a_switched_off_adapter_is_not_in_the_run_and_reads_as_unconfigured() {
+        let off: std::collections::BTreeSet<String> = ["gmail", "brave"].iter().map(|x| x.to_string()).collect();
+        let ids = |code: &str, all_of_them: bool| select_off(code, all_of_them, &off).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids("adapters.gmail.search({}); adapters.notion.read()", false), ["notion"], "named but off: not written");
+        assert!(!ids("adapters[name].x()", false).contains(&"gmail"), "a dynamic lookup does not bring it back");
+        assert!(!ids("", true).contains(&"gmail"));
+        // websearch uses brave: the code is written so that the import resolves, but mod.ts does not export it
+        assert_eq!(ids("adapters.websearch.search()", false), ["brave", "ddg", "searxng", "websearch"]);
+        let d = std::env::temp_dir().join(format!("adapters-off-{}", std::process::id()));
+        write_lib_off(&d, "adapters.websearch.search(); adapters.gmail.search()", false, &off).unwrap();
+        assert!(d.join("brave/adapter.ts").is_file() && !d.join("gmail").exists());
+        let m = std::fs::read_to_string(d.join("mod.ts")).unwrap();
+        assert!(m.contains("export * as websearch") && m.contains("export * as ddg") && !m.contains("./brave/") && !m.contains("./gmail/") && m.contains("export { list }"), "{m}");
+        // the list: enabled false, and keyed false even with the key set
+        let cfg = Cfg { fake: None, key: Box::new(|k| (k == "BRAVE_API_KEY" || k == "GOOGLE_ACCESS_TOKEN").then(|| "x".to_string())) };
+        let rows = info_with(&cfg, &off);
+        let by = |n: &str| rows.as_array().unwrap().iter().find(|r| r["id"] == n).unwrap().clone();
+        assert_eq!((by("brave")["enabled"].clone(), by("brave")["key_set"].clone(), by("brave")["keyed"].clone()), (json!(false), json!(true), json!(false)));
+        assert_eq!((by("gmail")["enabled"].clone(), by("gmail")["keyed"].clone()), (json!(false), json!(false)));
+        assert_eq!((by("ddg")["enabled"].clone(), by("ddg")["keyed"].clone()), (json!(true), json!(true)));
+        assert_eq!(by("brave")["state"], "switched off", "off by you, not for a missing key");
+        assert_eq!(by("gmail")["state"], "switched off");
+        let on = info_with(&cfg, &Default::default());
+        let st = |n: &str| on.as_array().unwrap().iter().find(|r| r["id"] == n).unwrap()["state"].clone();
+        assert_eq!((st("brave"), st("ddg"), st("notion")), (json!("ready"), json!("ready"), json!("no key")), "a missing key is its own reason");
+        assert_eq!(named_in("adapters.ddg.search(); adapters['brave'].x; adapters.hostingx; const adapters_ddg = 1"), ["brave", "ddg"]);
+        assert_eq!(on.as_array().unwrap().iter().find(|r| r["id"] == "brave").unwrap()["keyed"], json!(true));
     }
 }

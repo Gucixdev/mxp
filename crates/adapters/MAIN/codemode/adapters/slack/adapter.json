@@ -1,0 +1,26 @@
+{
+  "id": "slack",
+  "about": "Slack: search, channels, history, users, post. Capped text answers; post is a plan until confirm.",
+  "kind": "chat",
+  "base": "https://slack.com/api",
+  "auth": {
+    "t": "bearer",
+    "env": "SLACK_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "slack.com"
+  ],
+  "shared": [
+    "privacy.ts",
+    "svc.ts"
+  ],
+  "writes": [
+    "post"
+  ],
+  "notes": "search needs a user token (xoxp, search:read); the rest works with a bot token. Outgoing text is checked for secrets, paths, e-mail addresses.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://slack.com/terms-of-service/api"
+  }
+}

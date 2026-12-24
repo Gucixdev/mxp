@@ -186,6 +186,7 @@ name = "codemode"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "regex",
  "rmcp",
  "rusqlite",
  "schemars",
