@@ -95,6 +95,8 @@ Cost of the gateway itself, measured on a 12-core machine: the idle daemon holds
 workers; 12 workers meant 14 threads), each client session another 6 MB, and the four tools take 1,704 bytes of
 `tools/list`. A warm call adds about 5 ms over the server's own time; 16 parallel calls to one server ran at 206 calls/s,
 the limit of that server, not of the daemon.
+A call whose arguments do not fit the tool comes back with the tool's signature behind the error, so the next try
+needs no `describe`.
 
 ```toml
 [rest]

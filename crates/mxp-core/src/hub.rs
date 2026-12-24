@@ -359,7 +359,23 @@ impl Hub {
         };
         self.note_call(id, who, s, t, &what, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()), &shown);
         self.stats.record(Row { ts: now(), server: s.into(), tool: t.into(), ms, ok, bytes });
-        out
+        if ok {
+            return out;
+        }
+        let sig = || self.catalog.read().unwrap().find(s, t).and_then(|e| e.tool.as_ref().map(|x| crate::catalog::signature(&e.name, x)));
+        match out {
+            Err(e) if bad_params(&e) => Err(with_signature(&e, sig())),
+            Ok(mut v) => {
+                let first = v.get_mut("content").and_then(|c| c.get_mut(0)).and_then(|c| c.get_mut("text"));
+                if let Some(Value::String(text)) = first {
+                    if bad_params(text) {
+                        *text = with_signature(text, sig());
+                    }
+                }
+                Ok(v)
+            }
+            other => other,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -620,4 +636,37 @@ fn disk_stamp(servers: &[crate::config::ServerCfg]) -> u64 {
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// A reply that says the arguments did not fit the tool (JSON-RPC invalid params, serde field errors).
+fn bad_params(text: &str) -> bool {
+    if text.contains("(code -32602)") {
+        return !text.contains("not found");
+    }
+    ["deserialize parameters", "missing field", "unknown field", "invalid type", "invalid value"].iter().any(|p| text.contains(p))
+}
+
+/// The error with the tool's signature behind it, so the next call needs no `describe`.
+fn with_signature(text: &str, sig: Option<String>) -> String {
+    match sig {
+        Some(s) => format!("{text} | expects: {s}"),
+        None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrong_argument_error_carries_the_signature() {
+        let sig = || Some("sql(query: string)".to_string());
+        for e in ["failed to deserialize parameters: missing field `query`", "graphify.sql: bad (code -32602) [req 3]", "unknown field `q`, expected `query`", "invalid type: string \"5\", expected u64"] {
+            assert!(bad_params(e), "{e}");
+            assert!(with_signature(e, sig()).ends_with("expects: sql(query: string)"), "{e}");
+        }
+        assert!(!bad_params("graphify has no tool \"sqll\"; similar: graphify.sql"));
+        assert!(!bad_params("timed out after 30s"));
+        assert_eq!(with_signature("failed to deserialize parameters: x", None), "failed to deserialize parameters: x");
+    }
 }
