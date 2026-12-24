@@ -17,7 +17,6 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 | Item | Status | Notes |
 |---|---|---|
 | Cross-use of tools | ready | Trusted servers already get `MXP_REST` and `MXP_TOKEN`; only codemode uses them. Plan: small `mxp-client` crate extracted from the codemode bridge, nesting depth limit (about 4) and refusal of calls to the caller's own server in `mxp-core`, caller name in the audit row, then a shared result shape (`file:line`, symbol ids). First pair to prove it: forge to graphify. |
-| `bstruct` | waiting | User: key for the whole project. Typed, versioned, indexed skills, playbooks, hooks, evals loaded lazily. Recommended v1: find, get, put, rate; run later. Not designed. |
 | mem0 replaces harness memory | waiting | Kinds fact / experience / note are done. The hook `crates/adapters/MAIN/mem0/hooks/recall.sh` (SessionStart and PostToolUseFailure on Bash) is written and tested on simulated input; it is NOT wired into the client settings until the user says yes. |
 | `omniapi` (was `openapi`) in TypeScript | waiting | User decision: rename to `omniapi` and port to TypeScript as a library of codemode, for fewer errors and no 3.5 s Python cold start. Needs: per-script host allowlist in codemode (own tools have it), API keys kept outside the sandbox. Touches the folder `crates/adapters/openapi`, the `openapi` entry of the live `servers.toml` and the separate repo; the repo rename on GitHub is not part of it unless asked. Long term: 1000+ providers (shops, dropshipping, Shopify, email, SaaS LLM, image and video generation). |
 | graphify to llmwiki seed | ready | DeepWiki-style pages from the code graph, as a codemode snippet: one page per folder with links to symbols. llmwiki is empty today. |
@@ -32,6 +31,7 @@ Status words: `running` (an agent is on it), `ready` (can start now), `waiting` 
 | Dashboard in a real browser | ready | Overview, Sessions, Audit and the graph widget were not looked at in a real browser; the widget's retry with a smaller `n` is untested. Separate Firefox profile only, never the user's own window. |
 | forge: GitLens extras | later | Inline blame view and heatmap, commit graph widget, branch compare, worktrees, reflog. Not covered: Gitea, Bitbucket, Gerrit, org-wide issue search, merge/rebase/reset, rerun CI, pagination past 100. GitLab only tested on a fake server. |
 | external: clean frees RAM, more modules | later | `clean` is designed for fake homes and temp dirs only; metadata-only rule for every `sys` report. |
+| `bstruct` | later | Does not exist yet, not even a design (user, 2026-12-24). Idea: typed, versioned, indexed skills, playbooks, hooks, evals loaded lazily; v1 would be find, get, put, rate. |
 | codemode `score` as its own tool | waiting | Today `snippet action=score\|rate`. User decision pending. |
 | Lazy loading in mediactx and openapi | later | mediactx starts in 317 ms, openapi in 3,549 ms (Python, cold). |
 | MXP cleaner for its own data | later | Audit database, spill files, with protect rules. |
