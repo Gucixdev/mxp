@@ -179,8 +179,8 @@ static SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// One run of a tool's code in its own sandbox, with only its own hosts reachable. `nested` tools may not call `own.*`.
 async fn run_code(lang: &str, code: &str, m: &Meta, args: Value, gw: Option<Arc<bridge::Gateway>>, nested: bool) -> Result<Value, String> {
-    let uses = if lang == "ts" { code.contains("tools.") || code.contains("tools[") } else { code.contains("mx ") };
-    let br = if uses && gw.is_some() { Some(bridge::Bridge::start(gw, !nested).map_err(|e| format!("bridge: {e}"))?) } else { None };
+    let uses = if lang == "ts" { code.contains("tools.") || code.contains("tools[") || crate::omni::mentioned(code) } else { code.contains("mx ") };
+    let br = if uses { Some(bridge::Bridge::start(gw, !nested).map_err(|e| format!("bridge: {e}"))?) } else { None };
     let cwd = std::env::temp_dir().join(format!("mxp-tool-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&cwd).map_err(|e| e.to_string())?;
     let o = exec::run(exec::Spec {

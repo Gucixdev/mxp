@@ -6,6 +6,7 @@ mod bridge;
 mod db;
 mod dts;
 mod exec;
+mod omni;
 mod store;
 
 use std::sync::Arc;
@@ -124,7 +125,7 @@ impl Codemode {
         }
         // the bridge is only made when the code can use it: `tools.x.y()` in ts, `mx x.y` in bash
         let check = a.check.unwrap_or(false) && lang == "ts";
-        let uses = if lang == "ts" { code.contains("tools.") || code.contains("tools[") } else { code.contains("mx ") };
+        let uses = if lang == "ts" { code.contains("tools.") || code.contains("tools[") || omni::mentioned(&code) } else { code.contains("mx ") };
         let gw = bridge::Gateway::from_env();
         let mut dts = None;
         if check {

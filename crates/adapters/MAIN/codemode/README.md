@@ -55,13 +55,22 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
 - One run may make 200 gateway calls. `codemode.run` and `codemode.tool` cannot be called from inside a run, and a
   tool cannot call another tool.
 - A tool run takes 60 s at most; its output is cut at 16 KiB.
-- Tools get no environment variables, so a tool cannot read an API key.
+- Tools get no environment variables, so a tool cannot read an API key; `omni.*` calls ask the host, which adds it.
 - Rebuilding codemode from inside a `codemode.run` kills that run (the gateway reloads the binary). Build into another
   target dir and swap the file.
 - Data: snippets and stats in `codemode.db` (`~/.local/state/mxp`), tools in `~/.local/share/mxp/codemode/tools`
   (override: `MXP_TOOLS_DIR`).
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
-  the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools. `cargo test -p codemode` runs 7 tests.
+  the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
+  omniapi (bridge ops `omni.http`, `omni.providers`). `cargo test -p codemode` runs 14 tests.
+
+## omniapi
+
+A script that mentions `omni` gets the TypeScript library in `omniapi/` (LLM providers with failover, Gmail, Outlook,
+Obsidian, Notion, media, hosting, REST services) as a global: `await omni.llm.ask({prompt: "ping"})`. The keys stay
+on the host: `src/omni.rs` reads them (environment, `~/.secrets`, `~/.config/openapi/keys.env`; both files are masked
+inside the sandbox), adds them to the request and calls `curl`. One call through `codemode.run` took 37 ms
+(median of 7, local fake server) against 3,549 ms for the Python server. See [omniapi/README.md](omniapi/README.md).
 
 ## Dashboard widget
 

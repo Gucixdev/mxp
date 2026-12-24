@@ -134,6 +134,13 @@ async fn serve(c: UnixStream, gw: Option<Arc<Gateway>>, calls: Arc<AtomicUsize>,
 
 async fn answer(line: &str, gwa: &Option<Arc<Gateway>>, calls: &AtomicUsize, allow_own: bool) -> Result<Value, String> {
     let req: Value = serde_json::from_str(line).map_err(|e| format!("bad request: {e}"))?;
+    // omniapi needs no gateway: the keys stay on this side, the sandbox only gets the answer
+    if let Some(o) = req["op"].as_str().filter(|o| o.starts_with("omni.")) {
+        if calls.fetch_add(1, Ordering::Relaxed) >= MAX_CALLS {
+            return Err(format!("more than {MAX_CALLS} tool calls in one run"));
+        }
+        return crate::omni::op(o, &req).await;
+    }
     let gw = gwa.as_deref().ok_or("no gateway: codemode was not started by mxp (MXP_REST is not set)")?;
     let tool = req["tool"].as_str().unwrap_or("");
     if let Some(n) = tool.strip_prefix("own.") {

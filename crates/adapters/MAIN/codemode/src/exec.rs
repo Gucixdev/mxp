@@ -37,7 +37,7 @@ pub struct Outcome {
 }
 
 /// Folders and files under $HOME that are hidden inside the sandbox. Extra ones: MXP_MASK=a:b (relative to $HOME).
-const MASK: &[&str] = &[".ssh", ".gnupg", ".aws", ".config/gcloud", ".config/gh", ".docker", ".netrc", ".claude/.credentials.json", ".local/share/keyrings", ".password-store", ".config/rclone", ".local/state/mxp/rest.json"];
+const MASK: &[&str] = &[".ssh", ".gnupg", ".aws", ".config/gcloud", ".config/gh", ".docker", ".netrc", ".claude/.credentials.json", ".local/share/keyrings", ".password-store", ".config/rclone", ".local/state/mxp/rest.json", ".secrets", ".config/openapi"];
 
 fn which(cmd: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(cmd)).find(|f| f.is_file()))
@@ -70,7 +70,10 @@ fn shown(v: Vec<u8>, total: usize) -> String {
 
 /// Runs first, on the first line of the user's code, so that line numbers in errors stay right.
 /// `tools.server.tool(args)` is one call through the bridge: the text of the result, or its structured content.
-const TS_PRELUDE: &str = r#"const __mx=async(o:unknown)=>{const c=await Deno.connect({transport:"unix",path:Deno.env.get("MX_SOCK")??""});await c.write(new TextEncoder().encode(JSON.stringify(o)+"\n"));let s="";const b=new Uint8Array(65536),d=new TextDecoder();for(;;){const n=await c.read(b);if(n===null)break;s+=d.decode(b.subarray(0,n),{stream:true});if(s.includes("\n"))break}c.close();const r=JSON.parse(s);if(!r.ok)throw new Error(r.error);return r.value};(globalThis as any).tools=new Proxy({},{get:(_,s:string)=>new Proxy({},{get:(_,t:string)=>(a:unknown={})=>__mx({op:"call",tool:s+"."+t,args:a})})});(globalThis as any).args=JSON.parse(Deno.env.get("ARGS")??"null"); "#;
+const TS_PRELUDE: &str = r#"const __mx=async(o:unknown)=>{const c=await Deno.connect({transport:"unix",path:Deno.env.get("MX_SOCK")??""});await c.write(new TextEncoder().encode(JSON.stringify(o)+"\n"));let s="";const b=new Uint8Array(65536),d=new TextDecoder();for(;;){const n=await c.read(b);if(n===null)break;s+=d.decode(b.subarray(0,n),{stream:true});if(s.includes("\n"))break}c.close();const r=JSON.parse(s);if(!r.ok)throw new Error(r.error);return r.value};(globalThis as any).tools=new Proxy({},{get:(_,s:string)=>new Proxy({},{get:(_,t:string)=>(a:unknown={})=>__mx({op:"call",tool:s+"."+t,args:a})})});(globalThis as any).__mx=__mx;(globalThis as any).args=JSON.parse(Deno.env.get("ARGS")??"null"); "#;
+
+/// `omni` is the omniapi library (`omni.llm.ask(...)`); the files were written next to main.ts just before.
+const OMNI_PRELUDE: &str = r#"(globalThis as any).omni=await import("./omniapi/mod.ts"); "#;
 
 /// `mx server.tool '{"json":"args"}'`: prints the result (text, or JSON); fails with the tool's error.
 const BASH_PRELUDE: &str = r#"mx(){ local a=${2:-'{}'}; printf '{"op":"call","tool":"%s","args":%s}\n' "$1" "$a" | socat - "UNIX-CONNECT:$MX_SOCK" | jq -er 'if .ok then (.value|if type=="string" then . else tojson end) else (.error|halt_error(1)) end'; }; "#;
@@ -135,6 +138,10 @@ pub async fn run(s: Spec) -> Outcome {
         match &s.bridge {
             Some(b) => {
                 // a file, so that Deno can check it against tools.d.ts
+                let mentioned = crate::omni::mentioned(&s.code);
+                // the declarations for `check` import the library, so it has to be there then too
+                let lib = (mentioned || s.dts.is_some()) && crate::omni::write_lib(&b.join("omniapi")).is_ok();
+                let full = if mentioned && lib { format!("{TS_PRELUDE}{OMNI_PRELUDE}{}", s.code) } else { full };
                 let _ = std::fs::write(b.join("main.ts"), &full);
                 if let Some(d) = &s.dts {
                     let _ = std::fs::write(b.join("tools.d.ts"), d);
