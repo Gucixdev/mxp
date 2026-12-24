@@ -56,17 +56,40 @@ repeated first for `experience`. A hook can call it with the first line of an er
 [experience x3] cargo lock timeout cargo build in codemode died after 500 s; run it with run_in_background
 ```
 
-`hooks/recall.sh` is that hook: on `SessionStart` it prints the five most repeated experiences (plain stdout goes into
-the context), on `PostToolUseFailure` it searches with the words of the first two error lines and returns the hits as
-`additionalContext`. It prints nothing when nothing matches or the binary is missing. It needs `jq`, passes `shellcheck`,
-and is not wired anywhere: to use it, add it to `~/.claude/settings.json` yourself.
+Two hooks live in `hooks/`. Neither is wired anywhere: add them to the settings of your CLI yourself.
+
+**`hooks/recall.sh [QUERY]`, session start, standing rules.** Claude Code reads only its own memory at session start;
+this hook makes it read mem0 as well. It calls `mem0.search` through the running daemon (`POST /v1/call` on
+127.0.0.1, port and token taken from `rest.json` in the state dir, the same file the gateway uses; the token goes to
+`curl` through stdin, so it is not in the process list and is never printed) with `agent_id` `mxp-dev`, `kind` `note`,
+`top_k` 8 and `brief`, and prints one plain line per hit (`- name: description`), at most 3000 bytes, cut at a line
+end. QUERY defaults to the name of the current folder; the example below passes `user rule`, which finds the
+`user-rule-*` notes (the query `mxp` finds one of the four). Without a daemon, `jq` or `curl`, with a wrong token or a
+reply it cannot read, it prints nothing and exits 0: a hook must never block a session. Settings: `MXP_RECALL_AGENT`,
+`MXP_RECALL_KIND` (empty = all kinds), `MXP_RECALL_TOP`, `MXP_RECALL_CAP`, `MXP_STATE`.
+
+**`hooks/recall-error.sh`, errors.** Needs the `mem0` binary and `jq`, no daemon. On `SessionStart` it prints the five
+most repeated experiences; on `PostToolUseFailure` it searches with the words of the first two error lines and returns
+the hits as `additionalContext`.
+
+Settings snippet for `~/.claude/settings.json` (text only, nothing here edits it; replace `/path/to/mxp`):
 
 ```json
 {"hooks": {
-  "SessionStart":       [{"hooks": [{"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall.sh"}]}],
-  "PostToolUseFailure": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall.sh"}]}]
+  "SessionStart": [{"hooks": [
+    {"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall.sh 'user rule'"}]}],
+  "PostToolUseFailure": [{"matcher": "Bash", "hooks": [
+    {"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall-error.sh"}]}]
 }}
 ```
+
+`hooks/test-recall.sh` is a plain bash test (no bats): it starts a fake daemon (python3 `http.server` on a random
+loopback port), stops it by pid, and runs 15 checks: output cap (2977 of 3000 bytes with 100 hits, whole last line;
+485 of 500 with `MXP_RECALL_CAP=500`), daemon down (no output, exit 0, under 1 s), wrong token (HTTP 401), no or broken
+`rest.json`, a reply wrapped in `content[0].text`, and that the token appears on neither stdout nor stderr. One run of
+`recall.sh` against the fake daemon takes 16 ms (mean of 10), 2 ms when there is no `rest.json`. Both scripts and the
+test pass `shellcheck`. Not tested: a live daemon (the codemode sandbox hides `rest.json` and has no network, so the
+real reply shape of `/v1/call` is handled for three forms and not confirmed against the live daemon).
 
 Measured on 3000 experiences (random words, one run): `recall` with a query 6 to 9 ms including process start, an index
 listing 4 ms, a query with no hit 3 ms; adding 3000 through MCP took 12.4 s (4 ms each).

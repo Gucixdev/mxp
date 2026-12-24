@@ -225,4 +225,6 @@ rule to lint-code table are in the [graphify README](crates/adapters/MAIN/graphi
 ## Roadmap
 
 Open work with priorities (P0 to P3), status and sources: [docs/ROADMAP.md](docs/ROADMAP.md). What the git server
-(`forge`, becoming `gitforge`) must have, with its own P0 to P3 list: [docs/GITFORGE.md](docs/GITFORGE.md).
+(`forge`, becoming `gitforge`) must have, with its own P0 to P3 list: [docs/GITFORGE.md](docs/GITFORGE.md). How skills,
+techniques and memory are kept once and exported to Claude Code, Codex, Kimi Code CLI and Qwen Code (a design, nothing
+in it is built): [docs/SHARED-SKILLS.md](docs/SHARED-SKILLS.md).
