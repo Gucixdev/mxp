@@ -189,3 +189,87 @@ fn find_near_a_file_prefers_the_symbol_that_file_uses() {
     assert!(first("one/use.py").starts_with("one/"), "{}", first("one/use.py"));
     assert!(first("two/use.py").starts_with("two/"), "{}", first("two/use.py"));
 }
+
+/// folders that never import each other: the module level of `flow` has no edge, and the view came back empty
+#[test]
+fn flow_json_without_focus_still_draws_a_project_of_independent_folders() {
+    let files: Vec<(String, String)> = (0..8)
+        .flat_map(|d| (0..9).map(move |i| (format!("pkg{d}/m{i}.py"), format!("from m{} import f{}\n\ndef f{i}():\n    return 1\n", (i + 1) % 9, (i + 1) % 9))))
+        .collect();
+    let refs: Vec<(&str, &str)> = files.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let root = project("flowmany", &refs);
+    let j: serde_json::Value = serde_json::from_str(&crate::api::map(root.to_str(), Some("flow.json"), None, None).unwrap()).unwrap();
+    assert!(!j["nodes"].as_array().unwrap().is_empty(), "no nodes: {j}");
+    assert!(!j["edges"].as_array().unwrap().is_empty(), "no edges: {j}");
+}
+
+/// every build folder is skipped, whatever the suffix, and .gitignore still applies
+#[test]
+fn folders_named_target_or_target_dash_are_not_indexed() {
+    let root = project(
+        "skiptarget",
+        &[
+            ("src/a.py", "def a():\n    return 1\n"),
+            ("target/t0.py", "def t0():\n    return 1\n"),
+            ("target-lint/t1.py", "def t1():\n    return 1\n"),
+            ("target-lint-fast/t2.py", "def t2():\n    return 1\n"),
+            ("target-dev/sub/t3.py", "def t3():\n    return 1\n"),
+            ("targets/keep.py", "def keep():\n    return 1\n"),
+            ("targetish/keep2.py", "def keep2():\n    return 1\n"),
+            ("gen/out.py", "def out():\n    return 1\n"),
+            (".gitignore", "gen/\n"),
+        ],
+    );
+    let mut got: Vec<String> = rows(&root, "SELECT path FROM files WHERE path LIKE '%.py'").into_iter().map(|r| r[0].clone()).collect();
+    got.sort();
+    assert_eq!(got, ["src/a.py", "targetish/keep2.py", "targets/keep.py"], "{got:?}");
+}
+
+/// several callers index the same new project at once: none may fail, and the shard is whole afterwards
+#[test]
+fn concurrent_first_index_calls_all_succeed() {
+    let files: Vec<(String, String)> = (0..40).map(|i| (format!("d{}/f{i}.py", i % 5), format!("def f{i}():\n    return {i}\n"))).collect();
+    let root = scratch().join("concurrent");
+    for (p, s) in &files {
+        let f = root.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, s).unwrap();
+    }
+    let hs: Vec<_> = (0..4)
+        .map(|_| {
+            let r = root.clone();
+            std::thread::spawn(move || index::index(&r, false).map(|s| s.files).map_err(|e| e.to_string()))
+        })
+        .collect();
+    for h in hs {
+        assert_eq!(h.join().unwrap(), Ok(40));
+    }
+    assert_eq!(rows(&root, "SELECT count(*) FROM files")[0][0], "40");
+    // and a tool call after the storm works
+    assert!(crate::tools::t_overview(root.to_str()).unwrap().contains("40 files"));
+}
+
+/// a caller that finds the shard being written serves the last index, or says that indexing is in progress; it never fails with a lock error
+#[test]
+fn a_busy_shard_is_read_as_it_is_or_reported_as_in_progress() {
+    let root = project("busyshard", &[("a.py", "def a():\n    return 1\n")]);
+    std::fs::write(root.join("b.py"), "def b():\n    return 2\n").unwrap();
+    let held = store::lock_shard(&root, std::time::Duration::ZERO).unwrap().expect("lock is free");
+    assert!(index::index_wait(&root, false, std::time::Duration::from_millis(150)).unwrap().is_none());
+    std::thread::sleep(std::time::Duration::from_secs(6)); // past the 5 s freshness window
+    let sh = crate::tools::open_waiting(root.to_str(), std::time::Duration::from_millis(150)).unwrap();
+    // b.py is new, but the holder owns the refresh: the old index is read
+    assert_eq!(crate::tools::rows(&sh.c, "SELECT count(*) FROM files", &[]).unwrap()[0][0], "1");
+    drop(sh);
+    drop(held);
+
+    // never indexed and busy: a clear message, after the wait
+    let fresh = scratch().join("neverindexed");
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(fresh.join("x.py"), "def x():\n    return 1\n").unwrap();
+    let held = store::lock_shard(&fresh, std::time::Duration::ZERO).unwrap().expect("lock is free");
+    let e = crate::tools::open_waiting(fresh.to_str(), std::time::Duration::from_millis(150)).err().expect("busy").to_string();
+    assert!(e.contains("being indexed") && !e.contains("locked"), "{e}");
+    drop(held);
+    assert!(crate::tools::open_waiting(fresh.to_str(), std::time::Duration::from_millis(150)).is_ok());
+}

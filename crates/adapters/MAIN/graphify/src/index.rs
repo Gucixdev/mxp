@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use rayon::prelude::*;
@@ -15,6 +15,12 @@ use crate::store;
 
 const MAX_FILE: u64 = 1 << 20;
 pub(crate) const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "__pycache__", ".venv", "venv", "graphify-out", ".cache", "dist", "vendor", "third_party"];
+
+/// `target` and every `target-*` (target-lint, target-dev, ...) are build folders, whatever a repo calls its own;
+/// a project's `.gitignore` is applied on top by the walker.
+pub(crate) fn skip_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name) || name.starts_with("target-")
+}
 
 #[derive(Default, Debug)]
 pub struct Stats {
@@ -56,7 +62,7 @@ fn list(root: &Path) -> Vec<(String, PathBuf, Lang, i64, u64)> {
     let w = ignore::WalkBuilder::new(root)
         .hidden(false)
         .require_git(false)
-        .filter_entry(|e| !e.file_type().is_some_and(|t| t.is_dir()) || !SKIP_DIRS.contains(&e.file_name().to_string_lossy().as_ref()))
+        .filter_entry(|e| e.depth() == 0 || !e.file_type().is_some_and(|t| t.is_dir()) || !skip_dir(&e.file_name().to_string_lossy()))
         .build();
     for e in w.flatten() {
         if !e.file_type().is_some_and(|t| t.is_file()) {
@@ -95,7 +101,21 @@ fn shebang(p: &Path) -> Option<Lang> {
     Lang::from_shebang(&buf[..n])
 }
 
+/// Index and wait for another process that is indexing the same project (up to ten minutes), then refresh on top of its work.
 pub fn index(root: &Path, force: bool) -> Result<Stats> {
+    match index_wait(root, force, Duration::from_secs(600))? {
+        Some(s) => Ok(s),
+        None => anyhow::bail!("{} is still being indexed by another process; try again in a minute", root.display()),
+    }
+}
+
+/// Like `index`, but gives up with None when the shard's write lock stays taken for `wait`.
+pub fn index_wait(root: &Path, force: bool, wait: Duration) -> Result<Option<Stats>> {
+    let Some(_lock) = store::lock_shard(root, wait)? else { return Ok(None) };
+    index_locked(root, force).map(Some)
+}
+
+fn index_locked(root: &Path, force: bool) -> Result<Stats> {
     let t0 = Instant::now();
     let trace = std::env::var_os("MXP_GRAPH_TRACE").is_some();
     let lap = |what: &str| if trace { eprintln!("{:>7} ms  {what}", t0.elapsed().as_millis()) };

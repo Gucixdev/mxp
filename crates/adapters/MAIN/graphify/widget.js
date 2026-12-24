@@ -1,8 +1,9 @@
 // graphify widget: a graph view of the code (files as nodes, like an Obsidian graph), plus overview, architecture, flow, search, SQL and module diagram.
 // Pure JS and canvas, no library, no network; runs in the dashboard's sandboxed frame and `own.call` reaches only this server's tools.
 // Links: #w-graphify/PROJECT opens that project; #w-graphify/PROJECT|TAB|TEXT opens a tab, TEXT is the search or the SQL (own.arg).
-// Gotcha: the tools answer in text for a model, so the graph is read with `sql`, paged because one answer is cut at about 6000 characters
-// (see sqlAll). Drawing stays under CAP nodes: above that folders are drawn as nodes and a click zooms into one, like `flow focus`.
+// Gotcha: the tools answer in text for a model. The file graph is read with `sql`, paged because one answer is cut at about 6000 characters
+// (see sqlAll); the symbol graph comes from `map view=graph.json`, already ranked and cut, in structuredContent because the gateway cuts long
+// text (see graphJson). Drawing stays under CAP nodes: above that folders are drawn as nodes and a click zooms into one, like `flow focus`.
 // Everything is wrapped in a function because the frame's own script already owns some top-level names.
 (() => {
 "use strict";
@@ -257,7 +258,7 @@ async function sqlAll(q, perPage = 1000) {
   for (let off = 0, page = 0; page < 80; page++) {
     let r;
     // the first call of a project indexes it, and a call made meanwhile can get "database is locked": wait and ask again
-    for (let t = 0; t < 8; t++) { r = await call("sql", { q: `${q} LIMIT ${perPage} OFFSET ${off}`, n: perPage }); if (!(r.isError && /locked|busy/i.test(r.text))) break; await new Promise((k) => setTimeout(k, 1500 * (t + 1))); }
+    for (let t = 0; t < 8; t++) { r = await call("sql", { q: `${q} LIMIT ${perPage} OFFSET ${off}`, n: perPage, chars: 20000 }); if (!(r.isError && /locked|busy/i.test(r.text))) break; await new Promise((k) => setTimeout(k, 1500 * (t + 1))); }
     if (r.isError) throw new Error(r.text);
     const ls = r.text.split("\n"); ls.shift(); let more = false, got = 0;
     for (const l of ls) { if (!l) continue; if (l.startsWith("(")) { more = more || /rows shown/.test(l); continue; } out.push(l.split("\t")); got++; }
@@ -301,23 +302,26 @@ function build(D, scope) {
   return { list, links, cut, depth: dIn };
 }
 
-// ids of the symbols around one symbol (callers and callees, `depth` hops) or of one whole file, as SQL; then the nodes and edges between them
-const SKIP = "('file','note','cite','impl','mod','heading','section')";
-async function symbolData(where) {
-  const rows = (await sqlAll(`SELECT n.id,n.name,n.kind,n.line,f.path FROM nodes n JOIN files f ON f.id=n.file_id WHERE n.kind NOT IN ${SKIP} AND (${where}) ORDER BY n.id`)).slice(0, CAP);
-  const ids = rows.map((r) => r[0]), set = new Set(ids);
-  const ed = ids.length ? (await sqlAll(`SELECT src,dst,kind,conf FROM edges WHERE kind<>'imports' AND src IN (${ids.join(",")}) AND dst IN (${ids.join(",")}) ORDER BY src,dst`)).filter((e) => set.has(e[0]) && set.has(e[1])) : [];
-  return { rows, ed };
+// The symbols around a file, a folder or one symbol (`depth` hops), ranked by links and cut to `n` on the server: `map view=graph.json`.
+// The answer is in structuredContent. An older graphify answers in text, which the gateway cuts past its limit: ask again for fewer nodes.
+async function graphJson(args) {
+  let n = args.n || CAP;
+  for (let t = 0; t < 8; t++) {
+    const r = await call("map", { view: "graph.json", ...args, n });
+    if (r.isError) { if (/locked|busy|being indexed/i.test(r.text)) { await new Promise((k) => setTimeout(k, 1500 * (t + 1))); continue; } throw new Error(r.text); }
+    const j = r.raw && r.raw.structuredContent;
+    if (j) return j;
+    const m = /\[cut: (\d+) of (\d+) bytes shown/.exec(r.text);
+    if (m) { n = Math.max(20, Math.floor(n * (+m[1] / +m[2]) * 0.8)); continue; }
+    return JSON.parse(r.text);
+  }
+  throw new Error("the graph is still being indexed: try again in a minute");
 }
-const symGraphData = ({ rows, ed }, core) => ({
-  nodes: rows.map(([id, name, kind, line, path]) => ({ id: "s" + id, sid: id, sym: 1, kind: "sym", group: path, label: name, tip: `${kind} ${name}  ${path}:${line}`, core: id === core, path })),
-  links: ed.map(([s, t, kind, conf]) => ({ a: "s" + s, b: "s" + t, kind, weak: conf === "name" || conf === "ambiguous" })),
+const symGraphData = (j, core) => ({
+  nodes: j.nodes.map((x) => ({ id: "s" + x.id, sid: String(x.id), sym: 1, kind: "sym", group: x.file, label: x.name, tip: `${x.kind} ${x.name}  ${x.file}:${x.line}`, core: String(x.id) === String(core), path: x.file })),
+  links: j.edges.map((e) => ({ a: "s" + e.s, b: "s" + e.t, kind: e.kind, weak: e.conf === "name" || e.conf === "ambiguous" })),
 });
-function around(id, depth) {
-  const lv = (dir, prev) => (dir === "in" ? `SELECT src FROM edges WHERE kind<>'imports' AND dst IN (${prev})` : `SELECT dst FROM edges WHERE kind<>'imports' AND src IN (${prev})`);
-  const parts = [`n.id=${id}`]; for (const dir of ["in", "out"]) { let prev = String(id); for (let d = 0; d < depth; d++) { prev = lv(dir, prev); parts.push(`n.id IN (${prev})`); } }
-  return parts.join(" OR ");
-}
+const cutNote = (j) => (j.cut && j.cut.nodes ? `; ${j.cut.nodes} least linked left out` : "");
 const legendOf = (api, into, names) => { into.textContent = ""; for (const gr of api.groups().slice(0, 24)) { const sw = el("span", { style: `display:inline-flex;gap:.3em;align-items:center;cursor:pointer;${gr.hidden ? "opacity:.35" : ""}`, title: "Click to hide or show this group" }, el("span", { style: `width:10px;height:10px;border-radius:50%;background:${gr.key === "?" ? C.cold : groupColour(gr.i)}` }), el("span", { textContent: `${names(gr.key)} (${gr.n})` })); sw.onclick = () => { gr.hidden = !gr.hidden; api.hide(gr.key, gr.hidden); sw.style.opacity = gr.hidden ? 0.35 : 1; }; into.append(sw); } if (api.groups().length > 24) into.append(note("+ " + (api.groups().length - 24) + " more groups")); };
 
 function graphTab(v) {
@@ -392,10 +396,9 @@ function graphTab(v) {
   async function symbolGraph(n) {
     hint("reading the symbols of " + n.path + "…");
     try {
-      const inF = `SELECT id FROM nodes WHERE file_id=${n.fid}`;
-      const d = await symbolData(`n.file_id=${n.fid} OR n.id IN (SELECT dst FROM edges WHERE src IN (${inF}) AND kind<>'imports') OR n.id IN (SELECT src FROM edges WHERE dst IN (${inF}) AND kind<>'imports')`);
-      const g = symGraphData(d, null); api.setData(g.nodes, g.links);
-      crumbs.textContent = ""; crumbs.append(el("button", { className: "a", textContent: "← files", onclick: () => paint() }), el("span", { textContent: `  symbols of ${n.path} and what they call or are called by: ${g.nodes.length} nodes, ${g.links.length} links; dashed = matched by name only` }));
+      const j = await graphJson({ focus: n.path, n: CAP });
+      const g = symGraphData(j, null); api.setData(g.nodes, g.links);
+      crumbs.textContent = ""; crumbs.append(el("button", { className: "a", textContent: "← files", onclick: () => paint() }), el("span", { textContent: `  symbols of ${n.path} and what they call or are called by: ${g.nodes.length} nodes, ${g.links.length} links${cutNote(j)}; dashed = matched by name only` }));
       side.textContent = ""; side.append(note("Click a symbol to read it. Colour = the file it lives in."));
       legendOf(api, legend, (k) => k);
     } catch (e) { hint(e.message); }
@@ -509,9 +512,9 @@ function localGraph(box, id) {
   let api = null;
   const load = async () => {
     try {
-      const d = await symbolData(around(id, +depth.value)), g = symGraphData(d, id);
+      const j = await graphJson({ focus: String(id), depth: +depth.value, n: CAP }), g = symGraphData(j, id);
       if (!api) { api = Graph(host, { h: 320, mini: true, onSelect: (n) => { if (n) info.textContent = n.tip; } }); if (cur) cur.destroy(); cur = api; }
-      api.setData(g.nodes, g.links); info.textContent = `${g.nodes.length} symbols, ${g.links.length} calls; ring = this symbol, dashed = matched by name only`;
+      api.setData(g.nodes, g.links); info.textContent = `${g.nodes.length} symbols, ${g.links.length} links${cutNote(j)}; ring = this symbol, dashed = matched by name only`;
     } catch (e) { info.textContent = e.message; }
   };
   depth.onchange = load; load();

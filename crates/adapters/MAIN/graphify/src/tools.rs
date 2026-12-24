@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, ToSql};
@@ -65,6 +66,11 @@ pub struct Shard {
 /// A project argument is a folder (indexed on first use, refreshed when older than 5 s) or the name of
 /// a project indexed before. With none given and exactly one project known, that one.
 pub fn open(project: Option<&str>) -> Result<Shard> {
+    open_waiting(project, Duration::from_secs(25))
+}
+
+/// `open`, where a project that was never indexed waits `first` for another call that is indexing it.
+pub(crate) fn open_waiting(project: Option<&str>, first: Duration) -> Result<Shard> {
     let root: PathBuf = match project.map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) if Path::new(p).is_dir() => Path::new(p).canonicalize()?,
         Some(p) => {
@@ -86,10 +92,13 @@ pub fn open(project: Option<&str>) -> Result<Shard> {
         }
     };
     let db = store::shard_path(&root);
-    let fresh = db.exists()
-        && store::open_ro(&db).ok().and_then(|c| c.query_row("SELECT v FROM meta WHERE k='indexed_at'", [], |r| r.get::<_, String>(0)).ok()).and_then(|v| v.parse::<i64>().ok()).is_some_and(|t| index::now() - t <= 5);
-    if !fresh && root.is_dir() {
-        index::index(&root, false)?;
+    let seen = store::indexed_at(&db);
+    if !seen.is_some_and(|t| index::now() - t <= 5) && root.is_dir() {
+        // another call may be indexing this project right now: a shard that was indexed before is read as it is, a new one is waited for
+        let wait = if seen.is_some() { Duration::ZERO } else { first };
+        if index::index_wait(&root, false, wait)?.is_none() && seen.is_none() {
+            bail!("{} is being indexed by another call and is not ready yet; ask again in a minute", root.display());
+        }
     }
     Ok(Shard { root, c: store::open_ro(&db)? })
 }

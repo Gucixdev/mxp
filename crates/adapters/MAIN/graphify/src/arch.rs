@@ -9,7 +9,7 @@ use anyhow::{Result, bail};
 use rusqlite::Connection;
 use serde_json::json;
 
-use crate::index::SKIP_DIRS;
+use crate::index::skip_dir;
 use crate::tools::{one, open, pick, rows};
 
 pub(crate) struct F {
@@ -228,7 +228,7 @@ pub(crate) fn find_manifests(root: &Path) -> Vec<Manifest> {
             let p = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
             if p.is_dir() {
-                if depth < 4 && !SKIP_DIRS.contains(&name.as_str()) && !name.starts_with('.') {
+                if depth < 4 && !skip_dir(&name) && !name.starts_with('.') {
                     stack.push((p, depth + 1));
                 }
                 continue;
@@ -553,7 +553,8 @@ fn label(s: &str) -> String {
 }
 
 /// How files and folders feed each other, like gitdiagram. `focus` = a path prefix (file level inside it, outside
-/// folders collapsed); without it a small project is shown per file and a big one per folder. `format` = "mermaid"
+/// folders collapsed); without it a small project is shown per file and a big one per folder (per file again when no
+/// two folders use each other). `format` = "mermaid"
 /// (default) or "json" (nodes with layer, edges with weight; for the dashboard).
 pub fn t_flow(project: Option<&str>, focus: Option<&str>, format: Option<&str>) -> Result<String> {
     let sh = open(project)?;
@@ -571,7 +572,8 @@ pub fn t_flow(project: Option<&str>, focus: Option<&str>, format: Option<&str>) 
         File(usize),
         Mod(usize),
     }
-    let file_level = focus.is_some() || g.files.len() <= 45;
+    // folders that never use each other leave the module level without one edge, and so without one node: draw files then
+    let file_level = focus.is_some() || g.files.len() <= 45 || m.edges.is_empty();
     let node_of = |i: usize| -> Option<N> {
         match focus {
             Some(f) if g.files[i].path.starts_with(f) => Some(N::File(i)),

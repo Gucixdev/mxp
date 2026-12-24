@@ -8,7 +8,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use crate::arch::find_manifests;
-use crate::index::SKIP_DIRS;
+use crate::index::skip_dir;
 use crate::tools::{open, rows};
 
 const SYSTEM: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TERM", "LANG", "TMPDIR", "TMP", "TEMP", "EDITOR", "VISUAL", "TZ", "HOSTNAME", "DISPLAY", "WAYLAND_DISPLAY", "COLORTERM", "NO_COLOR", "CI", "NODE_ENV", "RUST_LOG", "RUST_BACKTRACE", "DEBUG"];
@@ -23,7 +23,7 @@ const READS: &[&str] = &[
 const PY_ALIAS: &[(&str, &str)] = &[("pillow", "pil"), ("pyyaml", "yaml"), ("opencv_python", "cv2"), ("scikit_learn", "sklearn"), ("beautifulsoup4", "bs4"), ("python_dateutil", "dateutil"), ("pyjwt", "jwt"), ("protobuf", "google"), ("attrs", "attr"), ("python_dotenv", "dotenv"), ("pymupdf", "fitz")];
 
 fn skip(name: &str) -> bool {
-    SKIP_DIRS.contains(&name) || name.starts_with('.')
+    skip_dir(name) || name.starts_with('.')
 }
 
 /// Files of interest up to four levels down: (relative path, name).

@@ -10,6 +10,7 @@ mod check;
 mod deps;
 mod extra;
 mod extract;
+mod graph;
 mod history;
 mod rules;
 mod index;
@@ -84,6 +85,11 @@ struct MapArgs {
     #[serde(alias = "limit")]
     n: Option<usize>,
     project: Option<String>,
+    /// Only for view=graph.json (the dashboard); left out of the schema to keep the tool list small.
+    #[schemars(skip)]
+    depth: Option<usize>,
+    #[schemars(skip)]
+    kinds: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -94,6 +100,8 @@ struct SqlArgs {
     /// Max rows, default 40.
     #[serde(alias = "limit")]
     n: Option<usize>,
+    /// Max reply chars.
+    chars: Option<usize>,
     project: Option<String>,
 }
 
@@ -126,6 +134,23 @@ fn out(r: anyhow::Result<String>) -> CallToolResult {
     }
 }
 
+/// The graph for the dashboard goes in `structuredContent`: the gateway cuts a long text block at 24 KB, which breaks JSON,
+/// and leaves structured content alone. The text is one line, so nothing big is written to the gateway's blob folder.
+fn graph_out(r: anyhow::Result<String>) -> CallToolResult {
+    match r {
+        Ok(s) => match serde_json::from_str::<serde_json::Value>(&s) {
+            Ok(v) => {
+                let note = format!("graph.json: {} nodes, {} edges, in structuredContent ({} bytes)", v["nodes"].as_array().map_or(0, Vec::len), v["edges"].as_array().map_or(0, Vec::len), s.len());
+                let mut r = CallToolResult::success(vec![ContentBlock::text(note)]);
+                r.structured_content = Some(v);
+                r
+            }
+            Err(_) => out(Ok(s)),
+        },
+        e => out(e),
+    }
+}
+
 #[tool_router]
 impl Graphify {
     #[tool(description = "Find symbols by name, ranked. Use instead of grep.")]
@@ -142,11 +167,12 @@ impl Graphify {
     }
     #[tool(description = "Project overview. Start here on an unknown project.")]
     async fn map(&self, Parameters(a): Parameters<MapArgs>) -> CallToolResult {
-        out(api::map(a.project.as_deref(), a.view.as_deref(), a.focus.as_deref(), a.n))
+        let r = api::map_with(a.project.as_deref(), a.view.as_deref(), a.focus.as_deref(), a.n, a.depth, a.kinds.as_deref());
+        if a.view.as_deref().map(str::trim) == Some("graph.json") { graph_out(r) } else { out(r) }
     }
     #[tool(description = "Read-only SQL over the code graph; empty q prints the schema.")]
     async fn sql(&self, Parameters(a): Parameters<SqlArgs>) -> CallToolResult {
-        out(api::sql(a.project.as_deref(), a.q.as_deref(), a.n))
+        out(api::sql(a.project.as_deref(), a.q.as_deref(), a.n, a.chars))
     }
     #[tool(description = "Git time: commits that touched target, target at an older commit, or what changed between two.")]
     async fn history(&self, Parameters(a): Parameters<HistoryArgs>) -> CallToolResult {
@@ -183,10 +209,21 @@ fn cli(args: &[String]) -> anyhow::Result<String> {
     match need(0, "command")? {
         "show" => api::show(project, r(0, "target")?, rest.get(1).and_then(|x| x.parse().ok())),
         "links" => api::links(project, r(0, "target")?, rest.iter().find_map(|x| x.strip_prefix("to=")), rest.iter().find_map(|x| x.strip_prefix("dir=")), rest.iter().find_map(|x| x.strip_prefix("depth=")).and_then(|x| x.parse().ok())),
-        "map" => api::map(project, rest.first().copied(), rest.get(1).copied(), rest.get(2).and_then(|x| x.parse().ok())),
+        "map" => {
+            // depth=2 and kinds=fn,method may come after the view, for view=graph.json
+            let pos: Vec<&str> = rest.iter().copied().filter(|x| !x.starts_with("depth=") && !x.starts_with("kinds=")).collect();
+            api::map_with(
+                project,
+                pos.first().copied(),
+                pos.get(1).copied(),
+                pos.get(2).and_then(|x| x.parse().ok()),
+                rest.iter().find_map(|x| x.strip_prefix("depth=")).and_then(|x| x.parse().ok()),
+                rest.iter().find_map(|x| x.strip_prefix("kinds=")),
+            )
+        }
         "history" => api::hist(project, rest.iter().find(|x| !x.contains('=')).copied(), rest.iter().find_map(|x| x.strip_prefix("from=")), rest.iter().find_map(|x| x.strip_prefix("to="))),
         "index" => tools::t_index(r(0, "path")?, rest.contains(&"--force")),
-        "sql" => tools::t_sql(project, r(0, "query")?, rest.get(1).and_then(|x| x.parse().ok()), None),
+        "sql" => tools::t_sql(project, r(0, "query")?, rest.get(1).and_then(|x| x.parse().ok()), rest.get(2).and_then(|x| x.parse::<usize>().ok()).map(|c| c / 4)),
         "schema" => Ok(tools::SCHEMA_HELP.to_string()),
         "projects" => tools::t_projects(),
         "overview" => tools::t_overview(project),

@@ -25,9 +25,22 @@ own rules from `.graphify/rules.toml`.
 | `history` | commits that touched a target, the target at an older commit, or what changed between two |
 | `projects` | list indexed projects, or index a folder (others index on first use) |
 
-The tool list the model has to read is 3818 bytes (a test caps it at 4000). Values of secrets are masked in every
+The tool list the model has to read is 3915 bytes (a test caps it at 4000). Values of secrets are masked in every
 tool. The first call of a project indexes it; later calls only reparse files that changed. Files without an extension
 whose first line is a `#!` line (sh, bash, python, node, ruby, perl, lua) are indexed as well.
+
+`sql` cuts its answer at about 6000 characters (`n` caps the rows, 40 by default). `chars` moves that cut, up to 160000;
+it costs 97 bytes of the tool list. Behind the MXP gateway a text answer over its inline limit (24 KB by default) is
+moved to a file, so keep `chars` under that.
+
+**Hidden view.** `map view=graph.json` is not in the tool schema; the dashboard uses it. It returns the symbol graph as
+`{project, focus, total{nodes,edges}, cut{nodes,edges}, communities[{id,name,files}], nodes[{id,name,kind,file,line,
+end_line,community,degree}], edges[{s,t,kind,conf}]}`. `focus` is a folder prefix, a file path, a symbol name or a node
+id (omit it for the whole project); `n` is the node limit (default 400, at most 1500), `depth` the hops around the
+focus (default 1, at most 2), `kinds` a comma list (default `fn,method,struct,class,trait,enum,module`). `depth` and
+`kinds` are accepted but left out of the schema. Nodes are ranked by their number of links and cut to `n`; the focus
+always stays. At most 6000 edges. An unknown focus is a one-line error. Over MCP the JSON is in `structuredContent`
+and the text is one line, because the gateway cuts long text. From a shell: `graphify map graph.json src/arch.rs 200 depth=2`.
 
 ## check
 
@@ -269,7 +282,18 @@ shellcheck, clippy and clang-tidy for what they check.
   `unique` or `ambiguous` in `links`, so you can see how sure the graph is.
 - **Against the Python graphify** (safishamsi/graphify): it reads code and text structure only; documents go to
   `markitdown`.
+- **`map view=flow`** shows folders as nodes for a project of more than 45 files. When no two folders use each other that
+  view has no edge at all (it came back empty); it then draws files, the 90 strongest links.
 - **Data.** One shard per project in `~/.local/share/mxp/graph` (override: `MXP_GRAPH_DIR`).
+- **What is indexed.** The walk follows `.gitignore` (also in a folder that is not a git work tree) and skips `.git`,
+  `node_modules`, `__pycache__`, `.venv`, `venv`, `graphify-out`, `.cache`, `dist`, `vendor`, `third_party`, every folder
+  called `target` and every folder whose name starts with `target-` (`target-lint`, `target-dev`, ...). A folder called
+  `targets` or `targetish` is indexed.
+- **Several callers at once.** One process at a time writes a shard (a lock file next to it, `NAME.db.lock`; the OS
+  drops it if the process dies). A second `index` waits up to ten minutes, then refreshes only what changed. A tool call
+  on a project that was indexed before does not wait: it reads the index as it is. On a project that was never indexed
+  it waits 25 s and then answers "is being indexed by another call and is not ready yet". Before this, the second
+  caller failed with "database is locked" within a second (3 of 4 parallel `graphify index` runs on this repository).
 - **From a shell.** `graphify index|sql|overview|find|outline|trace|read|path|diagram|projects|schema|check ...`.
 - **Build and test.** `cargo test -p graphify`. Every built-in syntax rule has one fixture that must fire and one that
   must stay quiet (`check::tests`); `every_language_has_a_case` fails when a language has no test case.
@@ -288,10 +312,16 @@ indexed name). Tabs: `graph`, `overview`, `architecture`, `flow`, `search`, `sql
   the text answers.
 - **Limit.** At most 400 nodes are drawn (select 200 to 1500). Above that, folders are drawn and a double click
   zooms into one.
-- **How it reads.** It uses `sql` only, in pages of 1000 rows, because one answer is cut near 6000 characters.
-  The first call of a project indexes it; give the server `call_timeout_s` of a few minutes for a project with
-  thousands of files.
+- **How it reads.** The file graph (the `graph` tab itself) still uses `sql`, in pages of 1000 rows with
+  `chars=20000`, because one answer is cut near 6000 characters by default. The symbols of a file ("its symbols") and
+  the graph in the `search` tab come from `map view=graph.json`, one call each, read from `structuredContent`; an older
+  graphify that answers in text gets a smaller `n` when the gateway cut the text. The first call of a project indexes
+  it; give the server `call_timeout_s` of a few minutes for a project with thousands of files.
 - **Measured** (headless Chromium, software canvas, machine under load): 400 nodes 2 ms per frame, 800 nodes
   5 ms, 1500 nodes 13 ms (tick plus draw). The layout stops by itself after about 200 ticks (alpha decay, then no more frames are scheduled).
+- **graph.json measured** (release build, machine under load, one call from the shell including opening the shard): this
+  repository (113 files) 13 ms and 141559 bytes at the default 400 nodes, 21 ms and 425934 bytes at 1500 (the whole
+  graph: 1507 nodes, 4084 edges); the graphify crate alone (24 files) 9 ms and 136904 bytes; a 1183-file project 45 ms
+  and 114628 bytes. The old SQL path was not timed. The gateway code moves only text blocks to a file, so `structuredContent` is not cut; not run end to end through the gateway.
 - **Check hook.** `map view=check.json` gives the findings as JSON; a widget tab can list them and link
   `file:line` and the `#id` of each finding.

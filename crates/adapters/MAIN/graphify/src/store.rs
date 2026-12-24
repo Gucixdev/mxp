@@ -109,6 +109,37 @@ pub fn shard_path(root: &Path) -> PathBuf {
     data_dir().join(format!("{name}-{}.db", &h[..8]))
 }
 
+/// Held by the one process that builds or refreshes a shard; the OS drops it when that process ends, however it ends.
+pub struct WriteLock(#[allow(dead_code)] std::fs::File);
+
+/// Take the write lock of a shard, polling for up to `wait`. None: another process still holds it. Two writers on one
+/// shard used to fail with "database is locked" as soon as the first one held its transaction longer than the busy
+/// timeout, which on a big first index is minutes.
+pub fn lock_shard(root: &Path, wait: Duration) -> Result<Option<WriteLock>> {
+    use std::fs::{OpenOptions, TryLockError};
+    let p = shard_path(root);
+    std::fs::create_dir_all(p.parent().unwrap())?;
+    let f = OpenOptions::new().create(true).write(true).truncate(false).open(format!("{}.lock", p.display()))?;
+    let t0 = Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(Some(WriteLock(f))),
+            Err(TryLockError::WouldBlock) if t0.elapsed() < wait => std::thread::sleep(Duration::from_millis(100)),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
+}
+
+/// When the shard was last indexed (unix seconds); None when it was never finished
+pub fn indexed_at(db: &Path) -> Option<i64> {
+    if !db.exists() {
+        return None;
+    }
+    open_ro(db).ok()?.query_row("SELECT v FROM meta WHERE k='indexed_at'", [], |r| r.get::<_, String>(0)).ok()?.parse().ok()
+}
+
+/// Call with the shard's write lock held (see `lock_shard`).
 pub fn open_rw(root: &Path) -> Result<Connection> {
     let p = shard_path(root);
     std::fs::create_dir_all(p.parent().unwrap())?;
@@ -123,8 +154,9 @@ pub fn open_rw(root: &Path) -> Result<Connection> {
         }
     }
     let c = Connection::open(&p)?;
-    c.execute_batch(&format!("PRAGMA user_version={LAYOUT};"))?;
+    // the timeout first: the pragmas below write, and without it a reader that holds the file for a moment fails them at once
     c.busy_timeout(Duration::from_secs(10))?;
+    c.execute_batch(&format!("PRAGMA user_version={LAYOUT};"))?;
     c.execute_batch(SCHEMA)?;
     Ok(c)
 }
@@ -238,7 +270,7 @@ pub fn render(t: &Table, budget: usize) -> String {
     if t.rows.is_empty() {
         s.push_str("(no rows)\n");
     } else if dropped > 0 || t.cut {
-        s.push_str(&format!("({shown} rows shown{}; narrow the query or raise limit/budget)\n", if t.cut { ", more exist" } else { "" }));
+        s.push_str(&format!("({shown} rows shown{}; narrow the query or raise n or chars)\n", if t.cut { ", more exist" } else { "" }));
     }
     s
 }

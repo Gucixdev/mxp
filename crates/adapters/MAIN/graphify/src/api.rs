@@ -114,12 +114,19 @@ pub fn links(project: Option<&str>, target: &str, to: Option<&str>, dir: Option<
 pub const VIEWS: &str = "overview, arch, flow, report, god, surprising, questions, env, diagram, secrets, check";
 
 pub fn map(project: Option<&str>, view: Option<&str>, focus: Option<&str>, n: Option<usize>) -> Result<String> {
+    map_with(project, view, focus, n, None, None)
+}
+
+/// `depth` and `kinds` belong to the hidden `graph.json` view only; they are not in the tool schema.
+pub fn map_with(project: Option<&str>, view: Option<&str>, focus: Option<&str>, n: Option<usize>, depth: Option<usize>, kinds: Option<&str>) -> Result<String> {
     match view.map(str::trim).filter(|v| !v.is_empty()).unwrap_or("overview") {
         "overview" => tools::t_overview(project),
         "arch" | "architecture" => arch::t_architecture(project),
         "flow" => arch::t_flow(project, focus, None),
         // the dashboard draws this one; not listed in the tool schema to keep it short
         "flow.json" => arch::t_flow(project, focus, Some("json")),
+        // the dashboard draws this one too
+        "graph.json" => crate::graph::t_graph(project, focus, depth, n, kinds),
         "report" => insight::t_report(project),
         "god" => insight::t_god(project, n),
         "surprising" => insight::t_surprising(project, n),
@@ -140,10 +147,11 @@ pub fn map(project: Option<&str>, view: Option<&str>, focus: Option<&str>, n: Op
     }
 }
 
-pub fn sql(project: Option<&str>, q: Option<&str>, n: Option<usize>) -> Result<String> {
+pub fn sql(project: Option<&str>, q: Option<&str>, n: Option<usize>, chars: Option<usize>) -> Result<String> {
     match q.map(str::trim).filter(|x| !x.is_empty() && *x != "schema") {
         None => Ok(tools::SCHEMA_HELP.to_string()),
-        Some(q) => tools::t_sql(project, q, n, None),
+        // the renderer counts tokens of about four characters
+        Some(q) => tools::t_sql(project, q, n, chars.map(|c| c / 4)),
     }
 }
 
@@ -232,10 +240,77 @@ mod tests {
         assert!(e.contains("overview") && e.contains("secrets"), "{e}");
     }
 
+    fn graph(focus: Option<&str>, n: Option<usize>) -> anyhow::Result<serde_json::Value> {
+        map(p(), Some("graph.json"), focus, n).map(|s| serde_json::from_str(&s).expect("graph.json is JSON"))
+    }
+
+    #[test]
+    fn graph_json_lists_symbols_with_their_links_and_modules() {
+        let g = graph(None, None).unwrap();
+        for k in ["project", "focus", "total", "cut", "communities", "nodes", "edges"] {
+            assert!(g.get(k).is_some(), "no {k} in {g}");
+        }
+        let nodes = g["nodes"].as_array().unwrap();
+        let names: Vec<&str> = nodes.iter().map(|n| n["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"helper") && names.contains(&"go"), "{names:?}");
+        for n in nodes {
+            for k in ["id", "name", "kind", "file", "line", "end_line", "community", "degree"] {
+                assert!(n.get(k).is_some(), "node without {k}: {n}");
+            }
+            let kind = n["kind"].as_str().unwrap();
+            assert!(!["file", "note", "cite", "impl", "mod", "heading", "section"].contains(&kind), "{kind} is drawn");
+        }
+        // go calls helper: that edge is there, both ends are listed nodes
+        let id_of = |name: &str| nodes.iter().find(|n| n["name"] == name).unwrap()["id"].clone();
+        let (go, helper) = (id_of("go"), id_of("helper"));
+        assert!(g["edges"].as_array().unwrap().iter().any(|e| e["s"] == go && e["t"] == helper), "{}", g["edges"]);
+        assert!(g["total"]["nodes"].as_u64().unwrap() >= nodes.len() as u64);
+    }
+
+    #[test]
+    fn graph_json_focus_keeps_the_file_and_follows_one_hop() {
+        let g = graph(Some("c.py"), None).unwrap();
+        let names: Vec<&str> = g["nodes"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"other"), "{names:?}");
+        // a folder prefix and a symbol id are focuses too
+        assert!(graph(Some("lib.rs"), None).unwrap()["nodes"].as_array().unwrap().iter().any(|n| n["name"] == "make"));
+        let id = crate::tests::rows(demo(), "SELECT id FROM nodes WHERE name='helper'")[0][0].clone();
+        let g = graph(Some(&id), None).unwrap();
+        assert!(g["nodes"].as_array().unwrap().iter().any(|n| n["name"] == "helper"));
+    }
+
+    #[test]
+    fn graph_json_keeps_the_focus_when_n_cuts_the_rest() {
+        let g = graph(Some("b.py"), Some(1)).unwrap();
+        let nodes = g["nodes"].as_array().unwrap();
+        assert!(!nodes.is_empty() && nodes.len() <= 3, "{} nodes", nodes.len());
+        assert!(g["cut"]["nodes"].as_u64().unwrap() > 0, "{g}");
+        let id = crate::tests::rows(demo(), "SELECT id FROM nodes WHERE name='mk'")[0][0].clone();
+        let g = graph(Some(&id), Some(1)).unwrap();
+        assert!(g["nodes"].as_array().unwrap().iter().any(|n| n["name"] == "mk"), "{g}");
+    }
+
+    #[test]
+    fn graph_json_unknown_focus_is_a_short_error() {
+        let e = graph(Some("no/such/place"), None).unwrap_err().to_string();
+        assert!(e.contains("no/such/place") && e.len() < 200, "{e}");
+    }
+
     #[test]
     fn sql_without_a_query_prints_the_schema() {
-        assert!(sql(p(), None, None).unwrap().contains("edges(src,dst,kind,conf,line)"));
-        assert!(sql(p(), Some("SELECT count(*) FROM files"), None).unwrap().contains("count"));
+        assert!(sql(p(), None, None, None).unwrap().contains("edges(src,dst,kind,conf,line)"));
+        assert!(sql(p(), Some("SELECT count(*) FROM files"), None, None).unwrap().contains("count"));
+    }
+
+    #[test]
+    fn sql_chars_moves_the_cut_of_the_reply() {
+        let q = Some("SELECT printf('%0100d', a.id) AS x FROM nodes a, nodes b LIMIT 300");
+        let cut = |chars: Option<usize>| sql(p(), q, Some(300), chars).unwrap();
+        let (small, default, big) = (cut(Some(1000)), cut(None), cut(Some(40_000)));
+        let rows = |s: &str| s.lines().filter(|l| l.len() >= 100).count();
+        assert!(rows(&small) < rows(&default), "{} vs {}", rows(&small), rows(&default));
+        assert!(default.len() <= 6100, "default reply is {} bytes", default.len());
+        assert_eq!(rows(&big), 300);
     }
 
     #[test]

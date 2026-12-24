@@ -231,6 +231,15 @@
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "chars": {
+            "description": "Max reply chars.",
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "n": {
             "description": "Max rows, default 40.",
             "format": "uint",
