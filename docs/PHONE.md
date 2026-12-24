@@ -11,35 +11,41 @@ A design, not a change. Nothing here is turned on, and nothing in the tree opens
   `0.0.0.0:9191` or a LAN address. So "just bind it wider" is not a config line; it is a code change and a decision.
 - Guards on every request: the `Host` header must be exactly `127.0.0.1:<port>` or `localhost:<port>`, and a request
   with an `Origin` must have `Origin == http://<Host>`. Both stop DNS rebinding and other web pages.
-- Every `/v1` route needs the token (`x-mxp-token` header or `?token=`). The token is 16 random bytes, new at every daemon
-  start, and `rest.json` is `0600`.
+- Every `/v1` route needs the token (`x-mxp-token` header; `?token=` is refused since the dashboard session change) or the
+  dashboard's session cookie. The token is 16 random bytes, new at every daemon start, and `rest.json` is `0600`. The
+  cookie is a separate random value, see "What the dashboard session means off loopback".
 
-## What the embedded token means off loopback
+## What the dashboard session means off loopback
 
-`GET /` needs no token. It returns the dashboard with the token written into the page (`const T="..."`). The only thing
-between a stranger and that token is the Host and Origin check, and both are headers the sender controls.
+Since the dashboard session change (README, "Dashboard access") the page no longer contains the token. `GET /` needs no
+credential and starts a session: an HttpOnly, SameSite=Strict cookie (128 random bits, 12 h, in daemon memory only) and a
+CSRF value in the page. Writes need that CSRF value in `x-mxp-csrf` and an `Origin` equal to the Host.
 
-Measured with curl against a throwaway instance (port 19391, own state dir, stopped afterwards):
+What it fixes: a copy of the page (a saved file, a proxy log, a cache entry) holds no long-lived credential, and a web page of another site or a rebinding name can neither read the cookie nor make a
+write. The Host and Origin checks are unchanged.
+
+Measured with the 8 tests in `rest.rs` over a real socket (not with a phone or a browser):
 
 | Request | Answer |
 |---|---|
-| `GET /` with Host `127.0.0.1:19391` | 200, token in the body (1 match of 32 hex characters), no CORS header |
-| same, Host `localhost:19391` | 200 |
-| same, Host `100.64.0.1:19391` or `box.example.ts.net` | 403 `bad host` |
-| same, Host `127.0.0.1:9191` (wrong port) | 403 |
-| same, `Origin: https://evil.example` | 403 `foreign origin` |
-| `GET /v1/status` without token / with token | 401 / 200 |
+| `GET /` with Host `127.0.0.1:<port>` | 200, no token in the body, one `Set-Cookie` with HttpOnly, SameSite=Strict, Path=/, Max-Age=43200 |
+| same, Host `evil.example`, `127.0.0.1:1` or `127.0.0.1` | 403 |
+| `GET /v1/status` with the cookie / without / with an unknown cookie | 200 / 401 / 401 |
+| `POST` with the cookie, no CSRF header / wrong value / another session's value / no Origin / foreign Origin | 403 each |
+| `POST` with the cookie, own CSRF value, own Origin | passes the guard |
+| `x-mxp-token` header (gateway) on a read and on a write, no Origin, no CSRF | passes the guard |
+| `?token=` in the URL | 401 |
 
 Consequences:
 
-1. Anyone who can load `/` with a loopback-looking Host gets the token. Today that is only a process on this machine.
-   Behind any proxy that rewrites Host (which phone access needs, see below) the proxy is the only gate.
-2. The token is the whole API, not a read-only view: `POST /v1/call` runs any tool of any server, so it can run
-   `codemode.run` and `change` with `confirm=true` (push, rewrite), and `POST /v1/servers/{name}/stop` stops servers. The
-   page itself offers no login. The gitforge widget being read only does not limit what the token can do.
-3. So every route to a phone needs its own authentication that is not the token: an SSH key, a WireGuard peer, a tailnet
-   identity, or basic auth or a client certificate in a proxy. The token is a CSRF guard, not a login.
-4. A restart of the daemon makes a new token, which revokes a leaked one. It is the only revocation there is.
+1. Anyone who can load `/` with a loopback-looking Host still gets a working session and can call any tool, as before.
+   The difference is what leaks: a session (12 h, dies at a daemon restart) instead of the token. The token also opened
+   the `token.server` form used by trusted children; a session cannot.
+2. A session is the whole dashboard API, not a read-only view: `POST /v1/call` runs any tool of any server, so it can run
+   `codemode.run` and `change` with `confirm=true` (push, rewrite), and the stop route stops servers.
+3. So every route to a phone still needs its own authentication that is not the session: an SSH key, a WireGuard peer, a
+   tailnet identity, or basic auth or a client certificate in a proxy. The cookie is a CSRF and rebinding guard, not a login.
+4. Revocation: a daemon restart drops every session and makes a new token. There is no per-session revoke yet.
 
 ## The Host rule decides which options work
 
@@ -85,8 +91,10 @@ Tailscale address, and keep sshd listening only there.
 
 Not run: this needs a phone. The Host and Origin behavior it relies on is in the table above.
 
-Risks: a phone that is unlocked and has the forward up lets any app on the phone reach `127.0.0.1:9191`, load `/`, and take
-the token. A lost phone with a live session is the same; revoke by removing the key and restarting the daemon.
+Risks: a phone that is unlocked and has the forward up lets any app on the phone reach `127.0.0.1:9191`, load `/`, and get a
+session of its own (the cookie lives in the browser, the page source holds a CSRF value, the token never reaches the phone).
+A lost phone with a live forward is the same; revoke by removing the key and restarting the daemon, which drops all sessions.
+The phone browser keeps the cookie for `127.0.0.1` only, so it is sent on the forwarded port and nowhere else.
 
 ### B. `tailscale serve`
 
@@ -113,8 +121,9 @@ tailscale serve --bg http://127.0.0.1:9195      # check `tailscale serve --help`
 Then `https://<name>.<tailnet>.ts.net/` from a phone on the tailnet. Cost: free personal plan, a Tailscale account, and the
 Tailscale app on the phone.
 
-Risks: every device on the tailnet, including nodes shared with other people, reaches a page that hands out the token, unless
-an ACL limits the port to the phone. Never `tailscale funnel`, which publishes to the internet. The Host rewrite switches off
+Risks: every device on the tailnet, including nodes shared with other people, reaches a page that hands out a session, unless
+an ACL limits the port to the phone. The proxy must pass `Cookie` and `Set-Cookie` and rewrite `Origin` too (it does in the
+Caddyfile above). Never `tailscale funnel`, which publishes to the internet. The Host rewrite switches off
 the rebinding guard for everything that can reach the proxy.
 
 ### C. WireGuard
@@ -150,14 +159,14 @@ the proxy or the page has. The page is built for loopback. Do not do this unless
 Use A now: free, no daemon change, nothing listens beyond loopback, and the SSH key (restricted with `permitopen`) is the
 login the dashboard lacks. Add C or a free Tailscale address only when you need it away from home.
 
-A proper fix, if remote access becomes routine, is in the dashboard and needs a yes first: sign in with a password or a
-one-time link that sets a cookie, and stop writing the token into the page for non-loopback requests. That is a change to
-`rest.rs` and `dashboard.html` and to the loopback-only rule, so it is not part of this document.
+The token no longer sits in the page. If remote access becomes routine, the next step is a login in front of the session:
+a one-time link printed by `mxp` (or a password) that must be presented to `GET /` before a cookie is set, so a stranger on
+the forwarded port gets nothing. That changes who may start a session, so it is not part of this document.
 
 ## What is ready on the phone side
 
 - The page has a viewport meta tag, and the gitforge tab was checked at 360 px wide in a separate headless Chromium: no
   horizontal overflow on 10 views, and its buttons, inputs and rows are at least 44 px.
 - The dashboard's own tab strip and its "reload config" button are about 37 px high: a host-page issue, left as it is.
-- The widget runs in a sandboxed frame without the token; the host page is what holds it, which is why the options above
-  protect the page and not only the widget.
+- The widget runs in a sandboxed frame without network, cookie or storage; the host page holds the CSRF value and the
+  browser holds the cookie, which is why the options above protect the page and not only the widget.

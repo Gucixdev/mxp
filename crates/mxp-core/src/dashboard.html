@@ -39,11 +39,12 @@ td.w{max-width:36ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}tr
 <section id=doctor class=core><h2>Doctor</h2><p class=desc>Static checks of the config: commands, wrappers and folders exist. Nothing is started.</p><button class=a id=run title="Checks the config without starting any server">run checks</button><div id=dout></div></section>
 </main>
 <script>
-const T="__TOKEN__",H={"x-mxp-token":T};
+const C="__CSRF__",H={"x-mxp-csrf":C}; // per page load; the session itself is an HttpOnly cookie the page cannot read
+const again=r=>{const n=Date.now();if(r.status==401&&n-(+sessionStorage.getItem("mxp_reload")||0)>5e3){sessionStorage.setItem("mxp_reload",n);location.reload()}return r}; // session expired or daemon restarted: load the page again once
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=id=>document.getElementById(id);
-const get=async p=>(await fetch("/v1/"+p,{headers:H})).json();
-const post=async p=>(await fetch("/v1/"+p,{method:"POST",headers:H})).json();
+const get=async p=>again(await fetch("/v1/"+p,{headers:H})).json();
+const post=async p=>again(await fetch("/v1/"+p,{method:"POST",headers:H})).json();
 const tabs=[["overview","Overview","Everything about the gateway on one page: servers, sessions, calls, stats, events, tools, doctor. A server that brings a widget also gets a tab of its own."]];
 let cur=location.hash.slice(1).split("/")[0]||"overview";let ARG=location.hash.includes("/")?decodeURIComponent(location.hash.slice(location.hash.indexOf("/")+1)):""; // #w-NAME/ARG: deep link into a widget
 function show(t){cur=t;location.hash=t;for(const s of document.querySelectorAll("section.core"))s.classList.toggle("on",t=="overview");for(const[k]of tabs)if(k!="overview")$(k).classList.toggle("on",k==t);for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==t);$("tabdesc").textContent=(tabs.find(x=>x[0]==t)||[])[2]||"";cat=null;refresh(true)}
@@ -104,7 +105,7 @@ async function heat(){const g=await get("heatmap"),max=Math.max(1,...g.flat()),d
  let h='<span></span>'+[...Array(24).keys()].map(i=>`<span class=lab>${i%3?"":i}</span>`).join("");
  g.forEach((row,d)=>{h+=`<span class=lab>${days[d]}</span>`+row.map((n,i)=>`<span class=cell title="${days[d]} ${i}:00 — ${n} calls" style="background:${n?`rgba(89,184,255,${.15+.85*n/max})`:""}"></span>`).join("")});$("heat").innerHTML=h}
 function stats(){if(Date.now()-heatAt>6e4){heatAt=Date.now();heat().catch(()=>{})}const s=LS.servers;$("st").innerHTML="<tr><th>server<th>calls<th>errors<th>avg ms<th>max ms"+s.map(v=>{const d=v.last_24h||{};return `<tr><td>${esc(v.name)}<td>${d.calls_24h??0}<td>${d.errors_24h??0}<td>${d.avg_ms??0}<td>${d.max_ms??0}`}).join("")}
-const ev=[];const es=new EventSource("/v1/events?token="+T);es.onmessage=m=>{const e=JSON.parse(m.data);ev.unshift(e);if(ev.length>200)ev.pop();if(cur=="overview")events()};
+const ev=[];const es=new EventSource("/v1/events");es.onerror=()=>{if(es.readyState==2)again({status:401})};es.onmessage=m=>{const e=JSON.parse(m.data);ev.unshift(e);if(ev.length>200)ev.pop();if(cur=="overview")events()};
 function events(){$("et").innerHTML="<tr><th>time<th>server<th>state<th>detail"+ev.slice(0,60).map(e=>`<tr><td>${new Date(e.ts*1000).toLocaleTimeString()}<td>${esc(e.server)}<td class="${esc(e.state)}">${esc(e.state)}<td>${esc(e.detail||"")}`).join("")}
 $("onlyf").onchange=()=>calls();$("sf").onchange=()=>calls();$("aq").oninput=()=>{clearTimeout(window.aqt);window.aqt=setTimeout(()=>calls(),250)};$("older").onclick=()=>calls(true);$("ct").onclick=e=>{const tr=e.target.closest("tr[data-t]");if(!tr)return;const k=+tr.dataset.t;openRows.has(k)?openRows.delete(k):openRows.add(k);tr.classList.toggle("open")};
 async function refresh(full){try{if(cur.startsWith("w-")){servers_sum();await wshow(cur)}else await Promise.all([servers().then(stats),sessions().then(calls),events(),full?tools():0])}catch(e){$("sum").textContent="no answer: "+e}}
@@ -113,7 +114,7 @@ const tick=async()=>{if(document.hidden||busy)return;busy=true;try{if(cur=="over
 setInterval(tick,3000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick()});
 async function servers_sum(){try{const g=(await status()).gateway;$("sum").textContent=`pid ${g.pid} · up ${ago(g.uptime_s)} · ${g.tools_known} tools known`}catch(e){$("sum").textContent="no answer: "+e}}
 /* Widgets: a server may bring a JavaScript file; it gets a tab of its own. It is cudzy kod, so it runs in a frame with
-   sandbox=allow-scripts (no access to this page, its token or storage) and a CSP without network. The only way out is
+   sandbox=allow-scripts (no access to this page, its session or storage) and a CSP without network. The only way out is
    postMessage; this side answers `call` and only for the widget's own server. */
 const BOOT=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:"><style id=th></style><body><div id=root></div><script>
 const root=document.getElementById("root"),pending=new Map(),hand={};let seq=0;
@@ -127,7 +128,7 @@ let last=0;new ResizeObserver(()=>{const h=Math.ceil(document.body.getBoundingCl
 parent.postMessage({t:"ready"},"*");<\/script>`;
 const W={};
 async function wshow(id){const name=id.slice(2),w=W[name];if(!w)return;
- if(!w.frame){const r=await fetch("/v1/widgets/"+encodeURIComponent(name),{headers:H});if(!r.ok){$(id).textContent="widget: "+(await r.json()).error;return}
+ if(!w.frame){const r=again(await fetch("/v1/widgets/"+encodeURIComponent(name),{headers:H}));if(!r.ok){$(id).textContent="widget: "+(await r.json()).error;return}
   w.src=await r.text();const f=document.createElement("iframe");f.className="w";f.setAttribute("sandbox","allow-scripts");f.srcdoc=BOOT;w.frame=f;$(id).append(f)}
  else w.frame.contentWindow.postMessage({t:"show"},"*")}
 const text=r=>(r.content||[]).filter(c=>c.type=="text").map(c=>c.text).join("\n");
@@ -136,7 +137,7 @@ addEventListener("message",async e=>{const name=Object.keys(W).find(n=>W[n].fram
  else if(m.t=="size"){const h=Math.max(120,Math.min(+m.h||0,6000));if(Math.abs(h-(parseInt(w.frame.style.height)||0))>2)w.frame.style.height=h+"px"}
  else if(m.t=="call"){let tool=String(m.tool||"");if(!tool.includes("."))tool=name+"."+tool;
   if(tool.split(".")[0]!=name)return reply({error:"a widget can only call its own server ("+name+")"});
-  try{const r=await fetch("/v1/call",{method:"POST",headers:{...H,"content-type":"application/json"},body:JSON.stringify({tool,args:m.args||{}})}),j=await r.json();
+  try{const r=again(await fetch("/v1/call",{method:"POST",headers:{...H,"content-type":"application/json"},body:JSON.stringify({tool,args:m.args||{}})})),j=await r.json();
    reply(r.ok?{result:{text:text(j),isError:!!j.isError,raw:j}}:{error:j.error||"call failed"})}catch(x){reply({error:String(x)})}}});
 async function newWidgets(){try{for(const w of await get("widgets")){if(W[w.server])continue;const id="w-"+w.server;W[w.server]=w;tabs.push([id,w.server,(w.about?w.about+" ":"")+"(widget of the "+w.server+" server)"]);
  const sec=document.createElement("section");sec.id=id;document.querySelector("main").append(sec)}nav();for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==cur)}catch(e){}}

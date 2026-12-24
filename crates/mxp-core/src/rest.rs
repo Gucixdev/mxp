@@ -1,13 +1,18 @@
 //! Local REST face: status, search, describe, call, stop, and an event stream. Loopback only.
 //!
 //! Guards: the Host header must be this server's own loopback address (blocks DNS rebinding), a request with a
-//! foreign Origin is refused (blocks other web pages), and every /v1 route needs the token from `rest.json`.
-//! The dashboard at `/` gets the token embedded; a page of another origin cannot read it (no CORS headers).
+//! foreign Origin is refused (blocks other web pages), and every /v1 route needs a credential, one of two:
+//! - the long-lived token from `rest.json` in the `x-mxp-token` header: gateways and trusted children. It is never
+//!   written into the dashboard page, a cookie, a URL or a log.
+//! - the dashboard's session: `GET /` starts a random 128-bit session, sets it as an HttpOnly, SameSite=Strict cookie
+//!   for 12 h and puts a second random value (CSRF) into the page. A read needs the cookie; a write (anything but GET,
+//!   HEAD, OPTIONS) also needs the CSRF value in `x-mxp-csrf` and an Origin equal to this server's own address.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
@@ -26,10 +31,91 @@ struct App {
     hub: Arc<Hub>,
     token: Arc<String>,
     port: u16,
+    sessions: Arc<Sessions>,
+}
+
+impl App {
+    fn new(hub: Arc<Hub>, token: String, port: u16) -> Self {
+        Self { hub, token: Arc::new(token), port, sessions: Arc::new(Sessions::new(SESSION_TTL)) }
+    }
+}
+
+const COOKIE: &str = "mxp_session";
+const SESSION_TTL: Duration = Duration::from_secs(12 * 3600);
+/// Page loads kept alive at once; the oldest goes first, so a loop of `GET /` cannot grow the table.
+const MAX_SESSIONS: usize = 64;
+
+/// Compare without stopping at the first difference. The length is not secret (it is fixed).
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+/// 128 random bits as 32 hex characters from the kernel; None when it cannot be read (nothing weaker is used).
+fn random_hex() -> Option<String> {
+    use std::io::Read;
+    let mut b = [0u8; 16];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).ok()?;
+    Some(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+struct Session {
+    id: String,
+    csrf: String,
+    born: Instant,
+}
+
+/// What the dashboard holds instead of the token: one entry per page load, in memory only, gone at a restart.
+struct Sessions {
+    ttl: Duration,
+    list: Mutex<Vec<Session>>,
+}
+
+impl Sessions {
+    fn new(ttl: Duration) -> Self {
+        Self { ttl, list: Mutex::new(Vec::new()) }
+    }
+
+    /// Start a session: `(cookie value, CSRF value)`.
+    fn open(&self) -> Option<(String, String)> {
+        let (id, csrf) = (random_hex()?, random_hex()?);
+        let mut l = self.list.lock().unwrap();
+        l.retain(|s| s.born.elapsed() < self.ttl);
+        while l.len() >= MAX_SESSIONS {
+            l.remove(0);
+        }
+        l.push(Session { id: id.clone(), csrf: csrf.clone(), born: Instant::now() });
+        Some((id, csrf))
+    }
+
+    /// The CSRF value of the live session with this cookie value. Every entry is compared, none is skipped.
+    fn csrf_of(&self, id: &str) -> Option<String> {
+        let l = self.list.lock().unwrap();
+        let mut found = None;
+        for s in l.iter() {
+            if ct_eq(s.id.as_bytes(), id.as_bytes()) && s.born.elapsed() < self.ttl {
+                found = Some(s.csrf.clone());
+            }
+        }
+        found
+    }
+}
+
+/// The value of our cookie in the request, if there is one.
+fn cookie_value(h: &HeaderMap) -> Option<&str> {
+    let all = h.get(header::COOKIE)?.to_str().ok()?;
+    all.split(';').find_map(|kv| kv.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+/// A method that changes something: it needs the CSRF value and a same-origin Origin when it comes with a cookie.
+fn writes(m: &Method) -> bool {
+    !matches!(*m, Method::GET | Method::HEAD | Method::OPTIONS)
 }
 
 fn random_token() -> String {
     use std::io::Read;
+    if let Some(t) = random_hex() {
+        return t;
+    }
     let mut b = [0u8; 16];
     if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_err() {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
@@ -51,10 +137,21 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
         }
     }
     if req.uri().path().starts_with("/v1") {
-        let q_token = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
-        let h_token = h.get("x-mxp-token").and_then(|v| v.to_str().ok());
-        if h_token.or(q_token).and_then(|p| presented(p, &app.token)).is_none() {
-            return (StatusCode::UNAUTHORIZED, "token needed (see rest.json in the state dir)").into_response();
+        if let Some(t) = h.get("x-mxp-token") {
+            if t.to_str().ok().and_then(|p| presented(p, &app.token)).is_none() {
+                return (StatusCode::UNAUTHORIZED, "wrong token").into_response();
+            }
+        } else {
+            let Some(csrf) = cookie_value(h).and_then(|c| app.sessions.csrf_of(c)) else {
+                return (StatusCode::UNAUTHORIZED, "token needed (see rest.json in the state dir), or the dashboard session cookie").into_response();
+            };
+            if writes(req.method()) {
+                let same_origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) == Some(format!("http://{host}").as_str());
+                let given = h.get("x-mxp-csrf").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if !same_origin || !ct_eq(given.as_bytes(), csrf.as_bytes()) {
+                    return (StatusCode::FORBIDDEN, "csrf: a write needs the page's x-mxp-csrf value and the same origin").into_response();
+                }
+            }
         }
     }
     next.run(req).await
@@ -81,10 +178,16 @@ struct CallBody {
 /// `Some(None)`: the token itself (dashboard, client gateway); `Some(Some(server))`: `token.server`, a trusted child
 /// speaking for itself; `None`: not ours.
 fn presented<'a>(given: &'a str, token: &str) -> Option<Option<&'a str>> {
-    if given == token {
+    let (g, t) = (given.as_bytes(), token.as_bytes());
+    if g.len() < t.len() || !ct_eq(&g[..t.len()], t) {
+        return None;
+    }
+    // the first t.len() bytes equal the token, so the cut is on a character boundary
+    let rest = &given[t.len()..];
+    if rest.is_empty() {
         return Some(None);
     }
-    let name = given.strip_prefix(token)?.strip_prefix('.')?;
+    let name = rest.strip_prefix('.')?;
     (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(Some(name))
 }
 
@@ -209,8 +312,39 @@ async fn events(State(a): State<App>) -> Sse<impl futures_util::Stream<Item = Re
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
-async fn dashboard(State(a): State<App>, _h: HeaderMap) -> Html<String> {
-    Html(DASH.replace("__TOKEN__", &a.token))
+/// The page. It carries a CSRF value and sets the session cookie; the long-lived token is not in it.
+async fn dashboard(State(a): State<App>) -> Response {
+    let Some((id, csrf)) = a.sessions.open() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "no random source for a session").into_response();
+    };
+    let cookie = format!("{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}", a.sessions.ttl.as_secs());
+    let page = Html(DASH.replace("__CSRF__", &csrf));
+    ([(header::SET_COOKIE, cookie), (header::CACHE_CONTROL, "no-store".into()), (header::X_FRAME_OPTIONS, "DENY".into())], page).into_response()
+}
+
+fn router(app: App) -> Router {
+    Router::new()
+        .route("/", get(dashboard))
+        .route("/v1/status", get(status))
+        .route("/v1/status.txt", get(status_txt))
+        .route("/v1/doctor", get(doctor))
+        .route("/v1/calls", get(calls))
+        .route("/v1/sessions", get(sessions))
+        .route("/v1/audit", get(audit))
+        .route("/v1/heatmap", get(heatmap))
+        .route("/v1/catalog", get(catalog))
+        .route("/v1/widgets", get(widgets))
+        .route("/v1/reload", post(reload))
+        .route("/v1/widgets/{name}", get(widget_js))
+        .route("/v1/servers/{name}/start", post(start))
+        .route("/v1/readyz", get(readyz))
+        .route("/v1/search", get(search))
+        .route("/v1/describe", get(describe))
+        .route("/v1/call", post(call))
+        .route("/v1/servers/{name}/stop", post(stop))
+        .route("/v1/events", get(events))
+        .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .with_state(app)
 }
 
 /// Bind the first free port from the configured one, write `rest.json`, serve in the background.
@@ -233,30 +367,9 @@ pub async fn serve(hub: Arc<Hub>) -> Option<u16> {
     }
     let (listener, port) = bound?;
     *hub.rest_port.lock().unwrap() = Some(port);
-    let app = App { hub: hub.clone(), token: Arc::new(random_token()), port };
+    let app = App::new(hub.clone(), random_token(), port);
     *crate::child::REST.lock().unwrap() = Some((port, app.token.to_string()));
-    let router = Router::new()
-        .route("/", get(dashboard))
-        .route("/v1/status", get(status))
-        .route("/v1/status.txt", get(status_txt))
-        .route("/v1/doctor", get(doctor))
-        .route("/v1/calls", get(calls))
-        .route("/v1/sessions", get(sessions))
-        .route("/v1/audit", get(audit))
-        .route("/v1/heatmap", get(heatmap))
-        .route("/v1/catalog", get(catalog))
-        .route("/v1/widgets", get(widgets))
-        .route("/v1/reload", post(reload))
-        .route("/v1/widgets/{name}", get(widget_js))
-        .route("/v1/servers/{name}/start", post(start))
-        .route("/v1/readyz", get(readyz))
-        .route("/v1/search", get(search))
-        .route("/v1/describe", get(describe))
-        .route("/v1/call", post(call))
-        .route("/v1/servers/{name}/stop", post(stop))
-        .route("/v1/events", get(events))
-        .layer(middleware::from_fn_with_state(app.clone(), guard))
-        .with_state(app.clone());
+    let router = router(app.clone());
     let info = json!({"pid": std::process::id(), "port": port, "token": *app.token}).to_string();
     let path = hub.dir.join("rest.json");
     let _ = std::fs::create_dir_all(&hub.dir);
@@ -274,7 +387,9 @@ const DASH: &str = include_str!("dashboard.html");
 
 #[cfg(test)]
 mod tests {
-    use super::presented;
+    use super::*;
+    use crate::config::Config;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
     fn a_token_alone_a_named_child_and_a_stranger() {
@@ -285,5 +400,213 @@ mod tests {
         assert_eq!(presented("abc.a b", "abc"), None);
         assert_eq!(presented("xyz.codemode", "abc"), None);
         assert_eq!(presented("", "abc"), None);
+    }
+
+    #[test]
+    fn comparison_and_cookie_parsing() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(ct_eq(b"", b""));
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, "a=1; mxp_session=xyz; b=2".parse().unwrap());
+        assert_eq!(cookie_value(&h), Some("xyz"));
+        h.insert(header::COOKIE, "xmxp_session=xyz; mxp_sessionx=1".parse().unwrap());
+        assert_eq!(cookie_value(&h), None);
+        assert!(writes(&Method::POST) && writes(&Method::PUT) && writes(&Method::DELETE) && writes(&Method::PATCH));
+        assert!(!writes(&Method::GET) && !writes(&Method::HEAD) && !writes(&Method::OPTIONS));
+        assert_eq!(random_hex().map(|x| x.len()), Some(32));
+        assert_ne!(random_hex(), random_hex());
+    }
+
+    #[test]
+    fn sessions_expire_are_capped_and_independent() {
+        let s = Sessions::new(Duration::from_secs(3600));
+        let (a, ca) = s.open().unwrap();
+        let (b, cb) = s.open().unwrap();
+        assert_eq!(s.csrf_of(&a), Some(ca));
+        assert_eq!(s.csrf_of(&b), Some(cb));
+        assert_eq!(s.csrf_of("nope"), None);
+        assert_eq!(s.csrf_of(""), None);
+        let gone = Sessions::new(Duration::ZERO);
+        let (id, _) = gone.open().unwrap();
+        assert_eq!(gone.csrf_of(&id), None, "a session past its time is dead");
+        let cap = Sessions::new(Duration::from_secs(3600));
+        let first = cap.open().unwrap().0;
+        for _ in 0..MAX_SESSIONS + 5 {
+            cap.open().unwrap();
+        }
+        assert_eq!(cap.list.lock().unwrap().len(), MAX_SESSIONS, "the table does not grow with page loads");
+        assert_eq!(cap.csrf_of(&first), None, "the oldest went first");
+    }
+
+    /// The long-lived token of the test daemon, built at run time.
+    fn token() -> String {
+        "0123456789abcdef".repeat(2)
+    }
+
+    /// A daemon on a free loopback port with an empty config and its own state dir; returns the port.
+    async fn up() -> u16 {
+        let dir = std::env::temp_dir().join(format!("mxp-rest-{}-{}", std::process::id(), random_token()));
+        let hub = Hub::new(Config::default(), dir);
+        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let app = App::new(hub, token(), port);
+        tokio::spawn(async move {
+            let _ = axum::serve(l, router(app)).await;
+        });
+        port
+    }
+
+    struct Reply {
+        code: u16,
+        head: String,
+        body: String,
+    }
+    impl Reply {
+        fn header(&self, name: &str) -> Vec<String> {
+            let p = format!("{}:", name.to_ascii_lowercase());
+            self.head.lines().filter(|l| l.to_ascii_lowercase().starts_with(&p)).map(|l| l[p.len()..].trim().to_string()).collect()
+        }
+        /// `name=value` of the cookie this reply sets.
+        fn cookie(&self) -> String {
+            self.header("set-cookie").first().and_then(|c| c.split(';').next()).unwrap_or("").to_string()
+        }
+        /// The CSRF value the page carries (`const C="..."`).
+        fn csrf(&self) -> String {
+            let m = "const C=\"";
+            let i = self.body.find(m).map(|i| i + m.len()).unwrap_or(0);
+            self.body[i..].split('"').next().unwrap_or("").to_string()
+        }
+    }
+
+    /// One HTTP/1.1 request on the wire; `extra` is whole header lines ending in CRLF.
+    async fn http(port: u16, method: &str, path: &str, host: &str, extra: &str) -> Reply {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let host = host.replace("PORT", &port.to_string());
+        let req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n");
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).await.unwrap();
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((&raw, ""));
+        let code = head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        Reply { code, head: head.to_string(), body: body.to_string() }
+    }
+
+    const HOST: &str = "127.0.0.1:PORT";
+
+    fn origin(port: u16) -> String {
+        format!("Origin: http://127.0.0.1:{port}\r\n")
+    }
+
+    /// A page load: the session cookie and the CSRF value that belong together.
+    async fn load(port: u16) -> (String, String) {
+        let r = http(port, "GET", "/", HOST, "").await;
+        assert_eq!(r.code, 200);
+        (r.cookie(), r.csrf())
+    }
+
+    #[tokio::test]
+    async fn the_page_never_contains_the_long_lived_token() {
+        let port = up().await;
+        let r = http(port, "GET", "/", HOST, "").await;
+        assert_eq!(r.code, 200);
+        assert!(!r.body.contains(&token()), "the token is in the page");
+        assert!(!r.body.contains("__TOKEN__"), "the placeholder is still there");
+        assert!(!r.body.contains("x-mxp-token"), "the page must not speak the gateway header");
+        assert!(!r.head.contains(&token()), "the token is in a header");
+        assert_eq!(r.csrf().len(), 32, "the page carries a 128-bit CSRF value");
+        assert_eq!(r.header("cache-control"), vec!["no-store"]);
+        assert_eq!(r.header("x-frame-options"), vec!["DENY"]);
+    }
+
+    #[tokio::test]
+    async fn the_cookie_is_random_http_only_strict_and_expires() {
+        let port = up().await;
+        let r = http(port, "GET", "/", HOST, "").await;
+        let all = r.header("set-cookie");
+        assert_eq!(all.len(), 1, "{all:?}");
+        let c = &all[0];
+        let (nv, flags) = c.split_once(';').unwrap();
+        let (name, value) = nv.split_once('=').unwrap();
+        assert_eq!(name, "mxp_session");
+        assert_eq!(value.len(), 32, "128 bits as hex");
+        assert!(value.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(value, token());
+        for f in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=43200"] {
+            assert!(flags.split(';').any(|x| x.trim() == f), "{f} missing in {c}");
+        }
+        let again = http(port, "GET", "/", HOST, "").await;
+        assert_ne!(again.cookie(), r.cookie(), "every page load starts a new session");
+        assert_ne!(again.csrf(), r.csrf());
+        assert_ne!(r.csrf(), value, "the CSRF value is not the cookie value");
+    }
+
+    #[tokio::test]
+    async fn a_cookie_reads_but_a_stranger_does_not() {
+        let port = up().await;
+        let (cookie, _) = load(port).await;
+        assert_eq!(http(port, "GET", "/v1/status", HOST, &format!("Cookie: {cookie}\r\n")).await.code, 200);
+        assert_eq!(http(port, "GET", "/v1/status", HOST, "").await.code, 401, "no credential");
+        assert_eq!(http(port, "GET", "/v1/status", HOST, "Cookie: mxp_session=00000000000000000000000000000000\r\n").await.code, 401, "unknown cookie");
+        assert_eq!(http(port, "GET", "/v1/status", HOST, "Cookie: other=1; mxp_session=\r\n").await.code, 401, "empty cookie");
+    }
+
+    #[tokio::test]
+    async fn a_cookie_with_the_wrong_host_is_refused() {
+        let port = up().await;
+        let (cookie, _) = load(port).await;
+        let c = format!("Cookie: {cookie}\r\n");
+        for h in ["evil.example:PORT", "evil.example", "127.0.0.1:1", "127.0.0.1", "localhost:2"] {
+            let r = http(port, "GET", "/v1/status", h, &c).await;
+            assert_eq!(r.code, 403, "Host {h}");
+            let r = http(port, "GET", "/", h, &c).await;
+            assert_eq!(r.code, 403, "page with Host {h}");
+        }
+        assert_eq!(http(port, "GET", "/v1/status", "localhost:PORT", &c).await.code, 200, "localhost is the same machine");
+    }
+
+    #[tokio::test]
+    async fn a_write_needs_the_csrf_header_and_the_same_origin() {
+        let port = up().await;
+        let (cookie, csrf) = load(port).await;
+        let (other_cookie, other_csrf) = load(port).await;
+        let path = "/v1/servers/nosuch/stop";
+        let c = format!("Cookie: {cookie}\r\n");
+        let o = origin(port);
+        let r = http(port, "POST", path, HOST, &format!("{c}{o}")).await;
+        assert_eq!(r.code, 403, "no CSRF header: {}", r.body);
+        let r = http(port, "POST", path, HOST, &format!("{c}{o}x-mxp-csrf: {}\r\n", "0".repeat(32))).await;
+        assert_eq!(r.code, 403, "wrong CSRF value");
+        let r = http(port, "POST", path, HOST, &format!("{c}{o}x-mxp-csrf: {other_csrf}\r\n")).await;
+        assert_eq!(r.code, 403, "the CSRF value of another session");
+        let r = http(port, "POST", path, HOST, &format!("{c}x-mxp-csrf: {csrf}\r\n")).await;
+        assert_eq!(r.code, 403, "no Origin on a write");
+        let r = http(port, "POST", path, HOST, &format!("{c}Origin: https://evil.example\r\nx-mxp-csrf: {csrf}\r\n")).await;
+        assert_eq!(r.code, 403, "foreign Origin");
+        let r = http(port, "POST", path, HOST, &format!("{c}Origin: http://localhost:{port}\r\nx-mxp-csrf: {csrf}\r\n")).await;
+        assert_eq!(r.code, 403, "Origin of another host name than the Host header");
+        let r = http(port, "POST", path, HOST, &format!("{c}{o}x-mxp-csrf: {csrf}\r\n")).await;
+        assert_eq!(r.code, 404, "all three right: past the guard, no such server: {}", r.body);
+        let r = http(port, "POST", path, HOST, &format!("Cookie: {other_cookie}\r\n{o}x-mxp-csrf: {other_csrf}\r\n")).await;
+        assert_eq!(r.code, 404, "a second page load is a second session");
+    }
+
+    #[tokio::test]
+    async fn the_gateway_token_header_still_works_and_the_url_form_does_not() {
+        let port = up().await;
+        let t = token();
+        assert_eq!(http(port, "GET", "/v1/status", HOST, &format!("x-mxp-token: {t}\r\n")).await.code, 200);
+        let r = http(port, "POST", "/v1/servers/nosuch/stop", HOST, &format!("x-mxp-token: {t}\r\n")).await;
+        assert_eq!(r.code, 404, "a gateway sends no Origin and no CSRF value: {}", r.body);
+        let r = http(port, "POST", "/v1/servers/nosuch/stop", HOST, &format!("x-mxp-token: {t}.codemode\r\n")).await;
+        assert_eq!(r.code, 404, "a trusted child");
+        assert_eq!(http(port, "GET", "/v1/status", HOST, "x-mxp-token: nope\r\n").await.code, 401);
+        assert_eq!(http(port, "GET", &format!("/v1/status?token={t}"), HOST, "").await.code, 401, "a token in the URL ends up in logs");
+        let (cookie, _) = load(port).await;
+        let r = http(port, "GET", "/v1/status", HOST, &format!("Cookie: {cookie}\r\nx-mxp-token: nope\r\n")).await;
+        assert_eq!(r.code, 401, "a wrong token is not rescued by a cookie");
+        assert_eq!(http(port, "GET", "/v1/status", "evil.example", &format!("x-mxp-token: {t}\r\n")).await.code, 403, "Host is checked for the token too");
     }
 }

@@ -142,8 +142,9 @@ A hung or dead server is started again by the next call. An idle child gets a he
 
 ### REST
 
-Loopback only. Every `/v1` route needs the token from `rest.json` in the state dir (`x-mxp-token` header or
-`?token=`); the Host header must be the loopback address (DNS rebinding) and a foreign Origin is refused.
+Loopback only. Every `/v1` route needs the token from `rest.json` in the state dir (`x-mxp-token` header; a token in the
+URL is refused, URLs end up in logs) or the dashboard's session cookie (see Dashboard access); the Host header must be the
+loopback address (DNS rebinding) and a foreign Origin is refused.
 Routes: `/v1/status`, `/v1/doctor`, `/v1/readyz` (503 while a server is hung or dead), `/v1/calls` (last 300 calls: who, how
 long, how big, the error, and a shortened form of the arguments and of the first line of the answer; every failure
 carries `[req N]`), `/v1/sessions` (who called, from which client and project), `/v1/audit` (the whole trail, see below),
@@ -158,6 +159,20 @@ A server that ships a `widget.js` also gets a tab of its own. Everything a serve
 The dashboard binds loopback only; to open it from a phone see [docs/PHONE.md](docs/PHONE.md) (a design, nothing in it is turned on).
 Per 3 s tick the page asks for `status`, `sessions` and only the audit rows newer than the ones it has (an empty list
 when nothing happened); the heatmap is refreshed once a minute; a hidden tab does nothing.
+
+**Dashboard access.** The long-lived REST token (16 random bytes, new at every daemon start, `rest.json` mode 0600) is for
+gateways and trusted servers only: it is never in the page, a cookie, a URL, the audit or a log. Who can reach the dashboard:
+any process that can open a TCP connection to `127.0.0.1:<port>` with a loopback `Host` header; the daemon binds nothing
+else. What happens on `GET /`: the daemon starts a session (128 random bits from `/dev/urandom`, held in memory only,
+gone at a restart, 12 h, at most 64 at once, the oldest dropped first) and answers with `Set-Cookie: mxp_session=...;
+HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`, `Cache-Control: no-store` and `X-Frame-Options: DENY`. The page
+carries a second random value (CSRF) in a script constant, not the token. A read under `/v1` needs the cookie; a write
+(`POST /v1/call`, `reload`, start, stop) also needs the CSRF value in the `x-mxp-csrf` header and an `Origin` equal to
+`http://<Host>`; a request without an `Origin` on a write is refused. Cookie and CSRF values are compared in constant time.
+Widgets are unchanged: they run in a sandboxed frame without network, cookie or storage and call through the page with
+`postMessage`; the page forwards to `/v1/call` with its own session. A page left open past 12 h, or across a daemon restart,
+gets a 401 and reloads itself once. A page load by another local process also starts a session, so the dashboard is as
+open as the loopback port; see [docs/PHONE.md](docs/PHONE.md) for what that means for remote access.
 
 **Audit trail** (`crates/mxp-core/src/audit.rs`): one JSON line per call in `audit.jsonl` of the state dir (mode 0600),
 kept across restarts and across sessions: time, server, tool, milliseconds, ok, session, client, project, the arguments and
@@ -183,7 +198,7 @@ By real runs over stdio, debug build:
   call boots it in ~2.8 s, later calls ~1 ms, it cannot read host files, idle stop kills the VM, no firecracker left.
 - dashboard script run against the live REST (DOM stub, not a browser): all tabs render, filter and doctor work, no
   script errors; `readyz` 503 with a dead server; start, stop and the SSE stream work.
-- REST: no token 401, wrong Host 403, foreign Origin 403.
+- REST: no token 401, wrong Host 403, foreign Origin 403; dashboard session: no token in the page, cookie flags, wrong Host with a cookie 403, write without the CSRF header or the Origin 403, gateway token header still 200, `?token=` 401 (8 tests in `rest.rs`, over a real socket).
 - codemode: a write outside cwd and a socket are refused in bash and in TypeScript (the one bridge socket of the run excepted: it reaches the gateway's tools, never `codemode.run`, at most 200 calls, and the REST token stays outside the sandbox, `rest.json` is hidden); `~/.ssh` and credential files
   are hidden; output over 16 KiB is cut with a note; a timeout kills the run; snippets are versioned and a snippet
   that failed 3 times in a row is flagged.
