@@ -16,4 +16,5 @@ pub mod gateway;
 pub mod hub;
 pub mod nudge;
 pub mod rest;
+pub mod rules;
 pub mod stats;

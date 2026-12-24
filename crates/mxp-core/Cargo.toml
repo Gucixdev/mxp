@@ -10,6 +10,7 @@ axum = "0.8.9"
 dirs = "7.0.0"
 futures-util = "0.3.34"
 nucleo-matcher = "0.3.1"
+regex = "1.13.2"
 rmcp = { version = "3.16.0", features = ["server", "macros", "transport-io"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 schemars = "1.2.3"

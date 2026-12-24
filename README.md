@@ -78,7 +78,7 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 
 | crate | state |
 |---|---|
-| `mxp-core` | works: gateway `mxp` (tools `search`, `describe`, `call`, `status`); `src/chain.rs` keeps the calls that servers make to other servers through the gateway (a trusted child's token is `token.name`, so the audit shows `via codemode`) and refuses a call to the caller's own server, a loop, or a chain more than 4 deep; `src/agents.rs` keeps the agent registry and the `mxp.agents` tool answers from it (section Agents and the gate); `src/nudge.rs` adds one `hint:` line to a `codemode.run` answer when the bash code does by hand what graphify, mediactx or forge does better (grep or find on code, cat of a source file, curl, git), at most once per two minutes per line; `hooks/prefer-mxp` is the client-side twin: a Claude Code PreToolUse hook (matcher `Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*`) that never blocks, adds a `prefer-mxp:` reminder through `additionalContext` for raw Bash, Grep, Glob and MCP servers that MXP fronts, once per 90 s per line, and logs each reminder to `~/.local/state/mxp/nudges.log`; lazy child spawn, idle stop, hang detection, catalog on disk with fuzzy search, big results spilled to a file, call stats in SQLite, REST API and dashboard; the config, the server binaries and the manifests are polled, so a rebuilt adapter or a new `tools.json` is picked up while the gateway runs (the child restarts on its next call, the catalog is refreshed) |
+| `mxp-core` | works: gateway `mxp` (tools `search`, `describe`, `call`, `status`); `src/chain.rs` keeps the calls that servers make to other servers through the gateway (a trusted child's token is `token.name`, so the audit shows `via codemode`) and refuses a call to the caller's own server, a loop, or a chain more than 4 deep; `src/agents.rs` keeps the agent registry and the `mxp.agents` tool answers from it (section Agents and the gate); `src/rules.rs` keeps the block list the hub enforces before it forwards a call, and the read-only `mxp.rules` tool shows it (section Block list); `src/nudge.rs` adds one `hint:` line to a `codemode.run` answer when the bash code does by hand what graphify, mediactx or forge does better (grep or find on code, cat of a source file, curl, git), at most once per two minutes per line; `hooks/prefer-mxp` is the client-side twin: a Claude Code PreToolUse hook (matcher `Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*`) that never blocks, adds a `prefer-mxp:` reminder through `additionalContext` for raw Bash, Grep, Glob and MCP servers that MXP fronts, once per 90 s per line, and logs each reminder to `~/.local/state/mxp/nudges.log`; lazy child spawn, idle stop, hang detection, catalog on disk with fuzzy search, big results spilled to a file, call stats in SQLite, REST API and dashboard; the config, the server binaries and the manifests are polled, so a rebuilt adapter or a new `tools.json` is picked up while the gateway runs (the child restarts on its next call, the catalog is refreshed) |
 | `crates/adapters/MAIN/codemode` | works: `run` (bash or TypeScript on Deno, in bubblewrap), `snippet` (save, list, get, search, history, delete; versions kept), `stats` (heatmap, top, recent, fails), `types` (TypeScript declarations of every gateway tool, from their schemas). Code in the sandbox calls the gateway's other tools: `await tools.graphify.find({name: "main"})` in TypeScript, `mx graphify.find '{"name":"main"}'` in bash; `check=true` makes Deno type-check the code against the declarations before it runs. Every snippet has three scores: `user` and `model` (1-5, `snippet action=rate by=user|model score=N`) and `code` (0-100, computed from runs, share that worked, days used and how recent); `list` and `search` sort by the combined score (user 50%, code 30%, model 20%, only what exists), `score` shows the numbers. Source files: `main.rs` (the four-plus-one tools), `exec.rs` (the bubblewrap and Deno or bash launch, per-run host list), `bridge.rs` (the socket that lets sandboxed code call gateway tools and `own.*`), `dts.rs` (TypeScript declarations made from the tools' schemas), `db.rs` (snippets, runs, scores), `store.rs` (own tools). `tool` keeps own tools: one `.ts` or `.sh` file each in a git repo of their own (`MXP_TOOLS_DIR`, default `~/.local/share/mxp/codemode/tools`), with a first-line header `// mxp-tool: {"about":"..","net":["host"],"tags":".."}`; a tool is saved and committed (never pushed) only after a test run exits 0, can reach only its listed hosts (none by default; bash tools have no network), and is called as `tools.own.NAME(args)` or `mx own.NAME '{json}'`; commit identity comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL` |
 | `crates/adapters/MAIN/graphify` | works: code graph of any project in one SQLite shard per project; 7 tools (`find`, `show`, `links`, `map`, `sql`, `history`, `projects`); tree-sitter for 84 languages plus Markdown and SQL DDL; `map view=check` runs 50 static rules and your own from `.graphify/rules.toml`; secrets in code are masked; has its own dashboard widget. 104 tests |
 | `hooks/` | works for Claude Code, other CLIs NOT CHECKED: `prefer-mxp` (PreToolUse; a reminder on every raw Bash, Grep, Glob or fronted MCP call, per agent, never blocks, log in `~/.local/state/mxp/nudges.log` with the agent id), `subagent-mxp` (SessionStart and SubagentStart; puts the MXP rules, under 1,500 bytes, at the top of every session and subagent), `test-prefer-mxp.sh` (10 checks). Wiring: both in `~/.claude/settings.json`, matcher `Bash\|Grep\|Glob\|mcp__openapi__.*\|mcp__own-mcp__.*\|mcp__github__.*\|mcp__context7__.*\|mcp__deepwiki__.*`; the reminder window is `PREFER_MXP_QUIET_S` (default 0 = every call) |
@@ -228,9 +228,8 @@ written to disk at most once a minute, register, end and expiry at once.
   turned away, and a call that codemode makes from inside a `codemode.run` is already inside a gated call, so it is
   attributed to the run's server, not to the agent. A script that calls REST with the token and no headers is a caller
   with no id: in `require` it is refused like any other. A gateway started with `MXP_INPROCESS=1` has no identity and no gate.
-- The wall is the sandbox and the block list that comes next (docs/ROADMAP.md, row Block list), which can target an agent
-  UUID. This step names callers; it blocks nothing by itself except in `require`, and `require` only turns away honest
-  forgetfulness.
+- The wall is the sandbox and the block list (section Block list), which can target an agent UUID. The id names callers; it
+  blocks nothing by itself except in `require`, and `require` only turns away honest forgetfulness.
 
 **Per client (read in docs, 2026-12-24; the Codex, Qwen Code and Kimi answers come from DeepWiki summaries of the sources,
 not from running those clients).**
@@ -256,6 +255,83 @@ not from running those clients).**
   id from its environment yet (an env var is per process, so it would name a session, not a subagent); a follow-up could read
   `MXP_AGENT` at start, and `_meta` ids from Codex and Qwen Code as the session label.
 
+## Block list
+
+Why: the user wants to say, per project or per session, what the model and the agents it starts may not call: a server
+(`forge`), one tool (`forge.change`), one action of a tool (`change` with `action=push force=true`), a codemode adapter, a
+bash command pattern. Without it the only brake was to remove a server from the config for everybody.
+
+**Model.** A rule is `{id, effect, target, scope, note, created, expires?}` in `rules.json` of the state dir
+(`crates/mxp-core/src/rules.rs`).
+- `effect`: `deny` refuses; `ask` refuses until the user allows that call in the dashboard; `allow` is made only by an
+  approval. A deny always wins over an allow, and of several denies the first in the file decides. No matching rule: the call
+  goes on, as before.
+- `target` (every field that is set must match; at least one is required): `server`; `tool` (`change`, or `forge.change`,
+  which is split); `arg_match` (top-level argument fields, each a text, a number, `true` or `false`, or `/regex/`; a missing
+  field does not match); `adapter` (a codemode adapter: a `lang=ts` run whose code names `adapters.NAME`);
+  `bash_pattern` (a regex over the code of `codemode.run` with `lang=bash`, the default, and over a bash snippet when it is
+  saved). Patterns are at most 300 characters and compiled when the rule is added; a bad regex is refused then.
+- `scope`: global, one project (the folder name the gateway sends in `x-mxp-project`), one session (UUID) or one agent (UUID).
+- `ask`: the refusal names the rule and says the user can allow it once or for the session in the tab Rules. One entry waits
+  per distinct call (rule, tool, arguments, session, agent; a repeat raises its count). Allow once makes an allow rule for
+  that tool and those exact arguments, for that session (or agent), used up by the next matching call; allow session makes
+  one for the tool, any arguments, for that session. Both expire after 10 minutes. A pending entry is dropped after 1 hour.
+  Dismiss forgets it.
+- The file: mode 0600, written to `rules.json.tmp`, the old file moved to `rules.json.1`, the new one moved into place,
+  a `version` counter up by one each time; expired rules are dropped at the next write. It is read once, when the daemon
+  starts: editing it by hand needs a restart. A missing file is created empty (a crash between the two moves is repaired
+  from `rules.json.1`). A file that does not parse, or holds a rule that does not compile, **fails closed**: every call is
+  refused, except `mxp.*` and the dashboard, with a message that says so, and no rule can be added until the user presses
+  "start with an empty list" in the tab, which moves the file to `rules.json.bad-TIME` (kept, not deleted).
+
+**Where it is enforced.** In the hub, in the one function every door ends in (`call_via`), before the call is forwarded: REST
+`/v1/call` with a token, a gateway on stdio (through the daemon or `MXP_INPROCESS=1`), and the calls a codemode script makes
+through its bridge. Not enforced for: the built-in server `mxp` (so `mxp.agents` and `mxp.rules` stay usable), and the
+dashboard's own cookie session, which is the user. A refusal is an audit line (who, `server.tool`, the rule id and note, the
+arguments as the audit stores them anyway), HTTP 403 over REST, and the text the model reads names the rule and says not to
+look for a way round.
+
+A call a script makes through the bridge carries no session or agent header, so the scoped rules cannot see who it is. The hub
+keeps the calls in progress per server: a bridge call of `codemode` is judged as the callers of the `codemode.run` calls in
+progress at that moment (any of them fitting a scope counts, which is the strict reading when several run at once); with none
+in progress only global rules apply; if every one in progress was started from the dashboard, it is exempt as the user's.
+
+**Who can change it.** Only the dashboard's cookie session, with its CSRF value and same-origin check (the guard of every
+write). The write routes (`POST /v1/rules`, `DELETE /v1/rules/{id}`, `POST /v1/rules/pending/{id}/approve` and
+`.../dismiss`, `POST /v1/rules/reset`) answer 403 to any request that carries an `x-mxp-token` header, the bare token and
+`token.name` of a trusted child (the codemode bridge) alike, even with a cookie beside it. No MCP tool of any server calls
+them. `mxp.rules` (and `GET /v1/rules`) is read only: it ignores its arguments. Every change is an audit line of the server
+`mxp`, tool `rules.add`, `rules.delete`, `rules.approve`, `rules.dismiss` or `rules.reset`, with the first 8 characters of the
+dashboard session that made it. In the sandbox of `codemode` the three files `rules.json`, `.1` and `.tmp` are bound read-only
+over themselves, so a run whose cwd is the state dir cannot replace, empty or move them (it can read them).
+
+**Dashboard.** Tab Rules (the tab name shows how many calls wait): calls waiting with allow once, allow session and dismiss;
+the rules with what they target, scope, time left, note and delete; a form with the target kind (server, tool, tool with
+arguments, adapter, bash pattern), the scope picked from the projects, sessions and live agents the daemon knows, deny or
+ask, expiry (never, 1 h, 8 h, 24 h, 7 d) and a note. Buttons and fields are at least 44 px high; under 480 px the rows stack
+and the nav scrolls sideways. Rows are built with `textContent`, never with markup made from data, and the page holds no token.
+
+**Limits, to be read before relying on it.**
+- Only calls through the gateway are controlled. Claude Code's own Bash, Edit and Write, and the shell of any other client,
+  do not pass through MXP, so a rule on `git push` stops `codemode.run` and `forge.change`, not the client's own shell tool.
+- A `bash_pattern` is a filter, not a wall. It reads the text of the command: `git push --for''ce`, a variable, `base64 -d | sh`,
+  a script file written first, or the same push from `lang=ts` (`Deno.Command`) all pass it. A run of a saved snippet by name
+  carries no code in its arguments, so a pattern sees a snippet only when it is saved. The wall is the sandbox (no network, a
+  read-only disk, no credentials) and a rule on the tool that does the real work (`forge.change` with `force=true`).
+  The `adapter` target is the same kind of filter over TypeScript text.
+- The rules file lives in the state dir, outside the sandbox's writable area. That holds only while the run keeps the default
+  `net=false`: a run with `net=true`, or any program of the client's own (its Bash tool), can reach the loopback port, load
+  `GET /` and get a dashboard session with its CSRF value, because the page is served to any local process that sends a
+  loopback Host (see docs/PHONE.md). Such a process could then write rules. This is the same hole the dashboard has for every
+  other write (stop a server, end an agent); the block list does not close it. Every such write is in the audit, with the
+  session prefix, and the tab shows no history of its own: read the audit for the server `mxp`, tools `rules.*`.
+- The agent UUID in a scope is the label the caller states (see Agents and the gate): a rule scoped to an agent holds only for
+  a caller that sends that label. Scope a rule to a project or globally when it must hold for a caller that lies.
+- Several runs in progress make a script's scope ambiguous (above), and a script call with none in progress meets only global
+  rules. A global rule is the only one that does not depend on attribution.
+- Approvals are in memory only: the pending list is lost at a restart; the allow rules they made are in the file until they
+  expire. The list is read at start, not watched.
+
 ## Checked
 
 By real runs over stdio, debug build:
@@ -265,6 +341,15 @@ By real runs over stdio, debug build:
   session got its own random session UUID and its call with the id passed the gate (`no server "forge"`, past the gate), an
   unknown id on `mxp.agents list` was marked `unknown`, `agents.json` was mode 600, `status` listed the live agent.
 
+- block list, over a real daemon (loopback port 19291, temp state dir): a deny on `forge.change` with `action=push force=true`
+  refused a token call with 403 and the rule id and note, let `force=false` go on (`no server "forge"`, past the list) and did
+  not stop the dashboard cookie; the bare token and `token.codemode` got 403 on add and reset; `mxp.rules` ignored
+  `action=delete`; an ask rule refused, the dashboard allowed it once, the next call went on and the one after asked again;
+  `rules.json` was mode 600 with `rules.json.1`, the rules survived a restart (version 5, 2 rules), a file that held `{ nope`
+  refused every call but `mxp.agents`, and reset moved it to `rules.json.bad-TIME`. The Rules tab script (list, allow
+  session, delete, add through the form, a bad regex shown as the error) ran against that daemon on a DOM stub in node, not
+  in a browser. mxp-core tests 57 -> 87 (17 in `rules.rs`, 8 in `hub.rs`, 5 in `rest.rs`), codemode +1 (the state dir as
+  cwd cannot change `rules.json`, `.1` or move them; it can read).
 - gateway tool list is 4 tools, 1811 bytes; first `search` indexes a cold server in ~15 ms; a warm call ~20 ms;
   a cold start ~7 ms.
 - a call over its timeout returns after the timeout, the child is killed, status says `hung`, the next call restarts it.
@@ -281,7 +366,7 @@ By real runs over stdio, debug build:
   are hidden; output over 16 KiB is cut with a note; a timeout kills the run; snippets are versioned and a snippet
   that failed 3 times in a row is flagged.
 
-Not checked: the Firecracker launcher with the AlmaLinux image (it has no `mxp-guest` yet) or with MXC policy inside the guest, the dashboard in a real browser (layout, colours, hover texts), registration in a client, any measurement of tokens or latency against another gateway.
+Not checked: the Firecracker launcher with the AlmaLinux image (it has no `mxp-guest` yet) or with MXC policy inside the guest, the dashboard in a real browser (layout, colours, hover texts, the Rules tab at 360 px: no browser was available), registration in a client, any measurement of tokens or latency against another gateway.
 Not built: `ttlMs` caching hints, the MCP tasks extension, trace context, forwarding frames without parsing.
 
 ## Code graph (`graphify`)

@@ -24,6 +24,14 @@ pre{background:var(--card);border:1px solid var(--line);border-radius:6px;paddin
 .desc{color:var(--dim);margin:0 0 .9em;max-width:80ch}.about{margin:.1em 0 .5em}.tier{font-size:.78em;margin-left:.6em;padding:.02em .5em;border-radius:4px;border:1px solid currentColor;font-weight:400}.tier.trusted{color:var(--ok)}.tier.untrusted{color:var(--busy)}.tl{margin:.5em 0;border-top:1px solid var(--line);padding-top:.4em;font-size:.92em}.tl>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#cfgerr{padding:.5em 1em;border-bottom:1px solid var(--line)}iframe.w{width:100%;border:0;min-height:120px;display:block;color-scheme:dark}
 td.w{max-width:36ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}tr.open td.w{white-space:pre-wrap;word-break:break-word;max-width:60ch}tr[data-t]{cursor:pointer}#awrap{max-height:62vh;overflow:auto}.bar{margin:.4em 0}select{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:4px;padding:.2em .5em;font:inherit}.dot{color:var(--ok)}.idle{color:var(--cold)}
 .ok{color:var(--ok)}.warn{color:var(--busy)}.FAIL{color:var(--bad)}small{color:var(--dim)}
+#rules h3{margin:1.4em 0 .3em;font-size:1em;font-weight:600}#rules label{display:block;margin:.6em 0 .2em;color:var(--dim)}
+#rules button.r,#rules select,#rules input[type=text],#rules textarea{min-height:44px;padding:.4em .8em;font:inherit}
+#rules button.r{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:4px;cursor:pointer;margin:.2em .3em .2em 0}#rules button.r:hover{border-color:var(--start)}#rules button.r:disabled{opacity:.4;cursor:default}
+#rules button.go{border-color:var(--ok)}#rules button.no{border-color:var(--bad)}
+#rules select,#rules input[type=text]{width:100%;max-width:520px;margin-bottom:.2em}#rules textarea{width:100%;max-width:520px;background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:4px}
+.rrow{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.6em .8em;margin:.5em 0;display:flex;gap:.8em;align-items:center;flex-wrap:wrap}.rrow .rt{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.rrow .deny{color:var(--bad)}.rrow .ask{color:var(--busy)}.rrow .allow{color:var(--ok)}.rrow .gone{opacity:.5}
+@media(max-width:480px){main{padding:.6em}header{flex-wrap:wrap}nav{overflow-x:auto}nav button{min-height:44px;white-space:nowrap}#rules select,#rules input[type=text],#rules textarea{max-width:none}.rrow{display:block}}
 </style>
 <header><b>mxp</b><span id=sum>…</span><span style="margin-left:auto"><small id=rl></small> <button class=a id=reload title="Read the server config again now. Servers that did not change keep running. It also happens by itself within a second of saving the file.">reload config</button></span></header>
 <div id=cfgerr class=err hidden></div>
@@ -37,6 +45,26 @@ td.w{max-width:36ch;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}tr
 <section id=events class=core><h2>Events</h2><p class=desc>State changes as they happen: starting, ready, hung, stopped.</p><table id=et></table></section>
 <section id=tools class=core><h2>Tools</h2><p class=desc>Every tool the servers offer. Servers that were never started are listed if their config has a manifest file or names the tools; click a row for the schema.</p><input type=text id=q placeholder="search tools: server, name or words from the description"><table id=tt></table><pre id=desc hidden></pre></section>
 <section id=doctor class=core><h2>Doctor</h2><p class=desc>Static checks of the config: commands, wrappers and folders exist. Nothing is started.</p><button class=a id=run title="Checks the config without starting any server">run checks</button><div id=dout></div></section>
+<section id="rules"><h2>Block list</h2>
+<p class=desc>Rules the model and the agents it starts must follow: a call that matches is refused before it reaches the server. deny refuses. ask refuses until you allow that call here, once or for the session, for 10 minutes. Nothing here limits you at this page. It controls calls that go through the gateway, not a program's own shell or editor (see the README, Block list). The model cannot change these rules.</p>
+<div id=rbroken class=err hidden><span id=rbtxt></span><p><button class="r no" id=rreset title="Move the unreadable file aside (it is kept as rules.json.bad-TIME) and start with no rules">start with an empty list</button></p></div>
+<h3>Waiting for your answer</h3><div id=rpend></div>
+<h3>Rules</h3><div id=rlist></div>
+<h3>Add a rule</h3>
+<form id=rform autocomplete=off>
+<label for=rf-effect>what happens</label><select id=rf-effect><option value=deny>deny: always refuse</option><option value=ask>ask: refuse until I allow it</option></select>
+<label for=rf-kind>what it blocks</label><select id=rf-kind><option value=server>a whole server</option><option value=tool>one tool</option><option value=action>a tool with certain arguments (force push)</option><option value=adapter>a codemode adapter</option><option value=bash>a bash command pattern in codemode</option></select>
+<div data-k="server"><label for=rf-server>server</label><input type=text id=rf-server list=rf-servers placeholder="forge"></div>
+<div data-k="tool action"><label for=rf-tool>tool (server.tool)</label><input type=text id=rf-tool list=rf-tools placeholder="forge.change"></div>
+<div data-k="action"><label for=rf-args>arguments, one per line: field=value or field=/regex/</label><textarea id=rf-args rows=3 placeholder="action=push&#10;force=true"></textarea></div>
+<div data-k="adapter"><label for=rf-adapter>adapter name</label><input type=text id=rf-adapter placeholder="slack"></div>
+<div data-k="bash"><label for=rf-bash>regex over the command (a filter, not a wall)</label><input type=text id=rf-bash placeholder="git\s+push\s+.*--force"></div>
+<label for=rf-scope>applies to</label><select id=rf-scope></select>
+<label for=rf-exp>for how long</label><select id=rf-exp><option value="">until I delete it</option><option value=3600>1 hour</option><option value=28800>8 hours</option><option value=86400>24 hours</option><option value=604800>7 days</option></select>
+<label for=rf-note>note (shown to the model in the refusal)</label><input type=text id=rf-note maxlength=200 placeholder="why">
+<p><button class="r go" type=submit>add rule</button> <span id=rmsg></span></p>
+<datalist id=rf-servers></datalist><datalist id=rf-tools></datalist>
+</form></section>
 </main>
 <script>
 const C="__CSRF__",H={"x-mxp-csrf":C}; // per page load; the session itself is an HttpOnly cookie the page cannot read
@@ -45,7 +73,7 @@ const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&
 const $=id=>document.getElementById(id);
 const get=async p=>again(await fetch("/v1/"+p,{headers:H})).json();
 const post=async p=>again(await fetch("/v1/"+p,{method:"POST",headers:H})).json();
-const tabs=[["overview","Overview","Everything about the gateway on one page: servers, sessions, calls, stats, events, tools, doctor. A server that brings a widget also gets a tab of its own."]];
+const tabs=[["overview","Overview","Everything about the gateway on one page: servers, sessions, calls, stats, events, tools, doctor. A server that brings a widget also gets a tab of its own."],["rules","Rules","The block list: commands, tools and servers the model and its agents may not call, per project, session or agent. Calls that wait for your answer are listed here."]];
 let cur=location.hash.slice(1).split("/")[0]||"overview";let ARG=location.hash.includes("/")?decodeURIComponent(location.hash.slice(location.hash.indexOf("/")+1)):""; // #w-NAME/ARG: deep link into a widget
 function show(t){cur=t;location.hash=t;for(const s of document.querySelectorAll("section.core"))s.classList.toggle("on",t=="overview");for(const[k]of tabs)if(k!="overview")$(k).classList.toggle("on",k==t);for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==t);$("tabdesc").textContent=(tabs.find(x=>x[0]==t)||[])[2]||"";cat=null;refresh(true)}
 const nav=()=>{$("nav").innerHTML=tabs.map(([k,l,d])=>`<button data-t="${esc(k)}" title="${esc(d)}">${esc(l)}</button>`).join("")};nav();
@@ -93,7 +121,7 @@ function toolList(v){const tl=((cat||{})[v.name]||{}).tools||[];
  if(!tl.length)return `<div class=tl><small>tools: not known yet (no manifest file in the config; press start, or write one with mxp manifest)</small></div>`;
  return `<div class=tl>${tl.slice(0,8).map(t=>`<div title="${esc(t.about)}"><b>${esc(t.name)}</b> <span class=kv>${esc(short(t.about))}</span></div>`).join("")}${tl.length>8?`<small>+${tl.length-8} more: Tools below</small>`:""}</div>`}
 let LS=null,heatAt=0;
-async function status(){const s=await get("status"),e=s.gateway.config_error;LS=s;$("cfgerr").hidden=!e;if(e)$("cfgerr").textContent="config not loaded, still running the previous one: "+e;
+async function status(){const s=await get("status"),e=s.gateway.config_error;LS=s;$("cfgerr").hidden=!e;rulesBadge(s);if(e)$("cfgerr").textContent="config not loaded, still running the previous one: "+e;
  const sg=s.servers.map(v=>v.name+":"+v.tools).join();if(!cat||sg!==catSig){cat=await get("catalog");catSig=sg}
  for(const v of s.servers)if(v.widget&&!W[v.name])await newWidgets();return s}
 $("reload").onclick=async()=>{$("rl").textContent="…";try{const r=await post("reload");$("rl").textContent=r.error?r.error:`+${r.added.length} −${r.removed.length} ~${r.changed.length}`;await refresh()}catch(e){$("rl").textContent=String(e)}setTimeout(()=>$("rl").textContent="",6000)};
@@ -110,11 +138,58 @@ function stats(){if(Date.now()-heatAt>6e4){heatAt=Date.now();heat().catch(()=>{}
 const ev=[];const es=new EventSource("/v1/events");es.onerror=()=>{if(es.readyState==2)again({status:401})};es.onmessage=m=>{const e=JSON.parse(m.data);ev.unshift(e);if(ev.length>200)ev.pop();if(cur=="overview")events()};
 function events(){$("et").innerHTML="<tr><th>time<th>server<th>state<th>detail"+ev.slice(0,60).map(e=>`<tr><td>${new Date(e.ts*1000).toLocaleTimeString()}<td>${esc(e.server)}<td class="${esc(e.state)}">${esc(e.state)}<td>${esc(e.detail||"")}`).join("")}
 $("onlyf").onchange=()=>calls();$("sf").onchange=()=>calls();$("aq").oninput=()=>{clearTimeout(window.aqt);window.aqt=setTimeout(()=>calls(),250)};$("older").onclick=()=>calls(true);$("ct").onclick=e=>{const tr=e.target.closest("tr[data-t]");if(!tr)return;const k=+tr.dataset.t;openRows.has(k)?openRows.delete(k):openRows.add(k);tr.classList.toggle("open")};
-async function refresh(full){try{if(cur.startsWith("w-")){servers_sum();await wshow(cur)}else await Promise.all([servers().then(stats),sessions().then(calls),events(),full?tools():0])}catch(e){$("sum").textContent="no answer: "+e}}
+async function refresh(full){try{if(cur=="rules"){servers_sum();await rulesTab()}else if(cur.startsWith("w-")){servers_sum();await wshow(cur)}else await Promise.all([servers().then(stats),sessions().then(calls),events(),full?tools():0])}catch(e){$("sum").textContent="no answer: "+e}}
 let busy=false;
-const tick=async()=>{if(document.hidden||busy)return;busy=true;try{if(cur=="overview")await refresh(false);else await servers_sum()}finally{busy=false}};
+const tick=async()=>{if(document.hidden||busy)return;busy=true;try{if(cur=="overview")await refresh(false);else if(cur=="rules"){await servers_sum();await rulesTab()}else await servers_sum()}finally{busy=false}};
 setInterval(tick,3000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)tick()});
 async function servers_sum(){try{const g=(await status()).gateway;$("sum").textContent=`pid ${g.pid} · up ${ago(g.uptime_s)} · ${g.tools_known} tools known`}catch(e){$("sum").textContent="no answer: "+e}}
+// rules tab
+const RP="/v1/rules";
+const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n};
+const rcall=async(m,suffix,body)=>{const r=again(await fetch(RP+(suffix||""),{method:m,headers:{...H,"content-type":"application/json"},body:body==null?undefined:JSON.stringify(body)}));const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||("HTTP "+r.status));return j};
+const rmsg=(t,bad)=>{const m=$("rmsg");m.textContent=t;m.className=bad?"FAIL":"ok"};
+function rulesBadge(s){const n=(s.rules&&s.rules.pending)||0,l="Rules"+(n?" ("+n+" waiting)":"");if(tabs[1]&&tabs[1][0]=="rules"&&tabs[1][1]!=l){tabs[1][1]=l;nav();for(const b of $("nav").children)b.classList.toggle("on",b.dataset.t==cur)}}
+function targetText(t){const p=[];if(t.server)p.push("server "+t.server);if(t.tool)p.push("tool "+t.tool);for(const[k,v]of Object.entries(t.arg_match||{}))p.push(k+" = "+v);if(t.adapter)p.push("adapter "+t.adapter);if(t.bash_pattern)p.push("bash /"+t.bash_pattern+"/");if(t.args_hash)p.push("these exact arguments");return p.join(" · ")}
+function scopeText(s){return s.kind=="global"?"everybody":s.kind+" "+(s.kind=="project"?s.value:sid(s.value))}
+function leftText(r,now){if(r.expires==null)return"no expiry";const l=r.expires-now;return l<=0?"expired":l<90?l+" s left":l<5400?Math.round(l/60)+" min left":Math.round(l/3600)+" h left"}
+function ruleRow(r,now){const row=el("div","rrow"+(r.active?"":" gone")),t=el("div","rt");
+ t.append(el("b",r.effect,r.effect+(r.once?" (once)":""))," ",el("span",null,targetText(r.target)),el("br"),el("small",null,"for "+scopeText(r.scope)+" · "+leftText(r,now)+(r.note?" · "+r.note:"")+" · "+sid(r.id)));
+ const b=el("button","r no","delete");b.title="Remove this rule now";b.onclick=async()=>{b.disabled=true;try{await rcall("DELETE","/"+encodeURIComponent(r.id));await rulesTab()}catch(e){rmsg(String(e.message||e),1);b.disabled=false}};
+ row.append(t,b);return row}
+function pendRow(p){const row=el("div","rrow"),t=el("div","rt");
+ t.append(el("b",null,p.tool)," ",el("span",null,p.args||""),el("br"),el("small",null,[p.client||"?",p.project,p.session?"#"+sid(p.session):"",p.agent?"agent "+sid(p.agent):"",p.count+"x","rule "+sid(p.rule)].filter(Boolean).join(" · ")));
+ const mk=(label,cls,title,f,off)=>{const b=el("button","r "+cls,label);b.title=title;b.disabled=!!off;b.onclick=async()=>{for(const x of row.querySelectorAll("button"))x.disabled=true;try{await f();await rulesTab()}catch(e){rmsg(String(e.message||e),1);await rulesTab()}};return b};
+ const q="/pending/"+encodeURIComponent(p.id);
+ row.append(t,mk("allow once","go","Let this exact call through one time. The model must then repeat it.",()=>rcall("POST",q+"/approve",{mode:"once"})),
+  mk("allow session","go","Let this tool through for this session, 10 minutes.",()=>rcall("POST",q+"/approve",{mode:"session"}),!p.can_session),
+  mk("dismiss","no","Forget this request; the call stays refused.",()=>rcall("POST",q+"/dismiss")));return row}
+let rsig="",ssig="";
+function drawRules(d){const sig=JSON.stringify([d.version,d.broken,d.pending,d.rules.map(r=>r.active)]);
+ $("rbroken").hidden=!d.broken;$("rbtxt").textContent=d.broken?"The rules file cannot be read, so every call except mxp.* is refused until you reset it. "+d.broken:"";
+ if(sig==rsig)return;rsig=sig;
+ const pend=$("rpend"),list=$("rlist");
+ pend.replaceChildren(...(d.pending.length?d.pending.map(pendRow):[el("small",null,"nothing is waiting")]));
+ list.replaceChildren(...(d.rules.length?d.rules.map(r=>ruleRow(r,d.now)):[el("small",null,"no rules: every call goes through, as without this feature")]))}
+function fillScope(sess,ag){const sig=JSON.stringify([sess.map(x=>[x.id,x.project]),ag]);if(sig==ssig)return;ssig=sig;const sel=$("rf-scope"),keep=sel.value;sel.replaceChildren();
+ const og=(l,items)=>{if(!items.length)return;const g=document.createElement("optgroup");g.label=l;for(const[v,t]of items){const o=el("option",null,t);o.value=v;g.append(o)}sel.append(g)};
+ og("everybody",[["global|","every project, session and agent"]]);
+ og("one project",[...new Set(sess.map(x=>x.project).filter(Boolean))].map(p=>["project|"+p,p]));
+ og("one session",sess.map(x=>["session|"+x.id,(x.client||"?")+(x.project?" · "+x.project:"")+" #"+sid(x.id)+(x.active?" (active)":"")]));
+ og("one agent",ag.map(a=>["agent|"+a.uuid,(a.client||"?")+" · "+short(a.task,40)+" #"+sid(a.uuid)]));
+ if([...sel.options].some(o=>o.value==keep))sel.value=keep}
+function fillLists(){const sv=$("rf-servers"),tl=$("rf-tools");if(!cat||sv.dataset.n==Object.keys(cat).join())return;sv.dataset.n=Object.keys(cat).join();sv.replaceChildren();tl.replaceChildren();
+ for(const[s,v]of Object.entries(cat)){const o=document.createElement("option");o.value=s;sv.append(o);for(const t of v.tools){const q=document.createElement("option");q.value=s+"."+t.name;tl.append(q)}}}
+async function rulesTab(){if(!cat)cat=await get("catalog");const[d,sess,ag]=await Promise.all([get("rules"),get("sessions"),get("agents")]);drawRules(d);fillScope(sess,(ag.agents||[]).filter(a=>!a.ended));fillLists()}
+function kindShow(){const k=$("rf-kind").value;for(const n of document.querySelectorAll("#rform [data-k]"))n.hidden=!n.dataset.k.split(" ").includes(k)}
+$("rf-kind").onchange=kindShow;kindShow();
+function argLines(t){const m={};for(const l of t.split("\n")){const x=l.trim();if(!x)continue;const i=x.indexOf("=");if(i<1)throw new Error("an argument is written field=value: "+x);m[x.slice(0,i).trim()]=x.slice(i+1).trim()}return m}
+$("rform").onsubmit=async e=>{e.preventDefault();rmsg("");const k=$("rf-kind").value,v=id=>$(id).value.trim(),t={};
+ try{if(k=="server")t.server=v("rf-server");if(k=="tool"||k=="action")t.tool=v("rf-tool");if(k=="action")t.arg_match=argLines($("rf-args").value);if(k=="adapter")t.adapter=v("rf-adapter");if(k=="bash")t.bash_pattern=v("rf-bash");
+  const sc=$("rf-scope").value,i=sc.indexOf("|"),exp=+$("rf-exp").value;
+  await rcall("POST","",{effect:$("rf-effect").value,target:t,scope:{kind:sc.slice(0,i),value:sc.slice(i+1)},note:v("rf-note"),expires_in_s:exp||null});
+  rmsg("added");$("rf-note").value="";await rulesTab()}catch(x){rmsg(String(x.message||x),1)}};
+$("rreset").onclick=async()=>{try{await rcall("POST","/reset");rsig="";await rulesTab()}catch(x){rmsg(String(x.message||x),1)}};
+// end rules tab
 /* Widgets: a server may bring a JavaScript file; it gets a tab of its own. It is cudzy kod, so it runs in a frame with
    sandbox=allow-scripts (no access to this page, its session or storage) and a CSP without network. The only way out is
    postMessage; this side answers `call` and only for the widget's own server. */

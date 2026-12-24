@@ -98,7 +98,8 @@ fn with_toolbox(path: &str, home: &str, over: Option<&str>) -> String {
     }
 }
 
-fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
+/// `runtime`: the folders that hold the user's agent sockets (see `runtime_dirs`); `run` passes the real ones, a test its own.
+fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>, runtime: &[PathBuf]) -> Command {
     let home = std::env::var("HOME").unwrap_or_default();
     let mut c = Command::new("bwrap");
     c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
@@ -109,6 +110,17 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
     c.arg("--bind").arg(cwd).arg(cwd).arg("--chdir").arg(cwd);
     if let Some(b) = bridge {
         c.arg("--bind").arg(b).arg(b).arg("--setenv").arg("MX_SOCK").arg(b.join("s"));
+    }
+    // The runtime dir (/run/user/UID) holds the sockets of the user's gpg-agent, ssh-agent, D-Bus and podman. `--unshare-net`
+    // does not stop a connect to a path socket, so the dir is covered by a tmpfs; only the bridge folder is bound back.
+    // A cwd inside it is covered too (the run then fails at `--chdir`, which is safe).
+    for r in runtime {
+        c.arg("--tmpfs").arg(r);
+        if let Some(b) = bridge {
+            if b.starts_with(r) && b != r.as_path() {
+                c.arg("--bind").arg(b).arg(b);
+            }
+        }
     }
     // The masks come after the binds of cwd and the bridge: a cwd above a masked folder ($HOME, the state dir) would uncover it again.
     let extra = std::env::var("MXP_MASK").unwrap_or_default();
@@ -124,6 +136,17 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
     if let Some(d) = crate::keys::mask_dir() {
         c.arg("--tmpfs").arg(d);
     }
+    // the block list (the daemon's rules.json, its backup and its temp file): readable, never changeable from a run. A file is bound
+    // read-only over itself, so even a cwd that is the state dir (writable) cannot replace, empty or move it. Only files that exist
+    // are bound; the daemon creates rules.json at start.
+    if let Some(d) = crate::switch::dir() {
+        for n in ["rules.json", "rules.json.1", "rules.json.tmp"] {
+            let p = d.join(n);
+            if p.is_file() {
+                c.arg("--ro-bind").arg(&p).arg(&p);
+            }
+        }
+    }
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     let path = with_toolbox(&path, &home, std::env::var("MXP_TOOLBOX").ok().as_deref());
     c.args(["--setenv", "PATH", &path, "--setenv", "HOME", &home, "--setenv", "LANG", "C.UTF-8", "--setenv", "TERM", "dumb"]);
@@ -131,9 +154,13 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
 }
 
 pub async fn run(s: Spec) -> Outcome {
+    run_with(s, &runtime_dirs()).await
+}
+
+pub async fn run_with(s: Spec, runtime: &[PathBuf]) -> Outcome {
     let t0 = Instant::now();
     let cwd = std::fs::canonicalize(&s.cwd).unwrap_or(s.cwd.clone());
-    let mut c = sandbox(&cwd, s.net || (s.lang == "ts" && !s.hosts.is_empty()), s.bridge.as_deref());
+    let mut c = sandbox(&cwd, s.net || (s.lang == "ts" && !s.hosts.is_empty()), s.bridge.as_deref(), runtime);
     let args_json = if s.args.is_null() { String::new() } else { s.args.to_string() };
     if !args_json.is_empty() {
         c.args(["--setenv", "ARGS", &args_json]);
@@ -217,6 +244,29 @@ pub async fn run(s: Spec) -> Outcome {
     }
 }
 
+/// The folders to cover: `$XDG_RUNTIME_DIR` and `/run/user/UID` of the user who runs this process, when they exist.
+fn runtime_dirs() -> Vec<PathBuf> {
+    runtime_dirs_of(std::env::var_os("XDG_RUNTIME_DIR"), own_uid())
+}
+
+fn runtime_dirs_of(xdg: Option<std::ffi::OsString>, uid: Option<u32>) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = Vec::new();
+    let default = uid.map(|u| PathBuf::from(format!("/run/user/{u}")));
+    for p in xdg.map(PathBuf::from).into_iter().chain(default) {
+        // never `/`: a tmpfs over it would empty the sandbox
+        if p.is_absolute() && p.parent().is_some() && p.is_dir() && !v.contains(&p) {
+            v.push(p);
+        }
+    }
+    v
+}
+
+/// The real uid, from `/proc/self/status` (no libc needed).
+fn own_uid() -> Option<u32> {
+    let st = std::fs::read_to_string("/proc/self/status").ok()?;
+    st.lines().find_map(|l| l.strip_prefix("Uid:")).and_then(|r| r.split_whitespace().next()).and_then(|x| x.parse().ok())
+}
+
 fn early(msg: &str) -> Outcome {
     Outcome { exit: Some(127), timed_out: false, ms: 0, stdout: String::new(), stderr: msg.into(), out_total: 0, err_total: msg.len() }
 }
@@ -264,5 +314,141 @@ mod tests {
         assert_eq!(on_host, ["keys.env"]);
         // the host still has it
         assert_eq!(crate::keys::lookup("SLACK_TOKEN").as_deref(), Some(value.as_str()));
+    }
+
+    fn bwrap_works() -> bool {
+        let works = std::process::Command::new("bwrap").args(["--ro-bind", "/", "/", "true"]).status().is_ok_and(|s| s.success());
+        if !works {
+            eprintln!("skipped: bwrap cannot start here");
+        }
+        works
+    }
+
+    /// Answers every connection with one line, so a test can tell that it reached this socket and not another.
+    fn serve_line(path: &Path, line: &'static str) {
+        let l = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let _ = c.write_all(line.as_bytes()).await;
+            }
+        });
+    }
+
+    /// The runtime dir holds the sockets of the user's gpg-agent, ssh-agent, D-Bus and podman. A run must not reach them
+    /// (`--unshare-net` does not affect path sockets), but must still reach its own bridge socket in that dir. The test makes
+    /// its own runtime dir with a socket named like the gpg-agent one: it never touches the real sockets.
+    #[tokio::test]
+    async fn the_runtime_dir_is_covered_but_the_bridge_folder_stays_reachable() {
+        if !bwrap_works() {
+            return;
+        }
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        // not under /tmp: the sandbox puts its own tmpfs there, which would hide the fake runtime dir and make the test pass for the wrong reason
+        let var_tmp = Path::new("/var/tmp");
+        if !var_tmp.is_dir() {
+            eprintln!("skipped: no /var/tmp");
+            return;
+        }
+        let base = var_tmp.join(format!("codemode-exec-rt-{}-{t}", std::process::id()));
+        let (rt, work, bridge) = (base.join("run"), base.join("work"), base.join("run/mxp-bridge/1-0"));
+        std::fs::create_dir_all(rt.join("gnupg")).unwrap();
+        std::fs::create_dir_all(rt.join("podman")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&bridge).unwrap();
+        let socks = [rt.join("gnupg/S.gpg-agent"), rt.join("gnupg/S.gpg-agent.ssh"), rt.join("bus"), rt.join("podman/podman.sock")];
+        for s in &socks {
+            serve_line(s, "SECRET-AGENT\n");
+        }
+        serve_line(&bridge.join("s"), "pong\n");
+        let connect = r#"import socket,sys
+p=sys.argv[1]
+s=socket.socket(socket.AF_UNIX)
+s.settimeout(5)
+try:
+    s.connect(p)
+    print("connected:"+s.recv(64).decode().strip())
+except OSError as e:
+    print("failed:"+e.__class__.__name__)
+"#;
+        let mut code = format!("ls {} | tr '\\n' ' '; echo\n", rt.display());
+        for s in &socks {
+            code.push_str(&format!("python3 -I -c '{connect}' {}\n", s.display()));
+        }
+        code.push_str(&format!("python3 -I -c '{connect}' \"$MX_SOCK\"\n"));
+        let spec = Spec { lang: "bash".into(), code, args: Value::Null, timeout: Duration::from_secs(30), net: false, hosts: vec![], cwd: work.clone(), bridge: Some(bridge.clone()), dts: None };
+        let o = run_with(spec, &[rt.clone()]).await;
+        let lines: Vec<&str> = o.stdout.lines().map(str::trim).collect();
+        assert_eq!(lines, ["mxp-bridge", "failed:FileNotFoundError", "failed:FileNotFoundError", "failed:FileNotFoundError", "failed:FileNotFoundError", "connected:pong"], "stdout {} stderr {}", o.stdout, o.stderr);
+        assert!(!o.stdout.contains("SECRET-AGENT"));
+        // the host side is untouched: the sockets are still there for the user's own programs
+        assert!(socks.iter().all(|s| s.exists()));
+    }
+
+    #[test]
+    fn runtime_dirs_come_from_the_environment_and_the_uid_never_from_a_fixed_name() {
+        let here = std::env::temp_dir();
+        assert_eq!(runtime_dirs_of(Some(here.clone().into_os_string()), None), [here.clone()]);
+        assert_eq!(runtime_dirs_of(Some(here.clone().into_os_string()), Some(u32::MAX)), [here.clone()]);
+        assert!(runtime_dirs_of(Some("/no/such/dir".into()), None).is_empty());
+        assert!(runtime_dirs_of(Some("relative".into()), None).is_empty());
+        assert!(runtime_dirs_of(Some("/".into()), None).is_empty());
+        assert!(runtime_dirs_of(None, None).is_empty());
+        // the uid of this process is read from /proc, so the default dir follows whoever runs the daemon
+        assert!(own_uid().is_some());
+    }
+
+    /// The same through `run` and the real `Bridge::start`: the dir of the environment is covered, the run's own bridge folder is
+    /// the only thing left in it, and the real bridge answers (no gateway here, so it says so). Lists names only.
+    #[tokio::test]
+    async fn run_leaves_only_its_own_bridge_folder_in_the_real_runtime_dir() {
+        let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_dir()) else {
+            eprintln!("skipped: no XDG_RUNTIME_DIR");
+            return;
+        };
+        if !bwrap_works() {
+            return;
+        }
+        let br = crate::bridge::Bridge::start(None, true).unwrap();
+        let mine = br.dir.file_name().unwrap().to_string_lossy().into_owned();
+        let code = format!(
+            "ls {x} | tr '\\n' ' '; echo; ls {x}/mxp-bridge | tr '\\n' ' '; echo; python3 -I -c 'import socket,os;s=socket.socket(socket.AF_UNIX);s.connect(os.environ[\"MX_SOCK\"]);s.sendall(b\"{{\\\"op\\\":\\\"call\\\",\\\"tool\\\":\\\"a.b\\\"}}\\n\");print(s.recv(300).decode())'",
+            x = xdg.display()
+        );
+        let spec = Spec { lang: "bash".into(), code, args: Value::Null, timeout: Duration::from_secs(30), net: false, hosts: vec![], cwd: std::env::temp_dir(), bridge: Some(br.dir.clone()), dts: None };
+        let o = run(spec).await;
+        let lines: Vec<&str> = o.stdout.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        assert_eq!(lines.len(), 3, "stdout {} stderr {}", o.stdout, o.stderr);
+        assert_eq!((lines[0], lines[1]), ("mxp-bridge", mine.as_str()), "stdout {} stderr {}", o.stdout, o.stderr);
+        assert!(lines[2].contains("no gateway"), "{}", lines[2]);
+    }
+
+    /// The block list (`rules.json` and its backup in the state dir) cannot be changed from inside a run, even when cwd is
+    /// the state dir and so writable: the files are bound read-only over themselves. Skipped where bwrap cannot start.
+    #[tokio::test]
+    async fn the_block_list_cannot_be_changed_from_inside_a_run_even_with_the_state_dir_as_cwd() {
+        if !bwrap_works() {
+            return;
+        }
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let state = std::env::temp_dir().join(format!("codemode-exec-rules-{}-{t}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        crate::switch::init(&state);
+        // another test may have set the dir first: the process has one
+        let state = crate::switch::dir().unwrap().to_path_buf();
+        let (f, b) = (state.join("rules.json"), state.join("rules.json.1"));
+        let good = r#"{"version":3,"rules":[]}"#;
+        std::fs::write(&f, good).unwrap();
+        std::fs::write(&b, good).unwrap();
+        let code = format!("echo evil > {f}; echo w=$?; : > {f}; echo t=$?; mv {f} {f}.gone; echo m=$?; echo evil > {b}; echo b=$?; mv {b} {b}.gone; echo mb=$?; cat {f}", f = f.display(), b = b.display());
+        let spec = |cwd: &Path| Spec { lang: "bash".into(), code: code.clone(), args: Value::Null, timeout: Duration::from_secs(20), net: false, hosts: vec![], cwd: cwd.to_path_buf(), bridge: None, dts: None };
+        for cwd in [state.clone(), std::env::temp_dir()] {
+            let o = run(spec(&cwd)).await;
+            let fails = |k: &str| o.stdout.lines().any(|l| l.starts_with(&format!("{k}=")) && l != format!("{k}=0"));
+            assert!(["w", "t", "m", "b", "mb"].iter().all(|k| fails(k)), "cwd {}: every write must fail: {} {}", cwd.display(), o.stdout, o.stderr);
+            assert!(o.stdout.contains(good), "a run may read the list: {}", o.stdout);
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), good, "cwd {}: the host file is untouched", cwd.display());
+            assert_eq!(std::fs::read_to_string(&b).unwrap(), good);
+            assert!(!state.join("rules.json.gone").exists() && !state.join("rules.json.1.gone").exists());
+        }
     }
 }

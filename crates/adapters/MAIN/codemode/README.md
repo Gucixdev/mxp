@@ -59,6 +59,13 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
 - Tools get no environment variables, so a tool cannot read an API key; `omni.*` calls ask the host, which adds it.
 - Rebuilding codemode from inside a `codemode.run` kills that run (the gateway reloads the binary). Build into another
   target dir and swap the file.
+- Runtime dir: `$XDG_RUNTIME_DIR` and `/run/user/UID` (UID read from `/proc/self/status`) are covered by a private tmpfs in
+  every run, and only the run's own bridge folder (`mxp-bridge/PID-N`) is bound back. Before this, `--unshare-net` did not
+  stop a connect to the path sockets there: the user's gpg-agent (and its ssh socket), the D-Bus session bus and
+  `podman.sock` were reachable from a script. A `cwd` inside the runtime dir is covered too, so the run fails at the
+  chdir. Not covered: sockets outside that dir (for example `/run/docker.sock`, the system D-Bus socket). Tests in
+  `exec.rs`: `the_runtime_dir_is_covered_but_the_bridge_folder_stays_reachable` (fake runtime dir with sockets named like
+  the real ones), `run_leaves_only_its_own_bridge_folder_in_the_real_runtime_dir` (lists names only).
 - Toolbox: if `~/.local/share/mxp/toolbox/bin` exists (override: `MXP_TOOLBOX`) it is added to the end of the sandbox
   PATH, so tools that are not installed in the system are still there: `ast-grep`, `difft`, `mlr`, `hyperfine` and
   uutils as `coreutils` and `uu-NAME` (`uu-ls`). At the end, so no system tool is shadowed.

@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -237,9 +237,95 @@ async fn call(State(a): State<App>, h: HeaderMap, Json(b): Json<CallBody>) -> Re
             Err(e) => return err(StatusCode::FORBIDDEN, e),
         };
     }
-    match a.hub.call_via(via, caller.as_ref(), &b.tool, args, b.timeout_s).await {
+    // A cookie session (no token header) is the person at the page: the block list is not for them.
+    let r = if h.contains_key("x-mxp-token") { a.hub.call_via(via, caller.as_ref(), &b.tool, args, b.timeout_s).await } else { a.hub.call_user(caller.as_ref(), &b.tool, args, b.timeout_s).await };
+    match r {
         Ok(v) => Json(v).into_response(),
+        Err(e) if crate::rules::is_refusal(&e) => err(StatusCode::FORBIDDEN, e),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// The block list is the user's. Only a request that came with the dashboard's cookie session (and, because it writes,
+/// the CSRF value: `guard` checks that) may change it. Any request with a token header is turned away, the bare token
+/// and `token.name` of a trusted child alike, even when a cookie is sent too. No tool of any server calls these.
+fn user_only(h: &HeaderMap) -> Option<Response> {
+    h.contains_key("x-mxp-token").then(|| err(StatusCode::FORBIDDEN, "the block list is changed by the user in the dashboard only; a token, a script or a tool cannot".into()))
+}
+
+/// The first characters of the dashboard session that made a change, for the audit.
+fn by(h: &HeaderMap) -> String {
+    cookie_value(h).unwrap_or("").chars().take(8).collect()
+}
+
+fn rules_err(e: String) -> Response {
+    let code = if e.contains("no such") {
+        StatusCode::NOT_FOUND
+    } else if e.contains("unreadable") {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    err(code, e)
+}
+
+async fn rules_get(State(a): State<App>) -> Json<Value> {
+    Json(a.hub.rules_json())
+}
+
+async fn rules_add(State(a): State<App>, h: HeaderMap, Json(b): Json<crate::rules::RuleIn>) -> Response {
+    if let Some(r) = user_only(&h) {
+        return r;
+    }
+    match a.hub.rules_add(&by(&h), b) {
+        Ok(r) => Json(json!({"rule": r})).into_response(),
+        Err(e) => rules_err(e),
+    }
+}
+
+async fn rules_delete(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Some(r) = user_only(&h) {
+        return r;
+    }
+    match a.hub.rules_delete(&by(&h), &id) {
+        Ok(r) => Json(json!({"deleted": r})).into_response(),
+        Err(e) => rules_err(e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct ApproveBody {
+    mode: Option<String>,
+}
+
+async fn rules_approve(State(a): State<App>, h: HeaderMap, Path(id): Path<String>, body: Option<Json<ApproveBody>>) -> Response {
+    if let Some(r) = user_only(&h) {
+        return r;
+    }
+    let mode = body.and_then(|b| b.0.mode).unwrap_or_else(|| "once".into());
+    match a.hub.rules_approve(&by(&h), &id, &mode) {
+        Ok(r) => Json(json!({"allowed": r})).into_response(),
+        Err(e) => rules_err(e),
+    }
+}
+
+async fn rules_dismiss(State(a): State<App>, h: HeaderMap, Path(id): Path<String>) -> Response {
+    if let Some(r) = user_only(&h) {
+        return r;
+    }
+    match a.hub.rules_dismiss(&by(&h), &id) {
+        Ok(()) => Json(json!({"dismissed": id})).into_response(),
+        Err(e) => rules_err(e),
+    }
+}
+
+async fn rules_reset(State(a): State<App>, h: HeaderMap) -> Response {
+    if let Some(r) = user_only(&h) {
+        return r;
+    }
+    match a.hub.rules_reset(&by(&h)) {
+        Ok(()) => Json(json!({"reset": true})).into_response(),
+        Err(e) => rules_err(e),
     }
 }
 
@@ -371,6 +457,11 @@ fn router(app: App) -> Router {
         .route("/v1/sessions", get(sessions))
         .route("/v1/agents", get(agents).post(agent_register))
         .route("/v1/agents/{uuid}/end", post(agent_end))
+        .route("/v1/rules", get(rules_get).post(rules_add))
+        .route("/v1/rules/{id}", delete(rules_delete))
+        .route("/v1/rules/reset", post(rules_reset))
+        .route("/v1/rules/pending/{id}/approve", post(rules_approve))
+        .route("/v1/rules/pending/{id}/dismiss", post(rules_dismiss))
         .route("/v1/audit", get(audit))
         .route("/v1/heatmap", get(heatmap))
         .route("/v1/catalog", get(catalog))
@@ -744,6 +835,141 @@ mod tests {
         let port = up().await;
         let r = http(port, "GET", "/", HOST, "").await;
         assert!(r.body.contains("<th>agent"), "the activity list shows the agent");
+        assert!(!r.body.contains(&token()));
+    }
+
+    // ---- the block list over REST ----
+
+    /// A write as the person at the dashboard makes it: the cookie, the CSRF value and the page's own origin.
+    fn page_headers(port: u16, cookie: &str, csrf: &str) -> String {
+        format!("Cookie: {cookie}\r\n{}x-mxp-csrf: {csrf}\r\n", origin(port))
+    }
+
+    fn body_json(r: &Reply) -> Value {
+        serde_json::from_str(&r.body).unwrap_or_else(|_| panic!("not JSON: {}", r.body))
+    }
+
+    async fn rules_of(port: u16) -> Value {
+        let r = http(port, "GET", "/v1/rules", HOST, &format!("x-mxp-token: {}\r\n", token())).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        body_json(&r)
+    }
+
+    #[tokio::test]
+    async fn only_the_dashboard_session_writes_rules_a_token_or_a_script_never_does() {
+        let port = up().await;
+        let (cookie, csrf) = load(port).await;
+        let page = page_headers(port, &cookie, &csrf);
+        let add = r#"{"effect":"deny","target":{"server":"forge"},"note":"n"}"#;
+        let r = http_body(port, "POST", "/v1/rules", HOST, &page, add).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        let id = body_json(&r)["rule"]["id"].as_str().unwrap().to_string();
+        assert_eq!(rules_of(port).await["rules"].as_array().unwrap().len(), 1);
+        let t = token();
+        let others = [
+            ("the bare token (a gateway, the model's own shell)", format!("x-mxp-token: {t}\r\n")),
+            ("a trusted child, the codemode bridge", format!("x-mxp-token: {t}.codemode\r\n")),
+            ("a token and the page's cookie together", format!("x-mxp-token: {t}\r\n{page}")),
+            ("a child and the page's cookie together", format!("x-mxp-token: {t}.codemode\r\n{page}")),
+        ];
+        let writes: [(&str, String, &str); 5] = [
+            ("POST", "/v1/rules".into(), add),
+            ("DELETE", format!("/v1/rules/{id}"), ""),
+            ("POST", "/v1/rules/pending/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/approve".into(), r#"{"mode":"once"}"#),
+            ("POST", "/v1/rules/pending/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/dismiss".into(), ""),
+            ("POST", "/v1/rules/reset".into(), ""),
+        ];
+        for (who, h) in &others {
+            for (m, path, body) in &writes {
+                let r = http_body(port, m, path, HOST, h, body).await;
+                assert_eq!(r.code, 403, "{who}: {m} {path} -> {} {}", r.code, r.body);
+            }
+        }
+        for (m, path, body) in &writes {
+            assert_eq!(http_body(port, m, path, HOST, "", body).await.code, 401, "no credential: {m} {path}");
+            assert_eq!(http_body(port, m, path, HOST, &format!("Cookie: {cookie}\r\n{}", origin(port)), body).await.code, 403, "a cookie without the CSRF value: {m} {path}");
+        }
+        let after = rules_of(port).await;
+        assert_eq!((after["rules"].as_array().unwrap().len(), after["rules"][0]["id"].as_str()), (1, Some(id.as_str())), "nothing changed: {after}");
+        assert_eq!(http(port, "GET", "/v1/rules", HOST, &format!("x-mxp-token: {t}.codemode\r\n")).await.code, 200, "reading is open to a token");
+        assert_eq!(http(port, "GET", "/v1/rules", HOST, "").await.code, 401);
+        assert_eq!(http_body(port, "DELETE", &format!("/v1/rules/{id}"), HOST, &page, "").await.code, 200, "the user can delete");
+        assert!(rules_of(port).await["rules"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_rule_is_enforced_for_a_token_call_and_not_for_the_dashboard() {
+        let port = up().await;
+        let (cookie, csrf) = load(port).await;
+        let page = page_headers(port, &cookie, &csrf);
+        let t = format!("x-mxp-token: {}\r\n", token());
+        let call = r#"{"tool":"forge.change","args":{"action":"push","force":true}}"#;
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &t, call).await.code, 502, "no rule yet: past the block list, no such server");
+        let add = r#"{"effect":"deny","target":{"tool":"forge.change","arg_match":{"force":true}},"note":"no force"}"#;
+        let r = http_body(port, "POST", "/v1/rules", HOST, &page, add).await;
+        let id = body_json(&r)["rule"]["id"].as_str().unwrap().to_string();
+        let sess = format!("{t}x-mxp-session: s-1\r\nx-mxp-project: mxp\r\n");
+        for (what, h) in [("the gateway", sess.clone()), ("a script via the bridge", format!("x-mxp-token: {}.codemode\r\n", token()))] {
+            let r = http_body(port, "POST", "/v1/call", HOST, &h, call).await;
+            assert_eq!(r.code, 403, "{what}: {}", r.body);
+            assert!(r.body.contains(&id) && r.body.contains("no force"), "{what}: the refusal names the rule: {}", r.body);
+        }
+        let plain = r#"{"tool":"forge.change","args":{"action":"push","force":false}}"#;
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &sess, plain).await.code, 502, "another call of the same tool goes on");
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &page, call).await.code, 502, "the person at the dashboard is not held to it");
+    }
+
+    #[tokio::test]
+    async fn an_ask_rule_waits_for_the_user_and_allows_one_call() {
+        let port = up().await;
+        let (cookie, csrf) = load(port).await;
+        let page = page_headers(port, &cookie, &csrf);
+        let sess = format!("x-mxp-token: {}\r\nx-mxp-session: s-1\r\n", token());
+        http_body(port, "POST", "/v1/rules", HOST, &page, r#"{"effect":"ask","target":{"server":"forge"}}"#).await;
+        let call = r#"{"tool":"forge.repo","args":{"a":1}}"#;
+        let r = http_body(port, "POST", "/v1/call", HOST, &sess, call).await;
+        assert_eq!(r.code, 403, "{}", r.body);
+        assert!(r.body.contains("needs approval"), "{}", r.body);
+        let list = rules_of(port).await;
+        let pid = list["pending"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(list["pending"][0]["session"], "s-1");
+        let path = format!("/v1/rules/pending/{pid}/approve");
+        assert_eq!(http_body(port, "POST", &path, HOST, &page, r#"{"mode":"forever"}"#).await.code, 422);
+        let r = http_body(port, "POST", &path, HOST, &page, r#"{"mode":"once"}"#).await;
+        assert_eq!(r.code, 200, "{}", r.body);
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &sess, call).await.code, 502, "allowed once");
+        assert_eq!(http_body(port, "POST", "/v1/call", HOST, &sess, call).await.code, 403, "and asked again");
+        let list = rules_of(port).await;
+        let pid = list["pending"][0]["id"].as_str().unwrap().to_string();
+        let r = http_body(port, "POST", &format!("/v1/rules/pending/{pid}/dismiss"), HOST, &page, "").await;
+        assert_eq!(r.code, 200);
+        assert!(rules_of(port).await["pending"].as_array().unwrap().is_empty());
+        assert_eq!(http_body(port, "POST", &format!("/v1/rules/pending/{pid}/dismiss"), HOST, &page, "").await.code, 404);
+    }
+
+    #[tokio::test]
+    async fn a_bad_rule_over_rest_is_a_422_with_the_reason() {
+        let port = up().await;
+        let (cookie, csrf) = load(port).await;
+        let page = page_headers(port, &cookie, &csrf);
+        for body in [r#"{"effect":"deny","target":{}}"#, r#"{"effect":"deny","target":{"bash_pattern":"("}}"#, r#"{"target":{"server":"x"}}"#, r#"{"effect":"deny","target":{"server":"x"},"id":"mine"}"#, "{"] {
+            let r = http_body(port, "POST", "/v1/rules", HOST, &page, body).await;
+            assert!(matches!(r.code, 400 | 422), "{body} -> {} {}", r.code, r.body);
+        }
+        assert_eq!(http_body(port, "DELETE", "/v1/rules/nosuch", HOST, &page, "").await.code, 404);
+        assert!(rules_of(port).await["rules"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_page_has_a_rules_tab_that_builds_its_rows_without_innerhtml_on_data() {
+        let port = up().await;
+        let r = http(port, "GET", "/", HOST, "").await;
+        for need in ["id=\"rules\"", "/v1/rules", "pending", "allow once", "allow session", "min-height:44px", "@media(max-width:480px)"] {
+            assert!(r.body.contains(need), "the page lacks {need:?}");
+        }
+        let js = &r.body[r.body.find("// rules tab").expect("the rules code is marked")..];
+        let js = &js[..js.find("// end rules tab").expect("and ends")];
+        assert!(!js.contains("innerHTML"), "rows come from textContent, not from markup built out of data");
         assert!(!r.body.contains(&token()));
     }
 }

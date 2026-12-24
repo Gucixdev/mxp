@@ -44,9 +44,33 @@ pub struct Hub {
     /// Who registered as an agent (see `agents`); the gate reads it at every call.
     pub agents: crate::agents::Registry,
     audit: crate::audit::Audit,
+    /// The block list (see `rules`): read at start, written only through the `rules_*` methods below.
+    pub rules: crate::rules::Rules,
+    /// Calls being served now, so a call a script makes can be judged by the session that started the script.
+    inflight: Mutex<Vec<Live>>,
     req_seq: AtomicU64,
     chain: crate::chain::Chain,
     started: Instant,
+}
+
+/// A call being served: the server it went to, who made it, and whether that was the person at the dashboard.
+struct Live {
+    id: u64,
+    server: String,
+    who: Option<Who>,
+    user: bool,
+}
+
+/// Keeps a call in `Hub::inflight` while it runs.
+pub struct Flight {
+    hub: Arc<Hub>,
+    id: u64,
+}
+
+impl Drop for Flight {
+    fn drop(&mut self) {
+        self.hub.inflight.lock().unwrap().retain(|f| f.id != self.id);
+    }
 }
 
 pub struct Hit {
@@ -82,7 +106,8 @@ impl Hub {
         let stats = Stats::open(&dir.join("calls.db"));
         let audit = crate::audit::Audit::new(&dir);
         let agents = crate::agents::Registry::open(&dir);
-        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), sessions: Mutex::new(Default::default()), agents, audit, req_seq: AtomicU64::new(1), chain: Default::default(), started: Instant::now() })
+        let rules = crate::rules::Rules::open(&dir);
+        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), sessions: Mutex::new(Default::default()), agents, audit, rules, inflight: Mutex::new(Vec::new()), req_seq: AtomicU64::new(1), chain: Default::default(), started: Instant::now() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -338,14 +363,59 @@ impl Hub {
 
     /// `call`, noted under the client session that made it, or under the server `via` that made it for a script.
     /// A call from a server is refused when it would loop or nest too deep (see `chain`).
+    ///
+    /// This is where the block list is enforced (`rules`), for every door: REST, a gateway, a script's bridge.
     pub async fn call_via(self: &Arc<Self>, via: Option<&str>, who: Option<&Who>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
+        self.call_inner(via, who, false, qualified, args, timeout_s).await
+    }
+
+    /// `call`, made by the person at the dashboard (the cookie session). The block list is for the model and its
+    /// agents; the user is not held to it. The call is still audited, and a script it starts counts as the user's.
+    pub async fn call_user(self: &Arc<Self>, who: Option<&Who>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
+        self.call_inner(None, who, true, qualified, args, timeout_s).await
+    }
+
+    /// Register a call as in progress until the returned guard is dropped.
+    pub fn flight(self: &Arc<Self>, server: &str, who: Option<Who>, user: bool) -> Flight {
+        let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
+        self.inflight.lock().unwrap().push(Live { id, server: server.to_string(), who, user });
+        Flight { hub: self.clone(), id }
+    }
+
+    /// Whom a call belongs to, for the scopes of the rules. A call that names its caller is that caller's. A script's call
+    /// (`via` = the server running the script) carries no caller, so it is taken to belong to whoever has a call to that
+    /// server in progress: any of them (the strict reading, when several run at once). `None` = exempt, because every such
+    /// call in progress was made by the user.
+    fn judged(&self, via: Option<&str>, who: Option<&Who>) -> Option<Vec<Who>> {
+        if let Some(w) = who {
+            return Some(vec![w.clone()]);
+        }
+        let Some(v) = via else { return Some(Vec::new()) };
+        let live = self.inflight.lock().unwrap();
+        let ours: Vec<&Live> = live.iter().filter(|f| f.server == v).collect();
+        if !ours.is_empty() && ours.iter().all(|f| f.user) {
+            return None;
+        }
+        Some(ours.iter().filter(|f| !f.user).filter_map(|f| f.who.clone()).collect())
+    }
+
+    async fn call_inner(self: &Arc<Self>, via: Option<&str>, who: Option<&Who>, user: bool, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
         let (s, t) = split(qualified).ok_or("tool must be written server.tool")?;
         if s == BUILTIN {
             return self.call_builtin(who, via, t, &args);
         }
-        let c = self.child(s).ok_or_else(|| format!("no server {s:?}"))?.clone();
         let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
         let what = brief_args(&args);
+        if !user {
+            if let Some(whos) = self.judged(via, who) {
+                if let Err(r) = self.rules.check(now(), s, t, &args, &whos) {
+                    self.note_call(id, who, via, s, t, &what, 0, false, 0, Some(&r.text), &brief_err(&r.text));
+                    return Err(format!("{} [req {id}]", r.text));
+                }
+            }
+        }
+        let c = self.child(s).ok_or_else(|| format!("no server {s:?}"))?.clone();
+        let _flight = self.flight(s, who.cloned(), user);
         let _edge = match via.map(|v| self.chain.enter(v, s)) {
             Some(Err(e)) => {
                 self.note_call(id, who, via, s, t, &what, 0, false, 0, Some(&e), &brief_err(&e));
@@ -415,7 +485,9 @@ impl Hub {
         let t0 = Instant::now();
         let r = match tool {
             "agents" => self.agents_tool(who, args),
-            _ => Err(format!("{BUILTIN} has no tool {tool:?}; it has: agents")),
+            // read only on purpose: the arguments are not looked at, so no tool call can change a rule
+            "rules" => Ok(self.rules_json()),
+            _ => Err(format!("{BUILTIN} has no tool {tool:?}; it has: agents, rules")),
         };
         let ms = t0.elapsed().as_millis() as u64;
         match r {
@@ -449,6 +521,54 @@ impl Hub {
             "" => Err("action is required: register (with task), list, or end (with uuid)".into()),
             other => Err(format!("unknown action {other:?}; use register, list or end")),
         }
+    }
+
+    /// The block list as the dashboard and `mxp.rules` show it.
+    pub fn rules_json(&self) -> Value {
+        self.rules.json(now())
+    }
+
+    /// One change of the block list, noted in the audit as the server `mxp`, tool `rules.NAME`, with who made it
+    /// (`by`: the first characters of the dashboard session). Only `rest` calls these, behind the cookie session.
+    fn rules_note<T>(&self, by: &str, name: &str, what: String, r: Result<T, String>) -> Result<T, String> {
+        let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
+        let me = Who { client: "dashboard".into(), ..Default::default() };
+        let what: String = format!("by={by} {what}").chars().take(220).collect();
+        match &r {
+            Ok(_) => self.note_call(id, Some(&me), None, BUILTIN, &format!("rules.{name}"), &what, 0, true, 0, None, "done"),
+            Err(e) => self.note_call(id, Some(&me), None, BUILTIN, &format!("rules.{name}"), &what, 0, false, 0, Some(e), &brief_err(e)),
+        }
+        r
+    }
+
+    pub fn rules_add(&self, by: &str, input: crate::rules::RuleIn) -> Result<crate::rules::Rule, String> {
+        let what = serde_json::to_string(&input.target).unwrap_or_default();
+        let r = self.rules.add(input, now());
+        let what = match &r {
+            Ok(x) => format!("rule={} effect={:?} scope={:?}:{} target={what}", x.id, x.effect, x.scope.kind, x.scope.value),
+            Err(_) => format!("target={what}"),
+        };
+        self.rules_note(by, "add", what, r)
+    }
+
+    pub fn rules_delete(&self, by: &str, id: &str) -> Result<crate::rules::Rule, String> {
+        let r = self.rules.delete(id, now());
+        self.rules_note(by, "delete", format!("rule={id}"), r)
+    }
+
+    pub fn rules_approve(&self, by: &str, pid: &str, mode: &str) -> Result<crate::rules::Rule, String> {
+        let r = self.rules.approve(pid, mode, now());
+        self.rules_note(by, "approve", format!("pending={pid} mode={mode}"), r)
+    }
+
+    pub fn rules_dismiss(&self, by: &str, pid: &str) -> Result<(), String> {
+        let r = self.rules.dismiss(pid);
+        self.rules_note(by, "dismiss", format!("pending={pid}"), r)
+    }
+
+    pub fn rules_reset(&self, by: &str) -> Result<(), String> {
+        let r = self.rules.reset(now());
+        self.rules_note(by, "reset", "the unreadable file was moved aside".into(), r)
     }
 
     /// The registry as the tool, REST and status show it: the gate mode and every entry (live and recently ended).
@@ -613,6 +733,7 @@ impl Hub {
                         "config": self.source.lock().unwrap().path, "config_error": self.source.lock().unwrap().error},
             "servers": servers,
             "agents": self.agents_json(),
+            "rules": self.rules.counts(now()),
         })
     }
 
@@ -915,5 +1036,140 @@ mod tests {
         assert!(!bad_params("graphify has no tool \"sqll\"; similar: graphify.sql"));
         assert!(!bad_params("timed out after 30s"));
         assert_eq!(with_signature("failed to deserialize parameters: x", None), "failed to deserialize parameters: x");
+    }
+
+    // ---- the block list ----
+
+    fn ruled(n: &str) -> Arc<Hub> {
+        gated(AgentMode::Off, n)
+    }
+
+    fn rin(v: Value) -> crate::rules::RuleIn {
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_deny_rule_stops_a_call_before_it_is_forwarded_and_the_refusal_is_audited() {
+        let h = ruled("bl-deny");
+        let r = h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"tool": "forge.change", "arg_match": {"action": "push", "force": true}}, "note": "no force pushes"}))).unwrap();
+        let w = caller("s1", "");
+        let e = h.call_via(None, Some(&w), "forge.change", json!({"action": "push", "force": true, "token": "hunter2"}), None).await.unwrap_err();
+        assert!(e.contains(&r.id) && e.contains("no force pushes") && crate::rules::is_refusal(&e), "{e}");
+        let last = &h.recent_calls(1)[0];
+        assert_eq!((last["ok"].as_bool(), last["tool"].as_str(), last["session"].as_str()), (Some(false), Some("change"), Some("s1")), "{last}");
+        assert!(last["error"].as_str().unwrap().contains(&r.id), "the audit names the rule: {last}");
+        assert!(!last.to_string().contains("hunter2"), "no argument values beyond what the audit stores already: {last}");
+        let e = h.call_via(None, Some(&w), "forge.change", json!({"action": "push", "force": false}), None).await.unwrap_err();
+        assert!(e.contains("no server"), "a plain push is not stopped by that rule: {e}");
+    }
+
+    #[tokio::test]
+    async fn the_dashboard_user_and_the_daemons_own_tools_are_not_stopped() {
+        let h = ruled("bl-user");
+        h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "forge"}}))).unwrap();
+        h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "mxp"}}))).unwrap();
+        let e = h.call_user(None, "forge.repo", json!({}), None).await.unwrap_err();
+        assert!(e.contains("no server"), "the person at the dashboard is not a model: {e}");
+        assert!(h.call_via(None, Some(&caller("s1", "")), "mxp.agents", json!({"action": "list"}), None).await.is_ok(), "mxp.* stays usable");
+        assert!(h.call_via(None, Some(&caller("s1", "")), "forge.repo", json!({}), None).await.unwrap_err().contains("blocked by rule"));
+    }
+
+    #[tokio::test]
+    async fn ask_refuses_until_the_user_allows_one_call_and_then_asks_again() {
+        let h = ruled("bl-ask");
+        h.rules_add("dash0001", rin(json!({"effect": "ask", "target": {"server": "forge"}}))).unwrap();
+        let w = caller("s1", "");
+        let call = || h.call_via(None, Some(&w), "forge.change", json!({"action": "push"}), None);
+        let e = call().await.unwrap_err();
+        assert!(e.contains("needs approval") && e.contains("dashboard"), "{e}");
+        let _ = call().await;
+        let list = h.rules_json();
+        assert_eq!(list["pending"].as_array().unwrap().len(), 1, "one entry for the same call: {list}");
+        let pid = list["pending"][0]["id"].as_str().unwrap().to_string();
+        h.rules_approve("dash0001", &pid, "once").unwrap();
+        assert!(call().await.unwrap_err().contains("no server"), "allowed once: it went on to the lookup");
+        assert!(call().await.unwrap_err().contains("needs approval"), "and the next one asks again");
+        let last = h.recent_calls(50);
+        assert!(last.as_array().unwrap().iter().any(|c| c["tool"] == "rules.approve"), "the approval is in the audit: {last}");
+    }
+
+    #[tokio::test]
+    async fn a_script_call_is_judged_by_the_session_that_started_the_script() {
+        let h = ruled("bl-bridge");
+        h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "forge"}, "scope": {"kind": "project", "value": "mxp"}}))).unwrap();
+        h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "mem0"}, "scope": {"kind": "session", "value": "s-other"}}))).unwrap();
+        let bridge = |s: &'static str| {
+            let h = h.clone();
+            async move { h.call_via(Some("codemode"), None, s, json!({}), None).await }
+        };
+        assert!(bridge("forge.repo").await.unwrap_err().contains("no server"), "with no run in flight there is nobody to judge: only global rules apply");
+        let run = h.flight("codemode", Some(caller("s1", "")), false);
+        assert!(bridge("forge.repo").await.unwrap_err().contains("blocked by rule"), "a run started in project mxp is stopped by the project rule");
+        assert!(bridge("mem0.x").await.unwrap_err().contains("no server"), "another session's rule does not reach it");
+        drop(run);
+        assert!(bridge("forge.repo").await.unwrap_err().contains("no server"), "the run is over: nothing in flight any more");
+        let user = h.flight("codemode", None, true);
+        assert!(bridge("forge.repo").await.unwrap_err().contains("no server"), "a script the user started is the user's");
+        let _model = h.flight("codemode", Some(caller("s1", "")), false);
+        assert!(bridge("forge.repo").await.unwrap_err().contains("blocked by rule"), "if a model run is in flight too, the rule counts");
+        drop(user);
+    }
+
+    #[tokio::test]
+    async fn a_bash_pattern_and_an_adapter_rule_see_the_code_of_a_run() {
+        let h = ruled("bl-code");
+        h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"bash_pattern": "git\\s+push\\s+.*--force"}}))).unwrap();
+        h.rules_add("dash0001", rin(json!({"effect": "ask", "target": {"adapter": "slack"}}))).unwrap();
+        let w = caller("s1", "");
+        let run = |lang: &str, code: &str| h.call_via(None, Some(&w), "codemode.run", json!({"lang": lang, "code": code}), None);
+        assert!(run("bash", "git push --force origin main").await.unwrap_err().contains("blocked by rule"));
+        assert!(run("bash", "git push origin main").await.unwrap_err().contains("no server"));
+        assert!(run("ts", "await adapters.slack.post({})").await.unwrap_err().contains("needs approval"));
+        assert!(run("ts", "await adapters.gmail.list()").await.unwrap_err().contains("no server"));
+    }
+
+    #[tokio::test]
+    async fn the_rules_tool_only_reads() {
+        let h = ruled("bl-tool");
+        let r = h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "forge"}}))).unwrap();
+        let w = caller("s1", "");
+        let s = h.search("rules", None, 5).await;
+        assert!(s.hits.iter().any(|x| x.tool == "mxp.rules"), "{:?}", s.hits.iter().map(|x| &x.tool).collect::<Vec<_>>());
+        let v = said(&h.call_via(None, Some(&w), "mxp.rules", json!({}), None).await.unwrap());
+        assert_eq!(v["rules"][0]["id"], r.id.as_str(), "{v}");
+        for args in [json!({"action": "delete", "id": r.id}), json!({"action": "add", "effect": "allow", "target": {"server": "forge"}}), json!({"delete": r.id}), json!({"action": "approve"})] {
+            let _ = h.call_via(None, Some(&w), "mxp.rules", args.clone(), None).await;
+            let v = said(&h.call_via(None, Some(&w), "mxp.rules", json!({}), None).await.unwrap());
+            assert_eq!(v["rules"].as_array().unwrap().len(), 1, "{args} changed nothing: {v}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_rules_file_refuses_every_call_but_the_daemons_own_and_the_users() {
+        let dir = std::env::temp_dir().join(format!("mxp-hub-bl-broken-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("rules.json"), "{ nope").unwrap();
+        let h = Hub::new(Config::default(), dir);
+        let w = caller("s1", "");
+        let e = h.call_via(None, Some(&w), "forge.repo", json!({}), None).await.unwrap_err();
+        assert!(e.contains("unreadable") && crate::rules::is_refusal(&e), "{e}");
+        assert!(h.call_via(Some("codemode"), None, "forge.repo", json!({}), None).await.unwrap_err().contains("unreadable"), "a script gets no way round");
+        assert!(h.call_via(None, Some(&w), "mxp.agents", json!({"action": "list"}), None).await.is_ok());
+        assert!(h.call_user(None, "forge.repo", json!({}), None).await.unwrap_err().contains("no server"));
+        h.rules_reset("dash0001").unwrap();
+        assert!(h.call_via(None, Some(&w), "forge.repo", json!({}), None).await.unwrap_err().contains("no server"), "after the reset calls go on");
+    }
+
+    #[tokio::test]
+    async fn every_change_of_the_rules_is_in_the_audit() {
+        let h = ruled("bl-audit");
+        let r = h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {"server": "forge"}, "note": "n"}))).unwrap();
+        h.rules_delete("dash0001", &r.id).unwrap();
+        let calls = h.recent_calls(10);
+        let tools: Vec<&str> = calls.as_array().unwrap().iter().filter_map(|c| c["tool"].as_str()).collect();
+        assert_eq!(tools, ["rules.delete", "rules.add"], "{calls}");
+        assert!(calls[1]["args"].as_str().unwrap().contains("dash0001"), "who made the change: {calls}");
+        assert!(h.rules_add("dash0001", rin(json!({"effect": "deny", "target": {}}))).is_err());
+        assert_eq!(h.recent_calls(1)[0]["ok"], false, "a refused change is audited too");
     }
 }

@@ -46,7 +46,7 @@ on 2026-12-24 with throwaway processes and a marker string that is not a secret;
 | Piece | What it does | Limit that matters here |
 |---|---|---|
 | `crates/adapters/MAIN/codemode/src/keys.rs` (354 lines, about half tests) | Connector keys typed in the dashboard: `keys/keys.env` in the state dir, folder 0700, file 0600, atomic write, `secret` argument name (masked by audit and history), names limited to manifest key names, value 1 to 4,096 printable ASCII, no value in any answer or error | The file is hidden from the sandbox by a tmpfs over `keys/` (`exec.rs`), not from a same-uid process outside it: mode 0600 does not stop the user's own uid (see ptrace(2) step 3 below). The value crosses the loopback gateway in clear text (codemode README "Keys"). |
-| `exec.rs` sandbox | `bwrap --ro-bind / /`, `--unshare-pid`, `--unshare-net` unless asked, `--clearenv`, 14 home paths hidden (`.ssh`, `.gnupg`, `.secrets`, ...) | Path masks only. Sockets under the runtime dir are not masked (section 3). |
+| `exec.rs` sandbox | `bwrap --ro-bind / /`, `--unshare-pid`, `--unshare-net` unless asked, `--clearenv`, 14 home paths hidden (`.ssh`, `.gnupg`, `.secrets`, ...) | Path masks and a tmpfs over the runtime dir (section 3, closed in the source). Sockets outside it are not covered. |
 | `history.rs` `mask()` (about 260 lines) | Masks `NAME=value`, `--name value`, headers, Bearer, URL passwords, PEM blocks, token shapes before a bash command is stored in `history.jsonl` | Own rule set, separate from graphify. |
 | graphify `secrets.rs` (328 lines, about 110 of tests) | 21 token prefixes, secret-word plus value rule, long quoted high-entropy literal; `redact()` applied at index time to signatures, docs and member types, and in `show` source; mask text `«secret»` without a kind | `history.rs` of graphify (older revisions parsed in memory) has no call to `redact` (grep, not run). Only `show` source is redacted at output time. |
 | gateway audit (`mxp-core` `audit.rs`, `activity.rs`) | Arguments cut to 220 characters; a value under a key named like token, secret, password, apikey, authorization, credential, private_key stored as `***` | Hides by argument **name**, not by content: a value in an unnamed argument stays. |
@@ -75,6 +75,20 @@ passphrase is cached, and `podman.sock` is a way out of the sandbox (not tried).
 Fix (step 1 of the build plan): in `exec.rs`, after the cwd and bridge binds, put a tmpfs over the runtime dir
 (`/run/user/UID`) and bind back only the bridge folder; test: connect to each socket above fails inside a run. About 25
 lines, half a day. Needed before any gpg or ssh handle exists, otherwise the vault would add a door next to an open one.
+
+**Closed in the source on 2026-12-24 (step 1 done; the running codemode binary has it only after the next swap).**
+`sandbox()` in `exec.rs` puts a tmpfs over `$XDG_RUNTIME_DIR` and over `/run/user/UID` (UID from `/proc/self/status`; both
+only if they exist, never `/`) after the cwd and bridge binds, then binds back only the run's bridge folder
+(`mxp-bridge/PID-N`). Tests (red then green: before the fix the four fake sockets answered
+`connected:SECRET-AGENT`, after it `failed:FileNotFoundError`, and the bridge socket answered `connected:pong` in both):
+`the_runtime_dir_is_covered_but_the_bridge_folder_stays_reachable` (a fake runtime dir in `/var/tmp` with sockets named
+`gnupg/S.gpg-agent`, `gnupg/S.gpg-agent.ssh`, `bus`, `podman/podman.sock`; `/tmp` does not work for this, the sandbox's own
+tmpfs would hide it and the test would pass for the wrong reason), `run_leaves_only_its_own_bridge_folder_in_the_real_runtime_dir`
+(through `run` and the real `Bridge::start`: lists names only, the real sockets are never connected to) and
+`runtime_dirs_come_from_the_environment_and_the_uid_never_from_a_fixed_name`. codemode crate: 49 tests before, 53 after
+(3 new here, 1 from another change). Still open: the system D-Bus socket and other sockets outside the runtime dir
+(`/run/docker.sock`, `/run/podman`) are not covered; a socket path that a user program creates under `/var/tmp` or `$HOME`
+is out of scope.
 
 ## 4. Threat model
 
@@ -445,7 +459,7 @@ history masker about 260, `exec.rs` 268), not measurements. Order is by value pe
 
 | # | Step | Lines | Days | Gives |
 |---|---|---|---|---|
-| 1 | Sandbox: tmpfs over the runtime dir, bridge folder bound back; a test per socket of section 3 | about 25 | 0.5 | closes the open agent sockets; useful with no vault |
+| 1 | **Done 2026-12-24 (source).** Sandbox: tmpfs over the runtime dir, bridge folder bound back; a test per socket of section 3 | about 40 of code, about 110 of tests | 0.5 | closes the open agent sockets; useful with no vault |
 | 2 | `mxp-redact` crate: merge graphify `redact` and codemode `mask`, kinds, the R1 to R6 rules, table file, output chokepoint in graphify (all 7 tools and `history`), tests of section 14 group D | about 450 (590 existing lines move, about 250 new) | 2 | the second roadmap row, alone |
 | 3 | **Vault MVP, same uid:** adapter `vault` in `crates/adapters/vault` (MCP, stdio), age store (Rust `age`), handle index, dashboard entry (password field, `secret` argument, write-only, like the connectors tab), `handles`, `use` with env, file and stdin injection, `bwrap --args FD`, scrubber (raw, base64, url, hex, quoted, k-gram), post-run scan, audit, exact argv policy, default deny | about 800 | 3 | **smallest useful step**: a command can use a key and the model never sees it, within the same-uid limits stated above |
 | 4 | Policy and approvals: `ask first/each` with passphrase, rate limit and lockout, expiry, agents and projects (rides on the agent gate), host proxy, request queue in the widget | about 600 | 3 | the policy is real; `make request` ("please enter X for H") |

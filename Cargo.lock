@@ -910,6 +910,7 @@ dependencies = [
  "dirs",
  "futures-util",
  "nucleo-matcher",
+ "regex",
  "rmcp",
  "rusqlite",
  "schemars",

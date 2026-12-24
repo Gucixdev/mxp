@@ -128,7 +128,12 @@ pub fn builtin_entries() -> Vec<ToolEntry> {
             "uuid": {"type": "string", "description": "end: the id to retire."}
         }, "required": ["action"]}
     });
-    vec![ToolEntry { name: "agents".into(), about: about_of(&t), tool: Some(t) }]
+    let rules = json!({
+        "name": "rules",
+        "description": "The block list, read only: the user's rules (deny, ask, allow) and the calls waiting for approval. Only the user changes it, in the dashboard (tab rules); no tool does.",
+        "inputSchema": {"type": "object", "properties": {}}
+    });
+    vec![ToolEntry { name: "agents".into(), about: about_of(&t), tool: Some(t) }, ToolEntry { name: "rules".into(), about: about_of(&rules), tool: Some(rules) }]
 }
 
 /// What a cold server shows: the `tools` hints of the config, then the manifest file (full schemas).
