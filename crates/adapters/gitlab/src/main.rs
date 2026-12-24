@@ -11,6 +11,9 @@ mod change;
 #[cfg(test)]
 mod fake;
 mod find;
+mod force;
+#[cfg(test)]
+mod force_tests;
 mod forge;
 mod gate;
 mod git;
@@ -134,7 +137,7 @@ pub fn tools() -> Value {
             ("as", "string", "json for structured output"),
             ("n", "integer", ""),
         ]),
-        tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete. Rewrites save a backup: undo.", &[
+        tool("change", "The only writer. Without confirm=true it shows the plan. Force only as push force=true (lease, backup, reason). No delete. Rewrites save a backup: undo.", &[
             ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert|run"),
             ("confirm", "boolean", "true to do it"),
             ("path", "string", ""),
@@ -156,7 +159,8 @@ pub fn tools() -> Value {
             ("repo", "string", ""),
             ("as", "string", "json for plans and results"),
             ("accept", "array", "push, commit, rebase, pr, issue, comment: reviewed findings to pass; needs reason"),
-            ("reason", "string", "why accept is safe"),
+            ("reason", "string", "why accept is safe; push force: why the rewrite is safe, 10+ chars"),
+            ("force", "boolean", "push: replace the remote branch (lease)"),
         ]),
         tool("grab", "Fetch from a remote repo without cloning.", &[
             ("action", "string", "file|dir|asset"),
@@ -263,7 +267,9 @@ mod tests {
         // P2 added 11 actions and 9 parameters to `change`: 4,028 -> 5,059 bytes; the limit moved from 4,100 to 5,100.
         // P3 added `repo` audit and scan (params limit, page) and `change` run (param net): 5,059 -> 5,346 bytes; the
         // limit moved from 5,100 to 5,400. The tool count stays 6.
-        assert!(bytes < 5400, "tool list is {bytes} bytes");
+        // Force push added the parameter `force` and a longer `reason` text to `change`: 5,346 -> 5,522 bytes; the
+        // limit moved from 5,400 to 5,600.
+        assert!(bytes < 5600, "tool list is {bytes} bytes");
         let e = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap();
         assert_eq!(e["error"]["code"], -32601);
     }

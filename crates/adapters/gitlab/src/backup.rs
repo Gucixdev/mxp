@@ -1,8 +1,9 @@
 //! Backups and `undo`. Every write that rewrites or moves something first saves where it was under
 //! `refs/gitforge/backup/<timestamp>-<what>` and adds a line to `.git/gitforge/backups.jsonl`. Nothing here deletes a
 //! ref: `undo` lists them (default) and restores one by id with `confirm=true`, after saving the state it replaces.
-//! Two kinds: `head` (a commit the branch pointed at: restored with `reset --keep`) and `stash` (a stash commit:
-//! restored with `stash store`, so it shows up in `repo stash` again).
+//! Three kinds: `head` (a commit the branch pointed at: restored with `reset --keep`), `stash` (a stash commit:
+//! restored with `stash store`, so it shows up in `repo stash` again) and `force` (the head a remote branch had before
+//! a force push: restored by pushing it back, see `force.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,9 @@ pub struct Entry {
     pub sha: String,
     pub branch: String,
     pub note: String,
+    /// `force` entries only: the remote the old head came from and the sha the force push put there.
+    pub remote: String,
+    pub new: String,
 }
 
 /// `20261224T101530` of a unix time (UTC).
@@ -45,6 +49,16 @@ pub fn state_folder(dir: &Path) -> Result<PathBuf, String> {
 
 /// Saves `sha` under a new backup ref and logs it. `what` is a fixed word (`amend`, `reset`, `rebase`, ...).
 pub fn record(dir: &Path, what: &str, kind: &str, sha: &str, note: &str) -> Result<Entry, String> {
+    record_with(dir, what, kind, sha, note, None, "", "")
+}
+
+/// The head a remote branch had before a force push (`sha`), under `<timestamp>-force-<branch>`; `new` is what the push put there.
+pub fn record_force(dir: &Path, branch: &str, remote: &str, sha: &str, new: &str, note: &str) -> Result<Entry, String> {
+    record_with(dir, &format!("force-{}", branch.replace('/', "-")), "force", sha, note, Some(branch), remote, new)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_with(dir: &Path, what: &str, kind: &str, sha: &str, note: &str, branch: Option<&str>, remote: &str, new: &str) -> Result<Entry, String> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let ts = now();
@@ -55,8 +69,12 @@ pub fn record(dir: &Path, what: &str, kind: &str, sha: &str, note: &str) -> Resu
         id = format!("{base}-{k}");
     }
     git::ok(dir, &["update-ref", "-m", &format!("gitforge backup before {what}"), &format!("{NS}{id}"), sha])?;
-    let e = Entry { id, ts, what: what.into(), kind: kind.into(), sha: sha.into(), branch: git::branch(dir).unwrap_or_default(), note: line(note, 200) };
-    let row = json!({"id": e.id, "ts": e.ts, "what": e.what, "kind": e.kind, "sha": e.sha, "branch": e.branch, "note": e.note});
+    let e = Entry { id, ts, what: what.into(), kind: kind.into(), sha: sha.into(), branch: branch.map(String::from).unwrap_or_else(|| git::branch(dir).unwrap_or_default()), note: line(note, 200), remote: remote.into(), new: new.into() };
+    let mut row = json!({"id": e.id, "ts": e.ts, "what": e.what, "kind": e.kind, "sha": e.sha, "branch": e.branch, "note": e.note});
+    if !remote.is_empty() {
+        row["remote"] = json!(e.remote);
+        row["new"] = json!(e.new);
+    }
     let f = state_folder(dir)?.join("backups.jsonl");
     std::fs::OpenOptions::new().append(true).create(true).mode(0o600).open(&f).and_then(|mut f| writeln!(f, "{row}")).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
     Ok(e)
@@ -94,7 +112,7 @@ pub fn list(dir: &Path) -> Result<Vec<Entry>, String> {
         let s = |k: &str| row.and_then(|j| j[k].as_str()).unwrap_or("").to_string();
         let what = if s("what").is_empty() { id.split_once('-').map(|x| x.1.to_string()).unwrap_or_default() } else { s("what") };
         let pos = logged.iter().position(|j| j["id"] == id.as_str()).map(|p| p as i64).unwrap_or(-1);
-        v.push((pos, Entry { ts: row.and_then(|j| j["ts"].as_i64()).unwrap_or(0), kind: if s("kind").is_empty() { "head".into() } else { s("kind") }, branch: s("branch"), note: s("note"), what, sha: sha.to_string(), id }));
+        v.push((pos, Entry { ts: row.and_then(|j| j["ts"].as_i64()).unwrap_or(0), kind: if s("kind").is_empty() { "head".into() } else { s("kind") }, branch: s("branch"), note: s("note"), remote: s("remote"), new: s("new"), what, sha: sha.to_string(), id }));
     }
     // newest first; the second only has a resolution of one second, so the position in the log breaks ties
     v.sort_by(|a, b| (b.1.ts, b.0).cmp(&(a.1.ts, a.0)));
@@ -115,7 +133,11 @@ pub fn undo(a: &crate::Args, go: bool) -> Result<String, String> {
     let all = list(&dir)?;
     let Some(id) = a.s("id") else { return Ok(listing(&dir, &all, a.n("n").unwrap_or(20).clamp(1, 200), jm)) };
     let e = if id == "last" { all.first() } else { all.iter().find(|e| e.id == id) }.ok_or_else(|| format!("no backup {id:?}: list them with action=undo (no id)"))?.clone();
-    if e.kind == "stash" { undo_stash(&dir, &e, go) } else { undo_head(&dir, &e, go) }
+    match e.kind.as_str() {
+        "stash" => undo_stash(&dir, &e, go),
+        "force" => crate::force::undo(&dir, &e, go),
+        _ => undo_head(&dir, &e, go),
+    }
 }
 
 fn listing(dir: &Path, all: &[Entry], n: usize, jm: bool) -> String {

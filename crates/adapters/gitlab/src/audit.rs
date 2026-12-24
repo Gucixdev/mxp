@@ -67,10 +67,11 @@ fn time(ts: i64) -> String {
 
 /// Other scalar fields worth one short phrase (`remote=origin cmd=...`); the full line stays in the file.
 fn detail(e: &Value) -> String {
-    const KEYS: [&str; 16] = ["remote", "onto", "commit", "hunk", "file", "take", "restored", "to", "backup", "stash", "kind", "cmd", "good", "bad", "net", "timeout"];
+    const KEYS: [&str; 18] = ["remote", "old", "new", "onto", "commit", "hunk", "file", "take", "restored", "to", "backup", "stash", "kind", "cmd", "good", "bad", "net", "timeout"];
     let mut o = Vec::new();
     for k in KEYS {
         let s = match e.get(k) {
+            Some(Value::String(s)) if !s.is_empty() && (k == "old" || k == "new") => s.chars().take(7).collect(),
             Some(Value::String(s)) if !s.is_empty() => line(s, 60),
             Some(Value::Number(n)) => n.to_string(),
             Some(Value::Bool(b)) => b.to_string(),
@@ -101,6 +102,8 @@ fn row(e: &Value) -> Value {
         "blocked_ids": blocked_ids,
         "branch": text("branch", 80),
         "reason": text("reason", 160),
+        "old": text("old", 40),
+        "new": text("new", 40),
         "accepted": ids(e, "accepted"),
         "detail": detail(e),
     })

@@ -55,7 +55,7 @@ ideas only, no code).
 - push runs `publish-check` (secrets, identity, paths, filler) on the repo and the unpushed commits and refuses on any
   finding. Override: `accept` (ids or `file:line`) and a required `reason`, both echoed and audited.
 - commit scans the staged diff for secrets and for a wrong author or e-mail before the commit exists.
-- no force-push; `--force-with-lease` only with confirm and a reason, never on the default branch.
+- no bare force-push: `push force=true` is `--force-with-lease` pinned to the sha read from the remote, with confirm, a reason of 10 characters or more, a backup ref of the old remote head and an audit line; the default branch and an unrelated history need `accept` by name.
 - no rewrite of commits that are already pushed; amend and rebase refuse them.
 - the repo's own test command (set once, for example in `.gitforge`) can be required green before push.
 
@@ -75,6 +75,15 @@ ideas only, no code).
 - `run`: shallow clone into a throwaway folder under the working directory, then one command in the sandbox
   (bubblewrap, no network by default, output tail and exit code). The clone folder is kept for inspection, not deleted.
 - `scan`: no execution at all; licence, size, languages, dependency files, whether CI exists, from the API or a clone.
+
+## From codemode
+
+Decision 2026-12-24: gitforge stays its own server (own binary, own widget, git credentials in its process), and codemode gets a connector for it, not a copy.
+`adapters.forge` is a codemode adapter that calls the gateway tools `gitforge.*` (or `forge.*` on an older gateway) through the run's bridge: `status`, `log`, `diff`,
+`show`, `blame`, `find`, `remote`, `gate` (the push dry run), `view(tool, args)` and `change`, which is a plan until `confirm: true`. It lists as kind `dev` in
+`adapters.list()` next to deepwiki and coderabbit, with the same on/off switch. The raw tools stay open too: `tools.forge.repo(...)` and `mx forge.repo '{...}'` work today
+(with an absolute `path`). The split the roadmap wondered about earlier ("part of codemode as adapters, or a separate server") is neither: one server, two doors. The switch
+hides the adapter, not the tools. Details and scripts: [codemode adapters README](../crates/adapters/MAIN/codemode/adapters/README.md#forge-a-connector-that-calls-a-gateway-server-2026-12-24).
 
 ## Not planned
 

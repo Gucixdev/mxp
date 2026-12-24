@@ -174,7 +174,7 @@
       "name": "forge"
     },
     {
-      "description": "The only writer. Without confirm=true it shows the plan. No force, no delete. Rewrites save a backup: undo.",
+      "description": "The only writer. Without confirm=true it shows the plan. Force only as push force=true (lease, backup, reason). No delete. Rewrites save a backup: undo.",
       "inputSchema": {
         "properties": {
           "accept": {
@@ -218,6 +218,10 @@
             },
             "type": "array"
           },
+          "force": {
+            "description": "push: replace the remote branch (lease)",
+            "type": "boolean"
+          },
           "id": {
             "description": "comment: number; stage, unstage: hunk id; fixup: commit; undo: backup id or last; stash: number; resolve: hunk number",
             "type": "string"
@@ -249,7 +253,7 @@
             "type": "array"
           },
           "reason": {
-            "description": "why accept is safe",
+            "description": "why accept is safe; push force: why the rewrite is safe, 10+ chars",
             "type": "string"
           },
           "ref": {

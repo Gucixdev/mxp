@@ -1,7 +1,7 @@
 //! Tool `change`: the only tool that writes. Every action returns a plan unless `confirm=true`.
 //! Offered: commit, stage or unstage one hunk, amend the last commit while it is only local, fixup, new branch,
-//! push (never forced), open a PR/MR, open an issue, comment.
-//! Not offered at all: force, delete, clean, amending a commit that is on a remote.
+//! push (forced only as `force=true`, see force.rs), open a PR/MR, open an issue, comment.
+//! Not offered at all: delete, clean, a bare `--force`, amending a commit that is on a remote.
 
 use std::path::Path;
 use std::time::Duration;
@@ -228,12 +228,12 @@ fn secret_in_file(p: &Path) -> Option<(usize, &'static str)> {
 }
 
 /// The reviewed-false-positive override: `accept` (ids, `file:line` or a path) and `reason`, read from the arguments.
-struct Override {
-    accept: Vec<String>,
-    reason: String,
+pub(crate) struct Override {
+    pub(crate) accept: Vec<String>,
+    pub(crate) reason: String,
 }
 
-fn override_args(a: &crate::Args) -> Result<Override, String> {
+pub(crate) fn override_args(a: &crate::Args) -> Result<Override, String> {
     let accept = a.list("accept");
     let reason = a.raw("reason").map(|r| line(r, 300)).unwrap_or_default();
     gate::check_accept(&accept, Some(&reason).filter(|r| !r.is_empty()).map(String::as_str))?;
@@ -241,12 +241,12 @@ fn override_args(a: &crate::Args) -> Result<Override, String> {
 }
 
 impl Override {
-    fn json(&self, accepted: &[(Finding, String)]) -> Value {
+    pub(crate) fn json(&self, accepted: &[(Finding, String)]) -> Value {
         json!({"accept": self.accept, "reason": self.reason, "accepted": accepted.iter().map(|(f, _)| f.id.clone()).collect::<Vec<_>>()})
     }
 
     /// The line the answer carries when findings were passed on a reviewed override.
-    fn echo(&self, accepted: &[(Finding, String)]) -> Option<String> {
+    pub(crate) fn echo(&self, accepted: &[(Finding, String)]) -> Option<String> {
         (!accepted.is_empty()).then(|| format!("override: accepted {} finding(s) [{}] because: {}", accepted.len(), accepted.iter().map(|(f, _)| f.id.as_str()).collect::<Vec<_>>().join(", "), self.reason))
     }
 }
@@ -485,6 +485,9 @@ fn branch(a: &crate::Args, go: bool) -> Result<String, String> {
 }
 
 fn push(a: &crate::Args, go: bool) -> Result<String, String> {
+    if a.b("force") {
+        return crate::force::run(a, go);
+    }
     let dir = git::repo_dir(a.s("path"))?;
     let br = git::branch(&dir).ok_or("HEAD is detached: switch to a branch first")?;
     let remote = git::run(&dir, &["config", "--get", &format!("branch.{br}.remote")]).ok().filter(|o| o.ok).map(|o| o.text.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "origin".into());
@@ -533,7 +536,7 @@ fn push(a: &crate::Args, go: bool) -> Result<String, String> {
     let text = format!("{}\n{}", out.text.trim(), out.err.trim());
     if !out.ok || text.lines().any(|l| l.starts_with('!')) {
         let why = text.lines().filter(|l| !l.trim().is_empty()).take(6).map(|l| line(l, 160)).collect::<Vec<_>>().join(" / ");
-        return Err(format!("push failed: {why}. A rejected push means the remote has newer commits: pull or rebase by hand; force is not offered."));
+        return Err(format!("push failed: {why}. A rejected push means the remote has newer commits: pull or rebase by hand. If the branch was rewritten on purpose, `push force=true` plans a lease-guarded force push."));
     }
     let mut r = format!("pushed {br} to {remote}\n{}", text.lines().filter(|l| l.starts_with('*') || l.starts_with(' ') || l.starts_with('+') || l.starts_with("To ")).take(4).map(|l| line(l, 140)).collect::<Vec<_>>().join("\n"));
     for n in &g.notes {
@@ -543,15 +546,15 @@ fn push(a: &crate::Args, go: bool) -> Result<String, String> {
     Ok(r)
 }
 
-struct PushGate {
-    notes: Vec<String>,
-    block: Option<String>,
-    accepted: Vec<(Finding, String)>,
+pub(crate) struct PushGate {
+    pub(crate) notes: Vec<String>,
+    pub(crate) block: Option<String>,
+    pub(crate) accepted: Vec<(Finding, String)>,
 }
 
 /// Runs `publish-check -H <repo>` before a push. A remote that is a folder on this machine does not need the check;
 /// anything else does, and a missing checker refuses.
-fn push_gate(dir: &Path, url: &str, ov: &Override) -> PushGate {
+pub(crate) fn push_gate(dir: &Path, url: &str, ov: &Override) -> PushGate {
     let mut g = PushGate { notes: Vec::new(), block: None, accepted: Vec::new() };
     match gate::run_check(dir) {
         gate::Verdict::Clean => g.notes.push("publish-check: clean".into()),
@@ -936,7 +939,7 @@ mod tests {
         sh(&d, &["commit", "-q", "--amend", "-m", "rewritten"]);
         mk(&d, "b.txt", "two\n", "second");
         let e = call(json!({"action": "push", "path": p, "confirm": true})).unwrap_err();
-        assert!(e.contains("push failed") && e.contains("force is not offered"), "{e}");
+        assert!(e.contains("push failed") && e.contains("force=true"), "{e}");
         assert_eq!(sh(&bare, &["rev-parse", "main"]), before, "remote must be unchanged");
         for bad in ["force", "delete", "clean"] {
             assert!(call(json!({"action": bad, "path": p, "confirm": true})).unwrap_err().contains("unknown action"));

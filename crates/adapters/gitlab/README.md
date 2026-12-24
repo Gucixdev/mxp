@@ -5,14 +5,15 @@ and fetching a file from a repo you have not cloned.
 
 **For everyone.** A small model can use git through six tools (it was called `forge` before; see "Renamed from forge") instead of dozens. It can look at the state of a
 project, find who changed a line and why, read an issue or a failed build, and, only when you allow it, commit, push
-and open a pull request. Nothing is changed without `confirm=true`. Force push and deleting do not exist in this server;
+and open a pull request. Nothing is changed without `confirm=true`. Deleting a branch or tag does not exist in this server, and a force push exists only as `push force=true`
+(a lease pinned to the remote commit, a written reason, a backup of the old remote head);
 history rewrites (amend, reset, rebase) exist but save the old state first under `refs/gitforge/backup/`, and `undo`
 puts it back.
 
 **For engineers.** A single Rust binary (2.7 MB) that calls the system `git` with fixed argument lists and no shell,
 and speaks the GitHub and GitLab REST APIs over `ureq` + rustls. No async runtime, no MCP library: the stdio JSON-RPC
-loop is a few dozen lines in `src/main.rs`. The whole tool list is 5,346 bytes of compact JSON (5,059 before phase P3, 4,028 before P2, 3,212 before the rename); the size test limit moved from 5,100 to 5,400 bytes for `repo audit` and `scan`, `change run` and the new parameters `limit`, `page` and `net`. The tool count stays at six. `tools.json` is the same
-list pretty-printed, 9,111 bytes (8,671 before P3, 7,188 before P2), generated from the binary's own `tools/list`.
+loop is a few dozen lines in `src/main.rs`. The whole tool list is 5,522 bytes of compact JSON (5,346 before force push, 5,059 before phase P3, 4,028 before P2, 3,212 before the rename); the size test limit moved from 5,100 to 5,400 bytes for `repo audit` and `scan`, `change run` and the new parameters `limit`, `page` and `net`, then to 5,600 bytes for the parameter `force`. The tool count stays at six. `tools.json` is the same
+list pretty-printed, 9,338 bytes (9,111 before force push, 8,671 before P3, 7,188 before P2), generated from the binary's own `tools/list`.
 
 ## Try it
 
@@ -94,6 +95,25 @@ without the view the tab says so.
 `forge` and `grab` take `repo`: `owner/name` (GitHub), `gitlab:group/project`, `host/group/project` or a URL. Without it
 they read the remotes of `path` (`origin` first). Numbers may be sent as numbers or as text.
 
+### From codemode
+
+gitforge is its own server, and a codemode script reaches it as well. Two ways, both through the bridge of the run:
+
+- `tools.gitforge.repo({action: "log", n: 3, path})` (typed by `check: true`) and `mx gitforge.repo '{...}'` in bash: the raw tools. `path` must be an
+  absolute folder, because the server does not know the run's folder (`.` answers `not a git work tree`). On a gateway that still names the server `forge`,
+  write `tools.forge` and `mx forge.repo`. Seen working on the live gateway with the older build.
+- `adapters.forge` (codemode adapter `forge`, kind `dev`, with an on/off switch in the connectors list): `status()`, `log()`, `diff()`, `show()`, `blame()`, `find()`,
+  `remote()`, `gate()`, `view(tool, args)` and `change(args)`. It sends the run's folder as `path`, caps answers at 8,000 bytes with a `[cut: ...]` footer,
+  tries `gitforge` and falls back to `forge`, and `change` returns gitforge's own dry run as a plan until `confirm: true`. `grab` is not in it (it writes files).
+
+```ts
+console.log(await adapters.forge.status());
+console.log(await adapters.forge.gate());   // the push dry run: what would go out, what publish-check says; never pushes
+```
+
+The switch hides `adapters.forge` only; `tools.forge` and `tools.gitforge` stay reachable from any run, as they always were. More scripts and what was checked:
+[codemode adapters README](../MAIN/codemode/adapters/README.md#forge-a-connector-that-calls-a-gateway-server-2026-12-24).
+
 ## Security policy
 
 Tokens
@@ -111,9 +131,9 @@ Tokens
 Writes
 - Nothing is written without `confirm=true`. Without it you get `DRY RUN` and the plan: the branch, the files, the commits
   that would be pushed, the title, the token source. A dry run makes no forge request at all.
-- Not offered: force push, deleting a branch or tag, `git clean`, `rm`, pushing tags, merge, rebasing merge commits, editing or closing issues. `amend` exists but refuses when HEAD is contained in any remote branch.
+- Not offered: a bare `--force`, deleting a branch or tag, `git clean`, `rm`, pushing tags, merge, rebasing merge commits, editing or closing issues. `amend` exists but refuses when HEAD is contained in any remote branch.
   `push` sends `refs/heads/<current>:refs/heads/<current>` only; a rejected push (the remote has newer commits) is an
-  error that tells you to merge by hand. `push` uses the credentials git already has, not the API token.
+  error that tells you to merge by hand, or to plan a force push (next section). `push` uses the credentials git already has, not the API token.
 - `commit` uses `user.name` and `user.email` from the repository's git config. If either is missing it refuses and says
   so; it never invents an identity. It stages only the paths you list, refuses names such as `.env`, `*.pem`, `*.key`,
   `id_rsa*`, `.netrc`, `credentials*`, and refuses files, staged changes and messages that contain something shaped like a
@@ -128,6 +148,32 @@ Rewrites, backups and undo (phase P2)
 - `stash step=push|apply|pop|drop`: `push` needs `msg` (`files` for a subset); `pop` and `drop` save the stash commit as a backup first. `cherry-pick ref=<commit>` and `revert ref=<commit>` show the diffstat in the dry run, refuse merge commits and a change that is already in HEAD, save HEAD, and stop with the conflict report like `rebase`.
 - `reset ref=<commit> kind=soft|mixed|hard` (default mixed) shows the commits that would leave the branch and the files a hard reset overwrites. Every one of these refuses to start while another operation (rebase, merge, cherry-pick, revert, bisect) is in progress.
 - `pr`, `issue` and `comment` text goes through the same gate as a commit message: a token-shaped string is refused outright (no override); a personal path (`/home/<name>/`, `/Users/<name>/`), this machine's login name or this repository's `user.email` needs `accept=["body:path:alice"]` (ids are `<title|body|comment>:<path|identity>:<what>`) and `reason`. The dry run says `BLOCKED` and names the ids; a dry run still makes no forge request.
+
+Force push (`change action=push force=true`)
+- For a branch that was rewritten on purpose (amend, rebase, a history repair). It never runs `--force`: the push carries
+  `--force-with-lease=refs/heads/<branch>:<sha>`, where `<sha>` is the commit this server read from the remote and showed in
+  the plan, so a push by someone else in between makes git refuse it.
+- The dry run needs the network (`ls-remote`, and a `fetch` of that one branch so the old commits can be counted). It
+  shows the branch, the remote head now and the local head, how many commits disappear from the remote with the first 20
+  subjects (`(+N more)` after that), how many are added, the relation (`rewrite`: a common ancestor exists and some
+  added commits carry the same change as removed ones, found with `git cherry`; `diverged`; `rollback`: the local branch is
+  behind; `no common ancestor`), a warning with the author names when removed commits are by someone other than
+  `user.email`, whether the branch is the remote's default branch, the lease, the backup ref, and an uncommitted work tree
+  as a warning only. It also runs the publish gate of a normal push (`publish-check -H`, same override). The dry run
+  is audited like every other.
+- `confirm=true` needs `reason` (10 characters or more, why the rewrite is safe; a token-shaped reason is refused). It is
+  refused when the remote branch moved after the last dry run, so what you read is what gets replaced. Then the remote head
+  is saved as `refs/gitforge/backup/<timestamp>-force-<branch>` (log line with kind `force`, remote and the pushed sha), the
+  lease push runs, and one `force-push` line goes to the audit with reason, old sha and new sha (`repo audit` shows
+  `old=` and `new=`, and `as=json` has `old` and `new` fields).
+- Blocked until named, like published commits in `rebase`: the default branch (`accept=["default-branch:<branch>"]`) and a
+  history with no common ancestor (`accept=["unrelated-history:<branch>"]`), both with `reason`.
+- Refused: detached HEAD, a remote without that branch (a plain push creates it), nothing to replace, a branch that only
+  adds commits (a plain push does it), and the arguments `ref`, `name`, `mirror`, `delete`, `tags` and `all`: only the
+  current branch is replaced, never a tag, and deleting stays unsupported. The remote is `branch.<name>.remote`, else `origin`.
+- `undo id=<id>` of a `force` backup plans the push back: the same lease, pinned to the sha the force push left. It is
+  refused when the remote moved after the force push (later commits would be lost). With `confirm=true` it saves the state it
+  replaces as a new backup, so the restore can be undone too. The local branch is not moved.
 
 Publish gate (`change push`, and the secret check of `commit`)
 - `push` first runs the `publish-check` program on the repository (`publish-check -H <repo>`: working tree, history and the
@@ -252,7 +298,7 @@ Real calls, anonymous (no token, `FORGE_NO_CLI=1`), one `info` per host: GitHub 
 bucket, core 60 an hour) and GitLab `gitlab.com/gitlab-org/gitlab-runner` (3 requests, 497 of 500 left). Both answered with stars, forks,
 language and dates. Nothing else was sent to a real forge.
 One more real anonymous read for P2: `forge ci repo=octocat/Hello-World ref=master` returned `checks on master: 7 success` and two workflow runs (2 requests, rate limit 58 of 60 left); GitLab pipelines were not read for real.
-Test run: 93 tests (85 before P3, 66 before P2, 43 before the gate, the remote reads and the local views), about 8 s. They use throwaway repositories in the temp folder, a local bare repository as the push
+Test run: 106 tests (93 before force push, 85 before P3, 66 before P2, 43 before the gate, the remote reads and the local views), about 8 s. They use throwaway repositories in the temp folder, a local bare repository as the push
 target, and a fake HTTP server on 127.0.0.1 that plays GitHub and GitLab: every `forge` action on both providers, every
 `change` write, `grab` file, dir and asset, token headers, token never in output, token dropped on redirect, a symlink
 in an archive, no overwrite.
@@ -271,7 +317,7 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 | settle a conflict per file or hunk | yes (by hand) | - | - | part | yes (`resolve`, markers never rewritten) |
 | bisect with a test command | yes | - | - | - | yes (`run` executes code, needs confirm, time limit) |
 | search code, `-S`, `-G`, message, author | yes | search | - | part | yes |
-| commit, new branch, push | yes | - | - | part | yes, guarded; no force |
+| commit, new branch, push | yes | - | - | part | yes, guarded; force only with a lease, a reason and a backup |
 | merge, checkout of files, tags, delete | yes | merge | merge | part | no, on purpose |
 | issues and PRs/MRs: list (state, paging), read, comment, create | - | yes | yes | part | yes (no edit, close, label, merge, review submit) |
 | CI runs, jobs, failing log, checks of a ref | - | yes | yes | - | yes (text or JSON; no rerun, no artifacts) |
@@ -287,6 +333,7 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 
 ## Not covered, not verified
 
+- Force push (13 tests in `src/force_tests.rs`, plus one real run of the built binary over stdio on a throwaway repository with a local bare remote, `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at `/dev/null`): the plan text, the 20 line cut, refusals (detached HEAD, no remote branch, fast-forward, nothing to replace, `ref` `mirror` `delete` `tags` `all`), the reason rule, the default branch and unrelated history blocks, a colleague's push after the dry run (refused, their commit kept), the lease alone against a stale sha (git's own rejection, remote untouched), the backup ref and log line, the audit line, `undo` plan and restore, `undo` refused after a later push. Not tried: a real GitHub or GitLab remote (branch protection, a hook that rejects the push, a server that does not allow fetching the branch), a history of thousands of commits (the `git cherry` pass is the likely slow part, not timed), submodules, a shallow clone, `push.default` or `remote.<name>.pushurl` set differently from the fetch URL (the lease is checked against the fetched `refs/remotes/<remote>/<branch>`). A history rewrite across the whole branch (what `git filter-branch` does) is not built; see ROADMAP.
 - Phase P3 (`repo audit`, `repo scan`, `change run`, the audit view of the widget) was tested on throwaway repositories in a temp folder, with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at `/dev/null`, a fake login name, a local bare remote for the unpushed range, and secret-shaped strings built at run time. `change run` was exercised for real with bubblewrap: the write inside the repository, the refused writes to `/etc` and `.git`, no network (only `lo` in `/proc/net/dev`), the cleared environment, the 30 line cut and the kill at the time limit. Those tests skip with a message when bubblewrap cannot start, so on a machine that forbids a nested sandbox only the argument list and the refusals run. `net=true` was shown in the dry run only; a real call with the network on was not made. A command that starts many processes or writes gigabytes was not tried. `scan` was run on small repositories only (the limit is 20,000 files and 500 findings); on a large history the `git log -p` pass is the likely slow part (not timed). The real `publish-check` was not compared with `scan` on the same repository, so a shape one finds and the other misses is possible. The scan does not look at the author e-mails of pushed commits.
 
 - Phase P2 (rebase, resolve, bisect, stash, cherry-pick, revert, reset, undo, the text gate, `ci` of a ref, the JSON views) was tested on throwaway repositories in a temp folder, with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` pointing at `/dev/null`, a local bare repository for the published-commit check, and the fake HTTP servers for the forge writes and reads. The release binary was also run once over stdio on a throwaway repository (bisect dry run and run, hard reset, undo list). Nothing was written to a real forge. `bisect run` was tried with `sh`, `grep` and `sleep` commands only; a test suite that runs for minutes, a command that spawns background processes, or a repository with submodules or hooks that matter was not tried. Rebase was tried on linear history only; the tests apply `reword`, `fixup` and `drop` and refuse a leading `squash`; `squash` and `edit` applied for real are not tested (they go through the same generated todo file).
@@ -301,7 +348,7 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
   through it. A remote on a forge is treated as public or unknown without asking the forge whether it is private.
 - The local views and hunk writes were tested on small throwaway repositories (nine-line files, two branches), not on a large or binary-heavy one; binary files and mode-only changes have no hunk and are skipped. `repo graph` uses `git log --graph --all`, so it shows every branch, capped at `n` commits. `blame` age is computed from author time at the moment of the call. Merge is not offered.
 - The commit check for a wrong author e-mail is not in `commit` itself; `repo scan` (and `publish-check -H` at push time) covers the unpushed commits.
-- `push` over ssh or https relies on your own git credential setup; only a local bare remote was tested.
+- `push` and `push force=true` over ssh or https rely on your own git credential setup; only a local bare remote was tested.
 - GitHub `tree` pages locally (the contents API answers a whole folder at once); `recursive=true` uses the git trees API and GitHub may truncate huge trees. Very large repositories may make `blame summary` slow
   (it blames the whole file).
 - `grab dir` holds the archive in memory (64 MB limit) and needs GNU tar; it was not tried with BSD tar.
