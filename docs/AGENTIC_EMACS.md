@@ -276,3 +276,41 @@ Design consequence: the `edit` tool takes `keys` (an evil key string, at most 2,
 
 NOT CHECKED: `evil-collection`, text objects of other packages, how keys behave in a buffer with a major mode that rebinds `RET`, tree-sitter structural edits, and whether the refusal list above can be enforced by a key allow-list instead of a block list (the allow-list is the safer default).
 
+## 11. Package list (exhaustive first version, 2026-12-24)
+
+Sources: the 18 packages already in the probe profile plus evil (section 1 and 10); the public dotfiles of a well-known Emacs user (Tsoding, repository `rexim/dotfiles`, read on 2026-12-24: `.emacs`, `misc-rc.el`, `org-mode-rc.el`; the repository shows no licence, so only the choice of packages is taken, no code copied; his videos were NOT read); the usual battle-tested packages. Availability was checked on 2026-12-24 against the archive indexes of MELPA, GNU ELPA and NonGNU ELPA: 101 of 104 names found; NOT found: `eglot-booster` (GitHub only), `lean4-mode` (GitHub only), `openscad-mode` (the MELPA name is probably `scad-mode`, NOT checked). Licence per package is NOT CHECKED except where noted; all are separate processes, so GPL is fine to use. Every package is pinned to a commit before it is used.
+
+State: `in` = in the probe profile now, `built-in` = ships with Emacs 31.1, `todo` = to install on the user go (the user said on 2026-12-24 to download what is needed).
+
+| Group | Package | State | Why (one line) |
+|---|---|---|---|
+| Git | magit, magit-section, with-editor, llama, cond-let | in | status and diff as text; adds little over gitforge, kept for hunks and rebase |
+| Git | forge, diff-hl, git-timemachine, git-link, magit-delta | todo | GitHub and GitLab from magit, gutter, history of one file, permalink, readable diffs |
+| Modal editing | evil, goto-chg | in | key strings as the edit language (section 10) |
+| Modal editing | evil-collection, evil-surround, evil-commentary, evil-numbers | todo | bindings for modes, surround, comment, increment |
+| Org | org (ox-md, ox-html, babel) | built-in | notes, export, literate files |
+| Org | org-cliplink, org-download, org-modern, org-ql, org-roam, denote, org-transclusion | todo | link with title (his list), images into a page (agentic wiki), looks, queries, linked notes |
+| Templates | yasnippet, yasnippet-snippets, tempel, tempel-collection | in | boilerplate by trigger word; tempel is data, easier for a tool |
+| Templates | auto-insert, skeleton, tempo | built-in | new-file headers without packages |
+| Licences | lice, license-templates, spdx | in | licence text and SPDX header per file |
+| Docs | devdocs, markdown-mode, markdown-toc, helpful, info | in / todo | offline docs, Markdown, contents, help |
+| Docs | pdf-tools, nov | todo | read PDF and EPUB (pdf-tools builds a C helper: NOT checked in the sandbox) |
+| Format and lint | apheleia (MIT), flymake-shellcheck, editorconfig | in / todo | formatters on save, shell lint, project style |
+| LSP | eglot, flymake, project, xref, imenu | built-in | measured: clangd through eglot in batch 576 ms |
+| LSP | consult-eglot, dape, eglot-booster, treesit-auto | todo | symbol search, debug adapter, faster JSON, grammar install (0 of 11 tree-sitter grammars present today) |
+| Search | rg, wgrep (in), ag, deadgrep | in / todo | ripgrep UI, edit results in place; ag is on his list |
+| Completion | vertico, consult, orderless, marginalia, embark, corfu, cape | todo | minibuffer and in-buffer completion, modern stack |
+| Completion | ido-completing-read+, smex, company | todo, optional | his stack; kept as an alternative to vertico and corfu |
+| Editing | multiple-cursors, move-text, paredit, expand-region, avy, puni, vundo, undo-fu | todo | on his list: multiple-cursors, move-text, paredit; the rest is common |
+| Terminal | vterm, eat | todo | a shell inside Emacs; vterm needs libvterm (NOT checked), eat is pure Elisp |
+| Keys and help | which-key | todo | shows key hints |
+| Lean and 3D | lean4-mode, scad-mode, gdscript-mode | todo | proofs, OpenSCAD, Godot (lean4-mode from GitHub) |
+| Languages (his list, 31) | scala, d, yaml, glsl, tuareg, lua, less-css, graphviz-dot, clojure, cmake, rust, csharp, nim, jinja2, markdown, purescript, nix, dockerfile, toml, nginx, kotlin, go, php, racket, qml, rfc, sml, haskell, typescript (+tide), elpy, uxntal, powershell, proof-general | todo | install on demand by file extension, not all at once (each adds load time, NOT measured) |
+| Languages (his local modes) | simpc, c3, jai, porth, fasm, basm, noq, teal, umka | idea | single-file modes in his repository: read for ideas, no copy (no licence) |
+| Themes | gruber-darker-theme, zenburn-theme | todo, optional | irrelevant in batch; only for a human who opens the profile |
+| Request | request | in | HTTP from Elisp |
+
+Counts: 18 in the probe plus evil and goto-chg = 20 in; about 60 todo; the 31 language modes are installed lazily. The profile stays under the size budget only if the language modes are lazy: measure after phase 0 (today 20 MB for 18 packages, start 121 to 627 ms with packages loaded).
+
+Rule for the list: a package enters `in` only after (1) its licence line is read from its header, (2) its commit is pinned, (3) one test of the tool that uses it exists. Everything else stays `todo`.
+
