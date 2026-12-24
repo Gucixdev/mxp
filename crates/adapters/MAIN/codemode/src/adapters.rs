@@ -33,7 +33,7 @@ macro_rules! ad {
 
 type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 const RAW: &[Raw] = &[
-    ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("forge"), ad!("gcal"), ad!("gdocs"), ad!("gdrive"), ad!("gmail"), ad!("gsheets"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
+    ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gcal"), ad!("gdocs"), ad!("gdrive"), ad!("gmail"), ad!("gsheets"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
     ad!("license", "spdx.json"), ad!("linode"), ad!("models", "providers.json"), ad!("mscal"), ad!("notion"), ad!("obsidian"), ad!("onedrive"), ad!("outlook"), ad!("searxng"), ad!("slack"), ad!("vultr"), ad!("websearch"),
 ];
 
@@ -474,21 +474,6 @@ mod tests {
         assert_eq!(hosts("slack"), json!(["slack.com"]));
         assert_eq!(hosts("gsheets"), json!(["sheets.googleapis.com", "oauth2.googleapis.com"]));
         assert_eq!(hosts("onedrive"), json!(["graph.microsoft.com", "login.microsoftonline.com"]));
-    }
-
-    #[test]
-    fn forge_is_a_dev_connector_with_no_host_and_no_key_that_writes_through_change() {
-        let d = std::env::temp_dir().join(format!("adapters-forge-{}", std::process::id()));
-        write_lib(&d, "await adapters.forge.status()", false).unwrap();
-        let mut got: Vec<String> = walk(&d).iter().map(|e| e.strip_prefix(&d).unwrap().to_string_lossy().into_owned()).collect();
-        got.sort();
-        assert_eq!(got, ["core.ts", "forge/adapter.ts", "list.ts", "mod.ts", "privacy.ts", "svc.ts"]);
-        let none = Cfg { fake: None, key: Box::new(|_| None) };
-        let listed = info(&none);
-        let row = listed.as_array().unwrap().iter().find(|r| r["id"] == "forge").unwrap().clone();
-        assert_eq!((row["kind"].clone(), row["hosts"].clone(), row["keys"].clone(), row["writes"].clone()), (json!("dev"), json!([]), json!([]), json!(["change"])));
-        assert_eq!((row["keyed"].clone(), row["state"].clone()), (json!(true), json!("ready")), "nothing to set: the gateway server holds the git credentials");
-        assert!(!rows().iter().any(|r| s(r, "name") == "forge"), "no HTTP row: the host never makes a request for it");
     }
 
     fn walk(d: &Path) -> Vec<std::path::PathBuf> {

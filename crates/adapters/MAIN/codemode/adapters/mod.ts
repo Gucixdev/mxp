@@ -6,7 +6,6 @@ export * as context7 from "./context7/adapter.ts";
 export * as ddg from "./ddg/adapter.ts";
 export * as deepwiki from "./deepwiki/adapter.ts";
 export * as digitalocean from "./digitalocean/adapter.ts";
-export * as forge from "./forge/adapter.ts";
 export * as gcal from "./gcal/adapter.ts";
 export * as gdocs from "./gdocs/adapter.ts";
 export * as gdrive from "./gdrive/adapter.ts";

@@ -97,22 +97,21 @@ they read the remotes of `path` (`origin` first). Numbers may be sent as numbers
 
 ### From codemode
 
-gitforge is its own server, and a codemode script reaches it as well. Two ways, both through the bridge of the run:
-
-- `tools.gitforge.repo({action: "log", n: 3, path})` (typed by `check: true`) and `mx gitforge.repo '{...}'` in bash: the raw tools. `path` must be an
-  absolute folder, because the server does not know the run's folder (`.` answers `not a git work tree`). On a gateway that still names the server `forge`,
-  write `tools.forge` and `mx forge.repo`. Seen working on the live gateway with the older build.
-- `adapters.forge` (codemode adapter `forge`, kind `dev`, with an on/off switch in the connectors list): `status()`, `log()`, `diff()`, `show()`, `blame()`, `find()`,
-  `remote()`, `gate()`, `view(tool, args)` and `change(args)`. It sends the run's folder as `path`, caps answers at 8,000 bytes with a `[cut: ...]` footer,
-  tries `gitforge` and falls back to `forge`, and `change` returns gitforge's own dry run as a plan until `confirm: true`. `grab` is not in it (it writes files).
+gitforge is a gateway server of its own, not a codemode adapter (decision 2026-12-24). A codemode script reaches it by cross-usage, through the bridge of
+the run: TypeScript calls `tools.gitforge.<tool>(args)` and bash calls `mx gitforge.<tool> '<json>'`, with the tool names from `tools.json` (`repo`, `blame`,
+`find`, `forge`, `change`, `grab`). The server name is the `name` in `servers.toml` (`gitforge` in `servers/servers.example.toml`); on a config that still
+says `forge`, write `tools.forge` and `mx forge.repo`. `path` must be an absolute folder, because the server does not know the run's folder (`.` answers
+`not a git work tree`). Writes go through `change` and stay a dry run until `confirm: true`.
 
 ```ts
-console.log(await adapters.forge.status());
-console.log(await adapters.forge.gate());   // the push dry run: what would go out, what publish-check says; never pushes
+const path = Deno.cwd();
+console.log(await tools.gitforge.repo({ action: "status", path }));
+console.log(await tools.gitforge.repo({ action: "log", n: 3, path }));
+// a write: without confirm the answer is the dry run, nothing changes
+console.log(await tools.gitforge.change({ action: "commit", msg: "wip", files: ["a.txt"], path }));
 ```
 
-The switch hides `adapters.forge` only; `tools.forge` and `tools.gitforge` stay reachable from any run, as they always were. More scripts and what was checked:
-[codemode adapters README](../MAIN/codemode/adapters/README.md#forge-a-connector-that-calls-a-gateway-server-2026-12-24).
+The same calls can be combined with any adapter in one script (read the log with `tools.gitforge`, send a part of it with `adapters.<id>`).
 
 ## Security policy
 

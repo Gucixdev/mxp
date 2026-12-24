@@ -27,17 +27,15 @@ const f = startFake({
   license: (h) => h.path === "/text/MIT.txt" ? { text: "MIT License\n\nCopyright (c) <year> <copyright holders>\n" } : { status: 404, text: "no" },
 });
 
-// A fake gateway REST API (what MXP_REST points at): the bridge posts `{tool, args}` to /v1/call. Only the old server name
-// `forge` exists, so `adapters.forge` has to fall back from `gitforge`. Never the live daemon.
+// A fake gateway REST API (what MXP_REST points at): the bridge posts `{tool, args}` to /v1/call. It knows one gateway server,
+// `gitforge`, to check that a run reaches a server by cross-usage (`tools.gitforge.repo`). Never the live daemon.
 const gwLog: { tool: string; args: any; token: string | null }[] = [];
 const GW_TOKEN = KEY("gw");
 const gw = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async (req) => {
   const b = await req.json();
   gwLog.push({ tool: b.tool, args: b.args, token: req.headers.get("x-mxp-token") });
   const say = (text: string) => Response.json({ content: [{ type: "text", text }] });
-  if (b.tool.startsWith("gitforge.")) return Response.json({ error: 'no server "gitforge"' }, { status: 404 });
-  if (b.tool === "forge.repo") return say(b.args.action === "status" ? "main -> origin/main, ahead 0 behind 0\nclean" : "c0ffee1 2026-12-24 Demo  feat: x");
-  if (b.tool === "forge.change") return say(b.args.confirm === true ? "committed deadbee wip" : "DRY RUN, nothing was changed.\ncommit on main: wip");
+  if (b.tool === "gitforge.repo") return say(b.args.action === "status" ? "main -> origin/main, ahead 0 behind 0\nclean" : "c0ffee1 2026-12-24 Demo  feat: x");
   return Response.json({ error: `unknown tool ${b.tool}` }, { status: 404 });
 });
 const env: Record<string, string> = {
@@ -135,7 +133,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:33") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:32") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -145,7 +143,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":27') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":26') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -296,37 +294,18 @@ await t("switches: an own tool that is off refuses to run (tools.own.NAME ends i
   ok(used["tool:omni_mail_search"] > 0 && used.ddg > 0, JSON.stringify(used));
 });
 
-await t("forge: the connector calls the gateway server through the bridge (gitforge name first, then forge), a write is a plan until confirm: true, the row is in the list", async () => {
-  const cwd = Deno.realPathSync(work);
-  const r = await run(`console.log(await adapters.forge.status());
-    const p = await adapters.forge.change({ action: "commit", msg: "wip", files: ["a.txt"] }); console.log("plan:" + JSON.stringify([p.dry_run, p.plan.text.split("\\n")[0]]));
-    const d = await adapters.forge.change({ action: "commit", msg: "wip", files: ["a.txt"], confirm: true }); console.log("done:" + JSON.stringify(d));
-    console.log("direct:" + (await tools.forge.repo({ action: "log", path: Deno.cwd() })).split(" ")[0]);
-    try { await adapters.forge.view("change", { action: "commit" }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }
-    const l = await adapters.list(); const row = l.find((x) => x.id === "forge"); console.log("row:" + JSON.stringify([row.kind, row.hosts, row.keys, row.keyed, row.writes, JSON.stringify(row).length, JSON.stringify(l).length]));
-    console.log("files:" + [...Deno.readDirSync(new URL("./adapters/", import.meta.url))].map((e) => e.name).sort().join(","));`);
-  ok(r.text.includes("main -> origin/main, ahead 0 behind 0\nclean"), r.text);
-  ok(r.text.includes('plan:[true,"DRY RUN, nothing was changed."]') && r.text.includes('done:{"text":"committed deadbee wip"}') && r.text.includes("direct:c0ffee1"), r.text);
-  ok(r.text.includes("refused: forge: change writes: use adapters.forge.change") && !r.text.includes("WENT-OUT"), r.text);
-  const row = JSON.parse(r.text.split("row:")[1].split("\n")[0]);
-  eq(row.slice(0, 5), ["dev", [], [], true, ["change"]]);
-  console.log(`      adapters.list(): forge row ${row[5]} bytes, whole list ${row[6]} bytes (27 adapters)`);
-  ok(row[5] < 650, "the forge row is under 650 bytes: " + row[5]);
-  ok(r.text.includes("files:core.ts,forge,list.ts,mod.ts,privacy.ts,svc.ts"), r.text);
-  const mine = gwLog.slice();
-  eq(mine.map((g) => g.tool), ["gitforge.repo", "forge.repo", "forge.change", "forge.change", "forge.repo"]);
-  eq(mine.map((g) => g.args.path), [cwd, cwd, cwd, cwd, cwd], "the run's folder is the default repository");
-  eq(mine.map((g) => g.args.confirm), [undefined, undefined, undefined, true, undefined], "confirm reaches the server only when the script said true");
+await t("cross-usage: a run reaches a gateway server through the bridge with tools.gitforge, with the gateway token; gitforge is not in the adapters list", async () => {
+  const before = gwLog.length;
+  const r = await run(`const path = Deno.cwd();
+    console.log("status:" + (await tools.gitforge.repo({ action: "status", path })).split("\\n")[0]);
+    console.log("log:" + (await tools.gitforge.repo({ action: "log", n: 1, path })).split(" ")[0]);
+    const l = await adapters.list(); console.log("listed:" + l.some((x) => x.id === "forge" || x.id === "gitforge") + ":" + l.length);`);
+  ok(r.text.includes("status:main -> origin/main, ahead 0 behind 0") && r.text.includes("log:c0ffee1"), r.text);
+  ok(r.text.includes("listed:false:26"), "26 adapters, none of them forge: " + r.text);
+  const mine = gwLog.slice(before);
+  eq(mine.map((g) => g.tool), ["gitforge.repo", "gitforge.repo"]);
+  eq(mine.map((g) => g.args.path), [Deno.realPathSync(work), Deno.realPathSync(work)], "the script names the path, the bridge adds none");
   ok(mine.every((g) => g.token === GW_TOKEN), "the bridge sent the gateway token");
-});
-await t("forge: switched off, adapters.forge is gone from the run but tools.forge still answers (the switch hides the connector, it is not a firewall)", async () => {
-  ok((await call("adapters", { action: "set", id: "forge", enabled: false })).includes("forge: off"));
-  const r = await run(`try { await adapters.forge.status(); console.log("RAN"); } catch (e) { console.log("err: " + e.message); }
-    console.log("direct:" + (await tools.forge.repo({ action: "status", path: Deno.cwd() })).split("\\n")[0]);
-    console.log(JSON.stringify((await adapters.list()).filter((x) => x.id === "forge").map((x) => [x.enabled, x.keyed])));`);
-  ok(r.text.includes("err: adapter forge is switched off in the dashboard") && !r.text.includes("RAN"), r.text);
-  ok(r.text.includes("direct:main -> origin/main") && r.text.includes("[[false,false]]"), r.text);
-  ok((await call("adapters", { action: "set", id: "forge", enabled: true })).includes("forge: on"));
 });
 
 // ---- connectors: keys typed in the dashboard (src/keys.rs). The value is built here at run time and must be in no file but the key file ----

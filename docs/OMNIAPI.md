@@ -19,7 +19,7 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 | gmail_search/read/draft/send | `adapters.gmail.*` | OAuth refresh happens on the host side. |
 | outlook_search/read/draft/send | `adapters.outlook.*` | Same. |
 | (new, no openapi tool) slack, Google calendar/drive/docs/sheets, Microsoft calendar/OneDrive | `adapters.slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive` | Reads first (search, list, read); writes are plans until `confirm: true`. Same Google and Microsoft variables as gmail and outlook; `SLACK_TOKEN`. Fake servers only. See `crates/adapters/MAIN/codemode/adapters/README.md`. |
-| (new, no openapi tool) gitforge | `adapters.forge` | The git forge server as a connector: no HTTP and no key of its own, calls the gateway tools `gitforge.*` (or `forge.*`); `change` is a plan until `confirm: true`. See the forge section of `crates/adapters/MAIN/codemode/adapters/README.md`. |
+| (new, no openapi tool) gitforge | `tools.gitforge.*` (not an adapter) | gitforge is its own gateway server; a script calls it through the run's bridge (`tools.gitforge.repo({action: "log", path})`). It was a codemode adapter `forge` for a day and was removed by the user on 2026-12-24. See "From codemode" in `crates/adapters/gitlab/README.md`. |
 | obsidian_search/read/write | `adapters.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
 | notion_search/read/create | `adapters.notion.*` | |
 | hosting_plans/servers/create/delete | `adapters.hosting.*`, `adapters.hetzner` ... | Create and remove: Hetzner and DigitalOcean; Vultr and Linode read only. |

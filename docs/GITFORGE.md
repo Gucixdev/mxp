@@ -78,12 +78,11 @@ ideas only, no code).
 
 ## From codemode
 
-Decision 2026-12-24: gitforge stays its own server (own binary, own widget, git credentials in its process), and codemode gets a connector for it, not a copy.
-`adapters.forge` is a codemode adapter that calls the gateway tools `gitforge.*` (or `forge.*` on an older gateway) through the run's bridge: `status`, `log`, `diff`,
-`show`, `blame`, `find`, `remote`, `gate` (the push dry run), `view(tool, args)` and `change`, which is a plan until `confirm: true`. It lists as kind `dev` in
-`adapters.list()` next to deepwiki and coderabbit, with the same on/off switch. The raw tools stay open too: `tools.forge.repo(...)` and `mx forge.repo '{...}'` work today
-(with an absolute `path`). The split the roadmap wondered about earlier ("part of codemode as adapters, or a separate server") is neither: one server, two doors. The switch
-hides the adapter, not the tools. Details and scripts: [codemode adapters README](../crates/adapters/MAIN/codemode/adapters/README.md#forge-a-connector-that-calls-a-gateway-server-2026-12-24).
+Decision 2026-12-24 (user): gitforge stays its own server (own binary, own widget, git credentials in its process) and is not a codemode adapter. A first version, the
+adapter `forge` with `status`, `log`, `gate` and a guarded `change`, was built and removed the same day: forge is not in the connectors list and not in `adapters.list()`.
+A script uses it by cross-usage through the run's bridge: `await tools.gitforge.repo({action: "log", n: 3, path})` in TypeScript, `mx gitforge.repo '{...}'` in bash
+(`tools.forge` and `mx forge.repo` on a config that still names the server `forge`), always with an absolute `path`. `change` stays a dry run until `confirm: true` on the server
+itself. Calls to several servers or adapters can be combined in one script. Usage and an example: [From codemode](../crates/adapters/gitlab/README.md#from-codemode).
 
 ## Not planned
 
