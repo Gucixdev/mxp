@@ -1,414 +1,161 @@
 {
   "tools": [
     {
-      "description": "What a media file is, in one line of JSON: image size/mode, audio/video streams and duration, mesh counts and bounds, font family and glyphs. Use before reading or converting anything.",
+      "name": "read",
+      "description": "Document, web page or video link to Markdown: pdf docx pptx xlsx html csv json epub zip; YouTube and other video sites give title, chapters, transcript. Long text is cut and the whole saved to a file.",
       "inputSchema": {
+        "type": "object",
         "properties": {
-          "path": {
-            "type": "string"
+          "source": {
+            "type": "string",
+            "description": "file path or http(s) URL"
+          },
+          "max": {
+            "type": "integer",
+            "description": "reply limit in characters, default 10000"
+          },
+          "out": {
+            "type": "string",
+            "description": "write the whole Markdown here, the reply is only its start"
+          },
+          "lang": {
+            "type": "string",
+            "description": "video subtitle languages, default en,pl"
           }
         },
         "required": [
-          "path"
-        ],
-        "type": "object"
-      },
+          "source"
+        ]
+      }
+    },
+    {
+      "name": "docs",
+      "description": "Current docs of a library from Context7 (your question leaves the machine). lib is a name (react) or an id (/vercel/next.js).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lib": {
+            "type": "string",
+            "description": "library name or Context7 id"
+          },
+          "q": {
+            "type": "string",
+            "description": "one question, e.g. how to set up auth with JWT"
+          },
+          "version": {
+            "type": "string",
+            "description": "only if not the latest"
+          },
+          "max": {
+            "type": "integer",
+            "description": "reply limit in characters, default 10000"
+          }
+        },
+        "required": [
+          "lib",
+          "q"
+        ]
+      }
+    },
+    {
+      "name": "license",
+      "description": "SPDX licence help, offline. q is detected: `MIT` facts; `mit or apache-2.0` validate and normalize; `GPL-3.0-only, Apache-2.0 -> MIT` can inbound go into outbound; `permissive` or `gnu` search; `MIT text` full text; `need patent grant` recommend. Not legal advice.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string",
+            "description": "licence id, SPDX expression, `A, B -> C`, search words, or a need"
+          },
+          "link": {
+            "type": "string",
+            "description": "for `->`: static (default) or process"
+          },
+          "holder": {
+            "type": "string",
+            "description": "for `text`: copyright holder"
+          },
+          "year": {
+            "type": "string",
+            "description": "for `text`: year"
+          },
+          "out": {
+            "type": "string",
+            "description": "write the result to this file"
+          }
+        },
+        "required": [
+          "q"
+        ]
+      }
+    },
+    {
       "name": "probe",
-      "outputSchema": {
+      "description": "Facts about a local file in one line: image size, audio/video streams and duration, 3D mesh bounds and volume, font family. Use before edit.",
+      "inputSchema": {
+        "type": "object",
         "properties": {
-          "result": {
-            "type": "string"
+          "source": {
+            "type": "string",
+            "description": "file path"
           }
         },
         "required": [
-          "result"
-        ],
-        "type": "object"
+          "source"
+        ]
       }
     },
     {
-      "description": "Edit an image with a list of steps, applied in order, one call. Steps: {op:resize,w,h} (one side keeps aspect), {op:fit,w,h} (shrink inside the box), {op:crop,box:[l,t,r,b]}, {op:rotate,deg}, {op:flip,axis:h|v}, {op:gray}, {op:blur,r}, {op:sharpen}, {op:bright,f}, {op:contrast,f}, {op:mode,mode:RGB|RGBA|L}. The format follows the extension of `out`.",
+      "name": "edit",
+      "description": "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
       "inputSchema": {
+        "type": "object",
         "properties": {
-          "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+          "source": {
+            "type": "string",
+            "description": "file path"
           },
-          "quality": {
-            "default": 90,
-            "type": "integer"
-          },
-          "src": {
-            "type": "string"
-          },
-          "steps": {
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "src",
-          "steps"
-        ],
-        "type": "object"
-      },
-      "name": "image",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Cut, scale, change fps or speed, drop or keep only audio, in one ffmpeg run. `out` extension picks the container (mp4, webm, gif, mp3, wav, ...). scale is ffmpeg's: \"640:-2\". Times in seconds.",
-      "inputSchema": {
-        "properties": {
-          "audio_only": {
-            "default": false,
-            "type": "boolean"
-          },
-          "crf": {
-            "default": 23,
-            "type": "integer"
-          },
-          "end": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "fps": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "mute": {
-            "default": false,
-            "type": "boolean"
+          "do": {
+            "type": "string",
+            "description": "steps, e.g. `resize 800x; gray`"
           },
           "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "scale": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "speed": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "src": {
-            "type": "string"
-          },
-          "start": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": "string",
+            "description": "result file, default in the media dir"
           }
         },
         "required": [
-          "src"
-        ],
-        "type": "object"
-      },
-      "name": "video",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
+          "source",
+          "do"
+        ]
       }
     },
     {
-      "description": "Pull still frames out of a video (one every `every_s` seconds, at most `limit`), as JPEG files. Look at a video without watching it.",
+      "name": "make",
+      "description": "Build a 3D part from code: OpenSCAD by default (out: stl 3mf off png svg dxf); code that uses bpy runs in headless Blender and may use OUT. source is code or a path to a .scad or .py file.",
       "inputSchema": {
+        "type": "object",
         "properties": {
-          "every_s": {
-            "default": 5.0,
-            "type": "number"
-          },
-          "limit": {
-            "default": 12,
-            "type": "integer"
-          },
-          "out_dir": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "src": {
-            "type": "string"
-          },
-          "width": {
-            "default": 640,
-            "type": "integer"
-          }
-        },
-        "required": [
-          "src"
-        ],
-        "type": "object"
-      },
-      "name": "frames",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Load a 3D mesh (STL, OBJ, PLY, GLB/GLTF, OFF, 3MF; anything else through the assimp CLI), apply ops in order, optionally export to the extension of `out`. Ops: {op:scale,f}, {op:center}, {op:rotate,axis:x|y|z,deg}, {op:flip_normals}, {op:fill_holes}. Always returns counts, bounds, watertightness, volume.",
-      "inputSchema": {
-        "properties": {
-          "ops": {
-            "anyOf": [
-              {
-                "items": {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+          "source": {
+            "type": "string",
+            "description": "code or file path"
           },
           "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "src": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "src"
-        ],
-        "type": "object"
-      },
-      "name": "mesh",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Font facts (family, style, glyph count, whether it has the characters in `subset_text`), and with `out` a subset font that keeps only those characters (smaller file).",
-      "inputSchema": {
-        "properties": {
-          "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "path": {
-            "type": "string"
-          },
-          "subset_text": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "type": "object"
-      },
-      "name": "font",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Render OpenSCAD code (or a path to a .scad file) with the openscad CLI. `out` extension picks the result: stl, 3mf, off, png (a picture, `size` w,h), svg, dxf. `defs` are -D parameters.",
-      "inputSchema": {
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "defs": {
-            "anyOf": [
-              {
-                "additionalProperties": true,
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          },
-          "out": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
+            "type": "string",
+            "description": "result file, default in the media dir"
           },
           "size": {
-            "default": "800,600",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code"
-        ],
-        "type": "object"
-      },
-      "name": "scad",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
-      }
-    },
-    {
-      "description": "Run Python with the full bpy API in a headless Blender, in a child process (not your open Blender). `import bpy` is already done; start from a clean scene with bpy.ops.wm.read_factory_settings(use_empty=True). Write results to files and print their paths. The first call downloads bpy (a few hundred MB, cached by uv). Returns the script's output.",
-      "inputSchema": {
-        "properties": {
-          "code": {
-            "type": "string"
+            "type": "string",
+            "description": "png size, default 800x600"
           },
-          "timeout_s": {
-            "default": 600,
-            "type": "integer"
+          "defs": {
+            "type": "object",
+            "description": "OpenSCAD -D values"
           }
         },
         "required": [
-          "code"
-        ],
-        "type": "object"
-      },
-      "name": "blender",
-      "outputSchema": {
-        "properties": {
-          "result": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "result"
-        ],
-        "type": "object"
+          "source"
+        ]
       }
     }
   ]
