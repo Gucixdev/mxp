@@ -3,6 +3,8 @@
 //! GitLab REST APIs. MCP over stdio is spoken here directly (a few JSON-RPC methods), so there is no async runtime
 //! and no MCP library in the binary.
 
+mod backup;
+mod bisect;
 mod blame;
 mod change;
 #[cfg(test)]
@@ -17,9 +19,15 @@ mod grab;
 mod http_tests;
 #[cfg(test)]
 mod local_tests;
+#[cfg(test)]
+mod p2_tests;
 mod net;
+mod pick;
+mod rebase;
 mod remote;
+mod resolve;
 mod repo;
+mod state;
 mod text;
 mod views;
 
@@ -119,19 +127,27 @@ pub fn tools() -> Value {
             ("as", "string", "json for structured output"),
             ("n", "integer", ""),
         ]),
-        tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete.", &[
-            ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment"),
+        tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete. Rewrites save a backup: undo.", &[
+            ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert"),
             ("confirm", "boolean", "true to do it"),
             ("path", "string", ""),
-            ("msg", "string", "commit message, title or comment"),
+            ("msg", "string", "commit message, title, comment or stash message"),
             ("body", "string", ""),
-            ("files", "array", "commit: paths to stage"),
+            ("files", "array", "commit, stash push: paths"),
             ("name", "string", "branch: new name"),
-            ("base", "string", "pr: target branch"),
-            ("id", "string", "comment: number; stage, unstage: hunk id; fixup: commit"),
-            ("kind", "string", "comment on issue|pr"),
+            ("base", "string", "pr: target branch; rebase: onto; bisect: good commit"),
+            ("ref", "string", "reset, cherry-pick, revert: commit; bisect: bad commit"),
+            ("id", "string", "comment: number; stage, unstage: hunk id; fixup: commit; undo: backup id or last; stash: number; resolve: hunk number"),
+            ("kind", "string", "comment on issue|pr; reset: soft|mixed|hard"),
+            ("step", "string", "rebase, cherry-pick, revert: continue|abort|skip; stash: push|pop|apply|drop; bisect: start|good|bad|skip|run|result|reset"),
+            ("plan", "array", "rebase: lines like 'reword abc1234 new subject'; actions pick|reword|squash|fixup|drop|edit"),
+            ("file", "string", "resolve: the conflicted file"),
+            ("take", "string", "resolve: ours|theirs|both"),
+            ("cmd", "string", "bisect run: test command, RUNS CODE in the checkout"),
+            ("timeout", "integer", "bisect run: seconds per run, default 60"),
             ("repo", "string", ""),
-            ("accept", "array", "push, commit: reviewed findings to pass (file:line or path); needs reason"),
+            ("as", "string", "json for plans and results"),
+            ("accept", "array", "push, commit, rebase, pr, issue, comment: reviewed findings to pass; needs reason"),
             ("reason", "string", "why accept is safe"),
         ]),
         tool("grab", "Fetch from a remote repo without cloning.", &[
@@ -146,7 +162,7 @@ pub fn tools() -> Value {
     ])
 }
 
-const INSTRUCTIONS: &str = "Git and forges. repo/blame/find read local git; forge reads GitHub/GitLab; change writes (plan first, confirm=true to do); grab downloads. Pass path of the repo.";
+const INSTRUCTIONS: &str = "Git and forges. repo/blame/find read local git; forge reads GitHub/GitLab; change writes (plan first, confirm=true to do; rewrites save a backup, action=undo lists it); grab downloads. as=json gives structured output. Pass path of the repo.";
 
 /// Weak models send `"id": 5` where a string is meant. Numbers become strings; `n` and `b` read strings too.
 fn plain(args: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
@@ -236,7 +252,8 @@ mod tests {
         let tools = &l["result"]["tools"];
         assert_eq!(tools.as_array().unwrap().len(), 6);
         let bytes = tools.to_string().len();
-        assert!(bytes < 4100, "tool list is {bytes} bytes");
+        // P2 added 11 actions and 9 parameters to `change`: 4,028 -> 5,059 bytes; the limit moved from 4,100 to 5,100.
+        assert!(bytes < 5100, "tool list is {bytes} bytes");
         let e = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap();
         assert_eq!(e["error"]["code"], -32601);
     }

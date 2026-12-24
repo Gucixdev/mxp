@@ -528,3 +528,104 @@ fn list_pages_and_json_views_for_issues_prs_and_releases() {
     assert!(paths.iter().any(|p| p.contains("/pulls?state=open&per_page=5&page=2")), "{paths:?}");
     assert!(paths.iter().any(|p| p.contains("/releases?per_page=5&page=2")), "{paths:?}");
 }
+
+#[test]
+fn ci_for_a_ref_shows_checks_and_runs_as_text_and_json() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fake::start(|rq: &Rq| match (rq.method.as_str(), rq.path.as_str()) {
+        ("GET", x) if x.starts_with("/repos/o/r/commits/main/check-runs") => ok(r#"{"check_runs":[{"name":"build","status":"completed","conclusion":"success"},{"name":"lint","status":"completed","conclusion":"failure"},{"name":"deploy","status":"in_progress","conclusion":null}]}"#),
+        _ => github_routes(rq),
+    });
+    let g = Fake::start(gitlab_routes);
+    fake::env(&f.url, &g.url);
+    let t = good("forge", json!({"action": "ci", "repo": "o/r", "ref": "main"}));
+    assert!(t.contains("checks on main: 1 success, 1 failure, 1 in_progress (failed: lint)") && t.contains("run 77 failure CI main abcdef0"), "{t}");
+    assert!(f.requests().iter().any(|q| q.path.contains("/commits/main/check-runs")));
+    let j: Value = serde_json::from_str(&good("forge", json!({"action": "ci", "repo": "o/r", "ref": "main", "as": "json"}))).unwrap();
+    assert_eq!(j["view"], "ci");
+    assert_eq!(j["ref"], "main");
+    assert_eq!(j["latest"]["id"], 77);
+    assert_eq!(j["latest"]["result"], "failure");
+    assert_eq!(j["checks"]["total"], 3);
+    assert_eq!(j["checks"]["counts"]["failure"], 1);
+    assert_eq!(j["checks"]["failed"], json!(["lint"]));
+    assert!(j["spent"].is_string());
+    let j: Value = serde_json::from_str(&good("forge", json!({"action": "ci", "repo": "o/r", "id": 77, "as": "json"}))).unwrap();
+    assert_eq!(j["view"], "ci_run");
+    assert_eq!(j["jobs"][0]["failed_step"], "cargo test");
+    assert_eq!(j["failed_job"]["id"], "901");
+    assert!(j["failed_job"]["log_tail"].is_string());
+    let j: Value = serde_json::from_str(&good("forge", json!({"action": "job", "repo": "o/r", "id": 901, "as": "json"}))).unwrap();
+    assert_eq!((j["view"].as_str(), j["id"].as_u64()), (Some("job"), Some(901)));
+
+    // GitLab: the newest pipeline of a ref is `latest`
+    unsafe { std::env::set_var("FORGE_HOSTS", "gitlab.fake.test=gitlab") };
+    let j: Value = serde_json::from_str(&good("forge", json!({"action": "ci", "repo": "gitlab.fake.test/g/sub/p", "ref": "trunk", "as": "json"}))).unwrap();
+    assert_eq!((j["latest"]["id"].as_u64(), j["latest"]["result"].as_str(), j["provider"].as_str()), (Some(55), Some("failed"), Some("gitlab")));
+    assert!(g.requests().iter().any(|q| q.path.contains("ref=trunk")));
+}
+
+#[test]
+fn issue_and_pr_views_as_json() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fake::start(github_routes);
+    let g = Fake::start(gitlab_routes);
+    fake::env(&f.url, &g.url);
+    let ji: Value = serde_json::from_str(&good("forge", json!({"action": "issue", "repo": "o/r", "id": 5, "as": "json"}))).unwrap();
+    assert_eq!((ji["view"].as_str(), ji["number"].as_u64()), (Some("issue"), Some(5)));
+    assert!(ji["title"].is_string() && ji["comments"].is_array() && ji["untrusted"].is_string());
+    let jp: Value = serde_json::from_str(&good("forge", json!({"action": "pr", "repo": "o/r", "id": 9, "as": "json"}))).unwrap();
+    assert_eq!(jp["view"], "pr");
+    assert!(jp["head"].is_string() && jp["base"].is_string() && jp["checks"]["counts"].is_object(), "{jp}");
+    unsafe { std::env::set_var("FORGE_HOSTS", "gitlab.fake.test=gitlab") };
+    let jg: Value = serde_json::from_str(&good("forge", json!({"action": "pr", "repo": "gitlab.fake.test/g/sub/p", "id": 4, "as": "json"}))).unwrap();
+    assert_eq!(jg["view"], "pr");
+    assert!(jg["approved_by"].is_array() && jg["head"].is_string());
+}
+
+#[test]
+fn text_for_a_forge_is_gated_for_personal_paths_and_names_and_secrets_never_pass() {
+    use crate::git::testutil::{commit, repo, sh};
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let f = Fake::start(github_routes);
+    let g = Fake::start(gitlab_routes);
+    fake::env(&f.url, &g.url);
+    let d = repo("textgate");
+    commit(&d, "a.txt", "one\n", "first");
+    sh(&d, &["config", "user.email", "someone.real@private.test"]);
+    sh(&d, &["switch", "-q", "-c", "feat"]);
+    let p = d.to_str().unwrap();
+    let home = format!("{}{}", "/home/", "alice/work/x.rs");
+    unsafe { std::env::set_var("USER", "zebrafish") };
+
+    // a dry run names the finding and the way through it, and sends nothing
+    let t = good("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "Crash", "body": format!("see {home}")}));
+    assert!(t.contains("BLOCKED: body has a personal path") && t.contains("accept=[\"body:path:alice\"]"), "{t}");
+    // the real call refuses without the override and records the refusal
+    let e = bad("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "Crash", "body": format!("see {home}"), "confirm": true}));
+    assert!(e.contains("not sent") && e.contains("body:path:alice"), "{e}");
+    assert!(f.requests().iter().all(|q| q.method != "POST"));
+    // the e-mail, the login name and a path in a title or comment are found the same way; placeholders are not
+    let e = bad("change", json!({"action": "comment", "path": p, "repo": "o/r", "id": 5, "kind": "issue", "msg": "ping someone.real@private.test", "confirm": true}));
+    assert!(e.contains("comment:identity:email"), "{e}");
+    let e = bad("change", json!({"action": "pr", "path": p, "repo": "o/r", "msg": "fix for Zebrafish", "base": "main", "confirm": true}));
+    assert!(e.contains("title:identity:login"), "{e}");
+    let t = good("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "Crash", "body": "path /home/user/x and zebrafishes swim", "confirm": true}));
+    assert!(t.starts_with("opened issue #13"), "{t}");
+    // the override needs a reason, is echoed, sent and audited
+    let e = bad("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "Crash", "body": format!("see {home}"), "accept": ["body:path:alice"], "confirm": true}));
+    assert!(e.contains("needs `reason`"), "{e}");
+    let t = good("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "Crash", "body": format!("see {home}"), "accept": ["body:path:alice"], "reason": "a public sample path from the docs", "confirm": true}));
+    assert!(t.starts_with("opened issue #13") && t.contains("override: accepted 1 finding(s) [body:path:alice] because: a public sample path from the docs"), "{t}");
+    let posts: Vec<Rq> = f.requests().into_iter().filter(|q| q.method == "POST").collect();
+    assert_eq!(posts.len(), 2);
+    assert!(String::from_utf8_lossy(&posts[1].body).contains("alice"));
+
+    // a secret is never accepted, with or without an override
+    let tok = format!("{}{}", "ghp_", "abcdefghij0123456789abcdefghij0123456789");
+    let n = f.requests().len();
+    let e = bad("change", json!({"action": "issue", "path": p, "repo": "o/r", "msg": "x", "body": format!("key {tok}"), "accept": ["body"], "reason": "trust me", "confirm": true}));
+    assert!(e.contains("not sending it") && !e.contains(&tok), "{e}");
+    assert_eq!(f.requests().len(), n);
+    unsafe { std::env::remove_var("USER") };
+}

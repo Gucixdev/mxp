@@ -18,14 +18,14 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         "status" => status(&dir, jm),
         "log" => log(&dir, rf, file, n, jm),
         "graph" => views::graph(&dir, n),
-        "diff" => diff(&dir, rf, file),
-        "show" => show(&dir, rf.unwrap_or("HEAD"), file),
+        "diff" => diff(&dir, rf, file, jm),
+        "show" => show(&dir, rf.unwrap_or("HEAD"), file, jm),
         "branches" => views::branches(&dir, n, jm),
         "compare" => views::compare(&dir, rf, n, jm),
         "conflicts" => views::conflicts(&dir, jm),
         "hunks" => views::hunks(&dir, rf == Some("staged"), file, n, jm),
-        "tags" => tags(&dir, n),
-        "remotes" => Ok(remotes(&dir)),
+        "tags" => tags(&dir, n, jm),
+        "remotes" => Ok(remotes(&dir, jm)),
         "stash" => views::stash(&dir, a.s("id"), n, jm),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
@@ -132,10 +132,15 @@ pub fn format_status(s: &Status) -> String {
 fn status(dir: &Path, jm: bool) -> Result<String, String> {
     let raw = git::ok(dir, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"])?;
     let s = parse_status(&raw);
+    let prog = crate::state::in_progress(dir);
     if jm {
-        return Ok(serde_json::json!({"view": "status", "head": s.head, "upstream": s.upstream, "ahead": s.ahead, "behind": s.behind, "staged": s.staged, "changed": s.changed, "untracked": s.untracked, "conflicts": s.conflicts}).to_string());
+        return Ok(serde_json::json!({"view": "status", "head": s.head, "upstream": s.upstream, "ahead": s.ahead, "behind": s.behind, "staged": s.staged, "changed": s.changed, "untracked": s.untracked, "conflicts": s.conflicts, "state": prog.as_ref().map(|p| p.op), "state_detail": prog.as_ref().map(|p| p.detail.clone())}).to_string());
     }
-    Ok(format_status(&s))
+    let mut t = format_status(&s);
+    if let Some(p) = prog {
+        t.push_str(&format!("\nin progress: {}{}", p.op, if p.detail.is_empty() { String::new() } else { format!(" ({})", p.detail) }));
+    }
+    Ok(t)
 }
 
 pub const ONE_LINE: &str = "--format=%h %as %an  %s";
@@ -169,7 +174,7 @@ fn log(dir: &Path, rf: Option<&str>, file: Option<&str>, n: usize, jm: bool) -> 
     Ok(tidy(&o, 160))
 }
 
-fn diff(dir: &Path, rf: Option<&str>, file: Option<&str>) -> Result<String, String> {
+fn diff(dir: &Path, rf: Option<&str>, file: Option<&str>, jm: bool) -> Result<String, String> {
     let mut base = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
     match rf {
         Some("staged") => base.push("--cached"),
@@ -184,16 +189,22 @@ fn diff(dir: &Path, rf: Option<&str>, file: Option<&str>) -> Result<String, Stri
         let mut args = base.clone();
         args.extend(["-U3", "--", f]);
         let o = git::ok(dir, &args)?;
+        if jm {
+            return Ok(serde_json::json!({"view": "diff", "file": f, "ref": rf, "patch": crate::text::cut_chars(&crate::text::sanitize(&o), 60000), "empty": o.trim().is_empty()}).to_string());
+        }
         return Ok(if o.trim().is_empty() { "no changes in that file".into() } else { o });
     }
     let mut args = base;
     args.extend(["--numstat", "-z", "--"]);
     let o = git::ok(dir, &args)?;
+    if jm {
+        return Ok(numstat_json("diff", rf, &o));
+    }
     Ok(format_numstat(&o))
 }
 
-/// `--numstat -z`: `added\tdeleted\tpath\0`, renames as `added\tdeleted\t\0old\0new\0`.
-pub fn format_numstat(raw: &str) -> String {
+/// `--numstat -z` as `(added, deleted, path)`; a binary file has `-` for both counts.
+pub fn parse_numstat(raw: &str) -> Vec<(String, String, String)> {
     let mut files = Vec::new();
     let mut it = raw.split('\0');
     while let Some(e) = it.next() {
@@ -209,6 +220,20 @@ pub fn format_numstat(raw: &str) -> String {
         };
         files.push((p[0].to_string(), p[1].to_string(), path));
     }
+    files
+}
+
+fn numstat_json(view: &str, rf: Option<&str>, raw: &str) -> String {
+    let files = parse_numstat(raw);
+    let add: u64 = files.iter().filter_map(|f| f.0.parse::<u64>().ok()).sum();
+    let del: u64 = files.iter().filter_map(|f| f.1.parse::<u64>().ok()).sum();
+    let rows: Vec<serde_json::Value> = files.iter().take(500).map(|(a, d, p)| serde_json::json!({"path": crate::text::sanitize(p), "added": a.parse::<u64>().ok(), "removed": d.parse::<u64>().ok(), "binary": a == "-"})).collect();
+    serde_json::json!({"view": view, "ref": rf, "files_total": files.len(), "added": add, "removed": del, "files": rows}).to_string()
+}
+
+/// `--numstat -z`: `added\tdeleted\tpath\0`, renames as `added\tdeleted\t\0old\0new\0`.
+pub fn format_numstat(raw: &str) -> String {
+    let files = parse_numstat(raw);
     if files.is_empty() {
         return "no changes".into();
     }
@@ -225,7 +250,28 @@ pub fn format_numstat(raw: &str) -> String {
     o.join("\n")
 }
 
-fn show(dir: &Path, rf: &str, file: Option<&str>) -> Result<String, String> {
+fn show(dir: &Path, rf: &str, file: Option<&str>, jm: bool) -> Result<String, String> {
+    if jm {
+        let head = git::ok(dir, &["show", "-s", "--no-color", "--format=%H%x1f%an%x1f%as%x1f%B", rf, "--"])?;
+        let f: Vec<&str> = head.splitn(4, '\x1f').collect();
+        let mut j = serde_json::json!({"view": "show", "ref": rf, "sha": f.first(), "author": f.get(1).map(|a| line(a, 60)), "date": f.get(2), "message": f.get(3).map(|m| cut_chars(&crate::text::sanitize(m.trim()), 4000))});
+        match file {
+            Some(file) => {
+                let p = git::ok(dir, &["show", "--no-color", "--no-ext-diff", "--no-textconv", "--format=", "-U3", rf, "--", file])?;
+                j["file"] = serde_json::json!(file);
+                j["patch"] = serde_json::json!(cut_chars(&crate::text::sanitize(&p), 60000));
+            }
+            None => {
+                let n = git::ok(dir, &["show", "--numstat", "-z", "--format=", "--no-ext-diff", "--no-textconv", rf, "--"])?;
+                let mut v: serde_json::Value = serde_json::from_str(&numstat_json("show", Some(rf), &n)).unwrap_or_default();
+                j["files_total"] = v["files_total"].take();
+                j["added"] = v["added"].take();
+                j["removed"] = v["removed"].take();
+                j["files"] = v["files"].take();
+            }
+        }
+        return Ok(j.to_string());
+    }
     let fmt = "--format=%h %as %an%n%B";
     let mut args = vec!["show", "--no-color", "--no-ext-diff", "--no-textconv", fmt, "-U3"];
     if file.is_none() {
@@ -270,14 +316,29 @@ pub fn parse_branches(raw: &str, n: usize) -> String {
     o.join("\n")
 }
 
-fn tags(dir: &Path, n: usize) -> Result<String, String> {
+fn tags(dir: &Path, n: usize, jm: bool) -> Result<String, String> {
     let cnt = format!("--count={n}");
+    if jm {
+        let o = git::ok(dir, &["for-each-ref", "--sort=-creatordate", cnt.as_str(), "--format=%(refname:short)%1f%(objectname:short)%1f%(creatordate:short)%1f%(subject)", "refs/tags"])?;
+        let rows: Vec<serde_json::Value> = o.lines().filter_map(|l| {
+            let f: Vec<&str> = l.splitn(4, '\x1f').collect();
+            (f.len() == 4).then(|| serde_json::json!({"name": line(f[0], 100), "sha": f[1], "date": f[2], "subject": line(f[3], 140)}))
+        }).collect();
+        return Ok(serde_json::json!({"view": "tags", "tags": rows}).to_string());
+    }
     let o = git::ok(dir, &["for-each-ref", "--sort=-creatordate", cnt.as_str(), "--format=%(refname:short) %(objectname:short) %(creatordate:short) %(subject)", "refs/tags"])?;
     Ok(if o.trim().is_empty() { "no tags".into() } else { tidy(&o, 140) })
 }
 
-fn remotes(dir: &Path) -> String {
+fn remotes(dir: &Path, jm: bool) -> String {
     let r = git::remotes(dir);
+    if jm {
+        let rows: Vec<serde_json::Value> = r.iter().map(|(n, u)| match crate::forge::parse_remote(u) {
+            Some((host, path)) => serde_json::json!({"name": n, "url": u, "host": host, "path": path, "provider": crate::forge::provider_of(&host).map(|p| p.name())}),
+            None => serde_json::json!({"name": n, "url": u, "host": null, "path": null, "provider": null}),
+        }).collect();
+        return serde_json::json!({"view": "remotes", "remotes": rows}).to_string();
+    }
     if r.is_empty() {
         return "no remotes".into();
     }

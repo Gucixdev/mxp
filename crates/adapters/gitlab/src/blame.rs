@@ -19,10 +19,10 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
     let jm = a.s("as") == Some("json");
     match a.s("action").unwrap_or("lines") {
         "lines" => lines(&dir, need(file)?, range.as_deref().unwrap_or("1,40"), rf, jm),
-        "history" => history(&dir, need(file)?, range.as_deref(), rf, n),
+        "history" => history(&dir, need(file)?, range.as_deref(), rf, n, jm),
         "who" if range.is_some() => who_range(&dir, need(file)?, range.as_deref().unwrap_or(""), rf, jm),
-        "who" => who(&dir, file, rf, n),
-        "summary" => summary(&dir, file, range.as_deref(), rf),
+        "who" => who(&dir, file, rf, n, jm),
+        "summary" => summary(&dir, file, range.as_deref(), rf, jm),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
 }
@@ -186,10 +186,11 @@ fn who_range(dir: &Path, file: &str, range: &str, rf: Option<&str>, jm: bool) ->
     Ok(o.join("\n"))
 }
 
-fn history(dir: &Path, file: &str, range: Option<&str>, rf: Option<&str>, n: usize) -> Result<String, String> {
+fn history(dir: &Path, file: &str, range: Option<&str>, rf: Option<&str>, n: usize, jm: bool) -> Result<String, String> {
     let ns = format!("-n{n}");
     let l;
-    let mut args = vec!["log", "--no-color", "--no-ext-diff", "-s", ONE_LINE, ns.as_str()];
+    let fmt = if jm { "--format=%H%x1f%as%x1f%an%x1f%s" } else { ONE_LINE };
+    let mut args = vec!["log", "--no-color", "--no-ext-diff", "-s", fmt, ns.as_str()];
     match range {
         Some(r) => {
             // `-L start,end:file` or `-L :func:file`
@@ -208,6 +209,13 @@ fn history(dir: &Path, file: &str, range: Option<&str>, rf: Option<&str>, n: usi
         }
     }
     let o = git::ok(dir, &args)?;
+    if jm {
+        let rows: Vec<serde_json::Value> = o.lines().filter_map(|l| {
+            let f: Vec<&str> = l.splitn(4, '\x1f').collect();
+            (f.len() == 4).then(|| serde_json::json!({"sha": f[0], "short": &f[0][..f[0].len().min(7)], "date": f[1], "author": line(f[2], 60), "subject": line(f[3], 160)}))
+        }).collect();
+        return Ok(serde_json::json!({"view": "history", "file": file, "range": range, "commits": rows}).to_string());
+    }
     if o.trim().is_empty() {
         return Ok("no history for that".into());
     }
@@ -259,13 +267,17 @@ fn tally<'a>(items: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(String, us
     v
 }
 
-fn who(dir: &Path, file: Option<&str>, rf: Option<&str>, n: usize) -> Result<String, String> {
+fn who(dir: &Path, file: Option<&str>, rf: Option<&str>, n: usize, jm: bool) -> Result<String, String> {
     let r = rows(dir, file, rf, false)?;
     if r.is_empty() {
-        return Ok("no commits".into());
+        return Ok(if jm { serde_json::json!({"view": "who", "commits": 0, "authors": []}).to_string() } else { "no commits".into() });
     }
     let t = tally(r.iter().map(|x| (x.author.as_str(), x.date.as_str())));
     let total = r.len();
+    if jm {
+        let a: Vec<serde_json::Value> = t.iter().take(n.min(15)).map(|(name, c, d)| serde_json::json!({"author": name, "commits": c, "percent": c * 100 / total, "last": d})).collect();
+        return Ok(serde_json::json!({"view": "who", "file": file, "commits": total, "authors_total": t.len(), "authors": a}).to_string());
+    }
     let mut o = vec![format!("{total} commits, {} authors", t.len())];
     for (name, c, d) in t.iter().take(n.min(15)) {
         o.push(format!("{name}  {c} ({}%)  last {d}", c * 100 / total));
@@ -273,15 +285,28 @@ fn who(dir: &Path, file: Option<&str>, rf: Option<&str>, n: usize) -> Result<Str
     Ok(o.join("\n"))
 }
 
-fn summary(dir: &Path, file: Option<&str>, range: Option<&str>, rf: Option<&str>) -> Result<String, String> {
+fn summary(dir: &Path, file: Option<&str>, range: Option<&str>, rf: Option<&str>, jm: bool) -> Result<String, String> {
     let t0 = now();
     let r = rows(dir, file, rf, true)?;
     if r.is_empty() {
-        return Ok("no commits".into());
+        return Ok(if jm { serde_json::json!({"view": "summary", "commits": 0}).to_string() } else { "no commits".into() });
     }
     let (first, last) = (r.last().unwrap(), r.first().unwrap());
     let t = tally(r.iter().map(|x| (x.author.as_str(), x.date.as_str())));
     let recent = r.iter().filter(|x| t0 - x.time < 90 * 86400).count();
+    if jm {
+        let mut j = serde_json::json!({"view": "summary", "file": file, "commits": r.len(), "capped": r.len() == 5000, "authors_total": t.len(),
+            "first": {"date": first.date, "age": age(t0 - first.time)}, "last": {"date": last.date, "age": age(t0 - last.time), "sha": last.sha, "author": line(&last.author, 30), "subject": line(&last.subject, 80)},
+            "last_90_days": recent, "by_commits": t.iter().take(5).map(|(n, c, _)| serde_json::json!({"author": n, "commits": c, "percent": c * 100 / r.len()})).collect::<Vec<_>>()});
+        if let Some(f) = file {
+            let e = blame(dir, f, range, rf)?;
+            if !e.is_empty() {
+                let own = tally(e.iter().map(|x| (x.commit.author.as_str(), "")));
+                j["owns"] = serde_json::json!({"lines": e.len(), "range": range, "by": own.iter().take(5).map(|(n, c, _)| serde_json::json!({"author": n, "lines": c, "percent": c * 100 / e.len()})).collect::<Vec<_>>()});
+            }
+        }
+        return Ok(j.to_string());
+    }
     let mut o = Vec::new();
     o.push(file.unwrap_or("repository").to_string());
     o.push(format!("commits {}{} by {} authors; first {} ({}), last {} ({}) {} {}: {}", r.len(), if r.len() == 5000 { "+" } else { "" }, t.len(), first.date, age(t0 - first.time), last.date, age(t0 - last.time), last.sha, line(&last.author, 30), line(&last.subject, 80)));

@@ -166,48 +166,60 @@
       "name": "forge"
     },
     {
-      "description": "The only writer. Without confirm=true it shows the plan. No force, no delete.",
+      "description": "The only writer. Without confirm=true it shows the plan. No force, no delete. Rewrites save a backup: undo.",
       "inputSchema": {
         "properties": {
           "accept": {
-            "description": "push, commit: reviewed findings to pass (file:line or path); needs reason",
+            "description": "push, commit, rebase, pr, issue, comment: reviewed findings to pass; needs reason",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "action": {
-            "description": "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment",
+            "description": "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment|undo|reset|rebase|resolve|bisect|stash|cherry-pick|revert",
+            "type": "string"
+          },
+          "as": {
+            "description": "json for plans and results",
             "type": "string"
           },
           "base": {
-            "description": "pr: target branch",
+            "description": "pr: target branch; rebase: onto; bisect: good commit",
             "type": "string"
           },
           "body": {
+            "type": "string"
+          },
+          "cmd": {
+            "description": "bisect run: test command, RUNS CODE in the checkout",
             "type": "string"
           },
           "confirm": {
             "description": "true to do it",
             "type": "boolean"
           },
+          "file": {
+            "description": "resolve: the conflicted file",
+            "type": "string"
+          },
           "files": {
-            "description": "commit: paths to stage",
+            "description": "commit, stash push: paths",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "id": {
-            "description": "comment: number; stage, unstage: hunk id; fixup: commit",
+            "description": "comment: number; stage, unstage: hunk id; fixup: commit; undo: backup id or last; stash: number; resolve: hunk number",
             "type": "string"
           },
           "kind": {
-            "description": "comment on issue|pr",
+            "description": "comment on issue|pr; reset: soft|mixed|hard",
             "type": "string"
           },
           "msg": {
-            "description": "commit message, title or comment",
+            "description": "commit message, title, comment or stash message",
             "type": "string"
           },
           "name": {
@@ -217,12 +229,35 @@
           "path": {
             "type": "string"
           },
+          "plan": {
+            "description": "rebase: lines like 'reword abc1234 new subject'; actions pick|reword|squash|fixup|drop|edit",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "reason": {
             "description": "why accept is safe",
             "type": "string"
           },
+          "ref": {
+            "description": "reset, cherry-pick, revert: commit; bisect: bad commit",
+            "type": "string"
+          },
           "repo": {
             "type": "string"
+          },
+          "step": {
+            "description": "rebase, cherry-pick, revert: continue|abort|skip; stash: push|pop|apply|drop; bisect: start|good|bad|skip|run|result|reset",
+            "type": "string"
+          },
+          "take": {
+            "description": "resolve: ours|theirs|both",
+            "type": "string"
+          },
+          "timeout": {
+            "description": "bisect run: seconds per run, default 60",
+            "type": "integer"
           }
         },
         "required": [

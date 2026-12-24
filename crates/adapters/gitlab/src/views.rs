@@ -137,18 +137,19 @@ pub fn conflicts(dir: &Path, jm: bool) -> Result<String, String> {
                 }
             }
         }
-        files.push((f.to_string(), marks));
+        let hunks = marks.iter().filter(|(_, t)| t.starts_with("<<<<<<<")).count();
+        files.push((f.to_string(), marks, hunks));
     }
     if jm {
-        let v: Vec<Value> = files.iter().map(|(f, m)| json!({"file": f, "markers": m.iter().map(|(n, t)| json!({"line": n, "text": t})).collect::<Vec<_>>()})).collect();
+        let v: Vec<Value> = files.iter().map(|(f, m, h)| json!({"file": f, "hunks": h, "markers": m.iter().map(|(n, t)| json!({"line": n, "text": t})).collect::<Vec<_>>()})).collect();
         return Ok(json!({"view": "conflicts", "files": v}).to_string());
     }
     if files.is_empty() {
         return Ok("no conflicts".into());
     }
     let mut out = vec![format!("{} conflicted file{}", files.len(), if files.len() == 1 { "" } else { "s" })];
-    for (f, m) in files.iter().take(30) {
-        out.push(format!("{f}: {} marker lines", m.len()));
+    for (f, m, h) in files.iter().take(30) {
+        out.push(format!("{f}: {h} hunk{}, {} marker lines", if *h == 1 { "" } else { "s" }, m.len()));
         for (n, t) in m.iter().take(24) {
             out.push(format!("  {f}:{n} {t}"));
         }

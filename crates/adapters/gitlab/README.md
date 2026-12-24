@@ -5,13 +5,14 @@ and fetching a file from a repo you have not cloned.
 
 **For everyone.** A small model can use git through six tools (it was called `forge` before; see "Renamed from forge") instead of dozens. It can look at the state of a
 project, find who changed a line and why, read an issue or a failed build, and, only when you allow it, commit, push
-and open a pull request. Nothing is changed without `confirm=true`, and the dangerous commands (force push, deleting,
-rewriting history) do not exist in this server.
+and open a pull request. Nothing is changed without `confirm=true`. Force push and deleting do not exist in this server;
+history rewrites (amend, reset, rebase) exist but save the old state first under `refs/gitforge/backup/`, and `undo`
+puts it back.
 
 **For engineers.** A single Rust binary (2.7 MB) that calls the system `git` with fixed argument lists and no shell,
 and speaks the GitHub and GitLab REST APIs over `ureq` + rustls. No async runtime, no MCP library: the stdio JSON-RPC
-loop is a few dozen lines in `src/main.rs`. The whole tool list is 4,028 bytes of compact JSON (3,212 before the rename and the new actions); `tools.json` is the same
-list pretty-printed, 7,188 bytes (5,871 before), generated from the binary's own `tools/list`.
+loop is a few dozen lines in `src/main.rs`. The whole tool list is 5,059 bytes of compact JSON (4,028 before phase P2, 3,212 before the rename); the size test limit moved from 4,100 to 5,100 bytes for the 11 new `change` actions and 9 new parameters. The tool count stays at six. `tools.json` is the same
+list pretty-printed, 8,671 bytes (7,188 before P2), generated from the binary's own `tools/list`.
 
 ## Try it
 
@@ -46,18 +47,31 @@ To do it, call again with confirm=true.
 
 With `files: ["."]` in a folder that holds a `.env`, it refuses: `.env (name looks like a key or credential file)`.
 
+`change`, `{"action": "bisect", "step": "run", "base": "<good sha>", "cmd": "grep -q ok calc.txt", "confirm": true}` on a
+six-commit throwaway repository finds the first bad commit, runs the command at three commits, and puts the checkout
+back (the answer also ends with the tail of the last output, left out here):
+
+```
+first bad commit: ef70be9 2026-12-24 change 4
+  where it changed: calc.txt:1, n.txt:1
+runs: 3
+bisect reset; HEAD is 95a81f0 change 6
+```
+
+Without `confirm=true` the same call prints `THIS EXECUTES CODE` and the plan, and runs nothing.
+
 ## Tools
 
-Every tool takes `action`. `as=json` works on `repo` (status, log, branches, compare, conflicts, hunks, stash) and `blame` (lines, who) too: one object with a `view` field. `forge` lists take `n` (page size, 1 to 100) and `page` (from 1; a full page ends with `[page 1 is full: page=2 for more]`), and `as=json` returns the same data as `{"view", "items", "next_page", "spent"}` for a program to read. Every `forge` answer ends with what it cost, for example `[2 requests, rate limit 57 of 60 left]`. Paths default to the current folder. Answers are short lines, cut to about 4000 bytes
+Every tool takes `action`. Nothing here assumes a terminal: no prompt, no editor, no colour, no paging. `as=json` works on every `repo` view (status, log, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash), every `blame` view (lines, history, who, summary), `forge` ci, job, issue and pr, and the plans of `change rebase`, `undo` and `bisect`: one object with a `view` field, so a dashboard widget or a phone page can read it without parsing text. `forge` lists take `n` (page size, 1 to 100) and `page` (from 1; a full page ends with `[page 1 is full: page=2 for more]`), and `as=json` returns the same data as `{"view", "items", "next_page", "spent"}` for a program to read. Every `forge` answer ends with what it cost, for example `[2 requests, rate limit 57 of 60 left]`. Paths default to the current folder. Answers are short lines, cut to about 4000 bytes
 (head 60 percent, tail 40 percent); the whole text is saved to a file whose path is printed in the cut marker.
 
 | Tool | Actions | What it does |
 |---|---|---|
-| `repo` | status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash | The local repository. `diff` gives a per-file summary, or the patch with `file`; `ref=staged` for the index. `graph` draws the ASCII lanes of every branch (`n` commits). `branches` adds ahead/behind against `origin/HEAD`, else `main`, else `master`. `compare ref=a..b` gives ahead/behind, the commits and the changed files since the fork point. `conflicts` lists the files and the marker lines. `hunks` lists the unstaged (or `ref=staged`) hunks with ids. `stash id=0` shows one entry. |
+| `repo` | status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash | The local repository. `status` says `in progress: rebase (2 of 5)` (or merge, cherry-pick, revert, bisect) when an operation waits. `diff` gives a per-file summary, or the patch with `file`; `ref=staged` for the index. `graph` draws the ASCII lanes of every branch (`n` commits). `branches` adds ahead/behind against `origin/HEAD`, else `main`, else `master`. `compare ref=a..b` gives ahead/behind, the commits and the changed files since the fork point. `conflicts` lists the files, their hunk counts and the marker lines. `hunks` lists the unstaged (or `ref=staged`) hunks with ids. `stash id=0` shows one entry. |
 | `blame` | lines, history, who, summary | GitLens in text: who changed each line with the age of the change (`lines=10-20` or `:function`), the history of a range (`git log -L`) or file, ownership of a file or, with `lines`, of that range (lines per author and the last commit that changed it), a file summary. |
 | `find` | code, added, changed, msg, author, path | `code` searches the working tree; `added` is `git log -S` (when did this text appear or vanish), `changed` is `-G`, `msg` and `author` search the log. `ref=all` searches every branch. |
-| `forge` | info, tree, log, contributors, issues, issue, prs, pr, ci, job, releases | Reads GitHub or GitLab without cloning, chosen from the remote's host. `info` gives stars, forks, watchers, open issues and PRs, licence, language, archived, topics, dates. `tree` lists a folder at a ref (`file=`, `ref=`, `recursive=true`), `log` pages the commits (`ref`, `file`), `contributors` ranks by commits. `pr` bundles the PR, checks, reviews and comments; `ci id=N` bundles the jobs and the tail of the first failing log. |
-| `change` | commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment | The only writer. Plan first, `confirm=true` to do it. `push` runs the publish gate (below). `stage` and `unstage` move one hunk (`id` from `repo hunks`) into or out of the index with `git apply --cached`; the file on disk is not touched. `amend` rewrites the last commit only while it is on no remote branch; `fixup id=<commit>` makes a `fixup!` commit for a later `git rebase --autosquash`. |
+| `forge` | info, tree, log, contributors, issues, issue, prs, pr, ci, job, releases | Reads GitHub or GitLab without cloning, chosen from the remote's host. `info` gives stars, forks, watchers, open issues and PRs, licence, language, archived, topics, dates. `tree` lists a folder at a ref (`file=`, `ref=`, `recursive=true`), `log` pages the commits (`ref`, `file`), `contributors` ranks by commits. `pr` bundles the PR, checks, reviews and comments; `ci ref=main` gives the latest runs of a branch and, on GitHub, the check runs of its newest commit (`checks on main: 7 success`); GitLab gives the latest pipelines; `ci id=N` bundles the jobs and the tail of the first failing log. |
+| `change` | commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert | The only writer. Plan first, `confirm=true` to do it. `push` runs the publish gate (below). `stage` and `unstage` move one hunk (`id` from `repo hunks`) into or out of the index with `git apply --cached`; the file on disk is not touched. `amend` rewrites the last commit only while it is on no remote branch; `fixup id=<commit>` makes a `fixup!` commit. The P2 actions are described under "Rewrites, backups and undo" below. |
 | `grab` | file, dir, asset | Fetch one file, a folder or the whole repo, or a release asset, without cloning. |
 
 `forge` and `grab` take `repo`: `owner/name` (GitHub), `gitlab:group/project`, `host/group/project` or a URL. Without it
@@ -80,13 +94,23 @@ Tokens
 Writes
 - Nothing is written without `confirm=true`. Without it you get `DRY RUN` and the plan: the branch, the files, the commits
   that would be pushed, the title, the token source. A dry run makes no forge request at all.
-- Not offered: force push, deleting a branch or tag, `reset`, `rebase`, `git clean`, `rm`, pushing tags. `amend` exists but refuses when HEAD is contained in any remote branch.
+- Not offered: force push, deleting a branch or tag, `git clean`, `rm`, pushing tags, merge, rebasing merge commits, editing or closing issues. `amend` exists but refuses when HEAD is contained in any remote branch.
   `push` sends `refs/heads/<current>:refs/heads/<current>` only; a rejected push (the remote has newer commits) is an
   error that tells you to merge by hand. `push` uses the credentials git already has, not the API token.
 - `commit` uses `user.name` and `user.email` from the repository's git config. If either is missing it refuses and says
   so; it never invents an identity. It stages only the paths you list, refuses names such as `.env`, `*.pem`, `*.key`,
   `id_rsa*`, `.netrc`, `credentials*`, and refuses files, staged changes and messages that contain something shaped like a
   token or a private key. Branches are only created, never deleted.
+
+Rewrites, backups and undo (phase P2)
+- Every write that rewrites or moves something (amend, fixup, reset, rebase, cherry-pick, revert, stash pop and drop, bisect, an abort) first saves the old HEAD (or the stash commit) as `refs/gitforge/backup/<timestamp>-<what>` and adds a line to `.git/gitforge/backups.jsonl` (mode 0600; the folder is 0700). Nothing is deleted: the refs stay, `undo` never removes one. `reset kind=hard` also saves the uncommitted tracked changes as a second backup (`reset-worktree`, a stash-shaped commit).
+- `undo` lists the backups, newest first (`as=json` too). `undo id=<id>` (or `id=last`) shows what would be restored; with `confirm=true` it moves the branch back (`reset --keep`, after saving an `undo` backup of where it was) or, for a saved stash, puts it back into the stash list. It refuses when another branch is checked out or an operation is in progress.
+- `rebase base=<onto>` shows the plan: the commits of `base..HEAD` with a number and an action. With `plan=["reword abc1234 new subject", "fixup def5678", "drop 9abcdef"]` (actions pick, reword, squash, fixup, drop, edit; every commit exactly once, drop is explicit) and `confirm=true` it runs `git rebase -i --autostash` with `GIT_SEQUENCE_EDITOR` set to a generated one-line script that copies the prepared todo file; no editor opens. A reworded commit becomes `pick` plus an `exec git commit --amend -F <file>`. Commits that are on a remote branch (`git rev-list --not --remotes`) are refused unless `accept=["commit:abc1234"]` and `reason` name them; the override is echoed and audited. Merge commits in the range are refused. On a conflict the answer is `STOPPED: ...` with the files and marker lines, and `step=continue|abort|skip` goes on; `abort` saves a backup first.
+- `resolve file=<path> take=ours|theirs|both` settles all hunks of one conflicted file, `id=<n>` one hunk (numbers come from `repo conflicts`). Markers are only removed, never written; the file is staged only when no marker is left; the original with its markers is saved under `.git/gitforge/resolve-*.orig`. Binary files, delete conflicts and broken markers are refused before anything is written.
+- `bisect`: `step=start` (`base` = good, `ref` = bad, default HEAD), `good|bad|skip`, `result`, `reset`, and `step=run cmd=...`, which does all of it in one call. **`run` executes code**: the command runs through `sh -c` in your checkout at every commit the search visits, so it runs whatever those commits contain. It needs `confirm=true` (the dry run prints the plan and runs nothing), a clean tracked worktree, and a `timeout` (default 60 s per run, at most 600; a run over the limit is killed by `timeout -k 2` and stops the search instead of counting as bad). Output is cut to the last 30 lines. `bisect reset` runs at the end whatever the outcome. The command and the commits are audited.
+- `stash step=push|apply|pop|drop`: `push` needs `msg` (`files` for a subset); `pop` and `drop` save the stash commit as a backup first. `cherry-pick ref=<commit>` and `revert ref=<commit>` show the diffstat in the dry run, refuse merge commits and a change that is already in HEAD, save HEAD, and stop with the conflict report like `rebase`.
+- `reset ref=<commit> kind=soft|mixed|hard` (default mixed) shows the commits that would leave the branch and the files a hard reset overwrites. Every one of these refuses to start while another operation (rebase, merge, cherry-pick, revert, bisect) is in progress.
+- `pr`, `issue` and `comment` text goes through the same gate as a commit message: a token-shaped string is refused outright (no override); a personal path (`/home/<name>/`, `/Users/<name>/`), this machine's login name or this repository's `user.email` needs `accept=["body:path:alice"]` (ids are `<title|body|comment>:<path|identity>:<what>`) and `reason`. The dry run says `BLOCKED` and names the ids; a dry run still makes no forge request.
 
 Publish gate (`change push`, and the secret check of `commit`)
 - `push` first runs the `publish-check` program on the repository (`publish-check -H <repo>`: working tree, history and the
@@ -149,7 +173,7 @@ both answer the same tools, and agents then see `forge.*` and `gitforge.*`. Remo
 Cargo prints one warning for it (`main.rs` is present in multiple build targets); the alias has `test = false`, so tests run once.
 
 Files: `src/gate.rs` is the publish gate (parsing `publish-check` output, the accept rules, the audit line);
-`src/remote.rs` is `forge tree`, `log` and `contributors`; `src/hunks.rs` parses `git diff` into hunks with ids (file plus a 32-bit FNV-1a hash of the hunk lines, so ids survive staging a neighbour; `~2` marks a duplicate) and applies one; `src/views.rs` is the graph, branches, compare, conflicts, stash and hunk list; `src/local_tests.rs` tests them and the hunk, amend and fixup writes against throwaway repositories; `src/net.rs` also counts requests and reads the rate limit headers.
+`src/remote.rs` is `forge tree`, `log` and `contributors`; `src/hunks.rs` parses `git diff` into hunks with ids (file plus a 32-bit FNV-1a hash of the hunk lines, so ids survive staging a neighbour; `~2` marks a duplicate) and applies one; `src/views.rs` is the graph, branches, compare, conflicts, stash and hunk list; `src/backup.rs` is the backup refs, their log and `undo`; `src/state.rs` reads which operation is in progress and builds the conflict report; `src/rebase.rs` is the rebase plan and the continue, abort and skip steps shared with cherry-pick and revert; `src/resolve.rs` settles conflict hunks; `src/bisect.rs` is the bisect steps and the one-call run; `src/pick.rs` is reset, stash writes, cherry-pick and revert; `src/p2_tests.rs` tests all of those on throwaway repositories; `src/local_tests.rs` tests them and the hunk, amend and fixup writes against throwaway repositories; `src/net.rs` also counts requests and reads the rate limit headers.
 
 ## Measured
 
@@ -160,14 +184,15 @@ On this repository (72 tracked files, 6 commits), release build, one process per
 | `repo status` | 5 ms (plain `git status --porcelain=v2`: 2 ms) |
 | `blame lines` on `Cargo.toml` | 5 ms |
 | `blame summary` on `external/src/main.rs` | 8 ms |
-| `tools/list` size | 4,028 bytes compact |
-| binary | 2,770,680 bytes (release profile: LTO, strip, `panic = abort`) |
+| `tools/list` size | 5,059 bytes compact |
+| binary | 3,064,392 bytes (release profile: LTO, strip, `panic = abort`) |
 | memory | 12.5 MB peak (largest child of the measuring process, includes the git it starts) |
 
 Real calls, anonymous (no token, `FORGE_NO_CLI=1`), one `info` per host: GitHub `octocat/Hello-World` (2 requests, rate limit 9 of 10 left on the search
 bucket, core 60 an hour) and GitLab `gitlab.com/gitlab-org/gitlab-runner` (3 requests, 497 of 500 left). Both answered with stars, forks,
 language and dates. Nothing else was sent to a real forge.
-Test run: 66 tests (43 before the gate, the remote reads and the local views), 1.2 s. They use throwaway repositories in the temp folder, a local bare repository as the push
+One more real anonymous read for P2: `forge ci repo=octocat/Hello-World ref=master` returned `checks on master: 7 success` and two workflow runs (2 requests, rate limit 58 of 60 left); GitLab pipelines were not read for real.
+Test run: 85 tests (66 before P2, 43 before the gate, the remote reads and the local views), about 8 s. They use throwaway repositories in the temp folder, a local bare repository as the push
 target, and a fake HTTP server on 127.0.0.1 that plays GitHub and GitLab: every `forge` action on both providers, every
 `change` write, `grab` file, dir and asset, token headers, token never in output, token dropped on redirect, a symlink
 in an archive, no overwrite.
@@ -181,12 +206,15 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 | status, log, diff, show, branches, tags, stash list | yes | - | - | part | yes (read only) |
 | blame by line with age, range history, owners of a range | yes | - | - | yes | yes (text or JSON; no inline view, no heatmap) |
 | commit graph, branches ahead/behind, compare, conflicts, stash show | yes | - | - | part | yes (read only) |
-| stage one hunk, amend, fixup | yes | - | - | - | yes (hunk by id, amend only if unpushed; no rebase, no reset) |
+| stage one hunk, amend, fixup | yes | - | - | - | yes (hunk by id, amend only if unpushed) |
+| rebase as a plan, reset, cherry-pick, revert, stash push/pop/drop, undo | yes | - | - | part | yes (backup ref first, `undo`; no merge commits, no editor) |
+| settle a conflict per file or hunk | yes (by hand) | - | - | part | yes (`resolve`, markers never rewritten) |
+| bisect with a test command | yes | - | - | - | yes (`run` executes code, needs confirm, time limit) |
 | search code, `-S`, `-G`, message, author | yes | search | - | part | yes |
 | commit, new branch, push | yes | - | - | part | yes, guarded; no force |
-| merge, rebase, reset, checkout of files, tags, delete | yes | merge | merge | part | no, on purpose |
+| merge, checkout of files, tags, delete | yes | merge | merge | part | no, on purpose |
 | issues and PRs/MRs: list (state, paging), read, comment, create | - | yes | yes | part | yes (no edit, close, label, merge, review submit) |
-| CI runs, jobs, failing log | - | yes | yes | - | yes (no rerun, no artifacts) |
+| CI runs, jobs, failing log, checks of a ref | - | yes | yes | - | yes (text or JSON; no rerun, no artifacts) |
 | releases, contributors, stars/forks/licence | - | yes | yes | - | list and read (paged); asset download |
 | list a folder or the log of a repo you have not cloned | - | api | api | - | yes |
 | fetch one file or folder without cloning | - | api | api | - | yes |
@@ -196,13 +224,17 @@ Honest comparison. "yes" means the same job in one call; "part" means the common
 
 ## Not covered, not verified
 
+- Phase P2 (rebase, resolve, bisect, stash, cherry-pick, revert, reset, undo, the text gate, `ci` of a ref, the JSON views) was tested on throwaway repositories in a temp folder, with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` pointing at `/dev/null`, a local bare repository for the published-commit check, and the fake HTTP servers for the forge writes and reads. The release binary was also run once over stdio on a throwaway repository (bisect dry run and run, hard reset, undo list). Nothing was written to a real forge. `bisect run` was tried with `sh`, `grep` and `sleep` commands only; a test suite that runs for minutes, a command that spawns background processes, or a repository with submodules or hooks that matter was not tried. Rebase was tried on linear history only; the tests apply `reword`, `fixup` and `drop` and refuse a leading `squash`; `squash` and `edit` applied for real are not tested (they go through the same generated todo file).
+- `undo` of a rebase or reset moves the branch with `reset --keep`; if the same files changed since, git refuses and the answer says so. Backups are never pruned: `git for-each-ref refs/gitforge/backup` shows them and `git update-ref -d` removes one by hand.
+- The personal-path and login-name check of the text gate is a substring and path-shape test; a name that is also an ordinary word is blocked until named in `accept`, and a path in another shape (a Windows drive other than `C:\Users\`, a network share) is not found.
+
 - GitLab calls were tested only against the fake server, shaped from the GitLab REST documentation. GitHub was tested
   against the fake server and once anonymously against the real API (`repo info`). No write was sent to a real forge.
 - The `glab config get token` credential lookup is not tested: `glab` is not installed here. `gh auth token` is the same
   code path and was not exercised by the tests either (`FORGE_NO_CLI=1` there).
 - The publish gate was tested with a fake `publish-check` script and a local bare remote; the real `publish-check` was not run
   through it. A remote on a forge is treated as public or unknown without asking the forge whether it is private.
-- The local views and hunk writes were tested on small throwaway repositories (nine-line files, two branches), not on a large or binary-heavy one; binary files and mode-only changes have no hunk and are skipped. `repo graph` uses `git log --graph --all`, so it shows every branch, capped at `n` commits. `blame` age is computed from author time at the moment of the call. Interactive rebase, merge, cherry-pick and stash push are not offered.
+- The local views and hunk writes were tested on small throwaway repositories (nine-line files, two branches), not on a large or binary-heavy one; binary files and mode-only changes have no hunk and are skipped. `repo graph` uses `git log --graph --all`, so it shows every branch, capped at `n` commits. `blame` age is computed from author time at the moment of the call. Merge is not offered.
 - The commit check for a wrong author e-mail is not in `commit`; `publish-check -H` covers unpushed commits at push time.
 - `push` over ssh or https relies on your own git credential setup; only a local bare remote was tested.
 - GitHub `tree` pages locally (the contents API answers a whole folder at once); `recursive=true` uses the git trees API and GitHub may truncate huge trees. Very large repositories may make `blame summary` slow

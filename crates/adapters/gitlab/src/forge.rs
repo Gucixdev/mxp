@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::git;
 use crate::net::{self, Kind, Req};
-use crate::text::{cut_chars, enc, line, ok_ref, quote};
+use crate::text::{cut_chars, enc, line, ok_ref, quote, sanitize};
 
 const ACTIONS: &str = "info, tree, log, contributors, issues, issue, prs, pr, ci, job, releases";
 
@@ -297,9 +297,9 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         "log" => crate::remote::log(&t, a, jm, n, page, &mut o)?,
         "contributors" => crate::remote::contributors(&t, jm, n, page, &mut o)?,
         "issues" => issues(&t, a.raw("q"), state, n, page, jm, &mut o)?,
-        "issue" => issue(&t, num(id)?, &mut o)?,
+        "issue" => issue(&t, num(id)?, jm, &mut o)?,
         "prs" => prs(&t, a.raw("q"), state, n, page, jm, &mut o)?,
-        "pr" => pr(&t, num(id)?, &mut o)?,
+        "pr" => pr(&t, num(id)?, jm, &mut o)?,
         "ci" => {
             let branch = match a.s("ref") {
                 Some("all") => None,
@@ -307,9 +307,9 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
                 None if a.s("repo").is_none() && id.is_none() => git::repo_dir(a.s("path")).ok().and_then(|d| git::branch(&d)),
                 None => None,
             };
-            ci(&t, id, branch.as_deref(), n, a.n("n"), &mut o)?
+            ci(&t, id, branch.as_deref(), n, a.n("n"), jm, &mut o)?
         }
-        "job" => job(&t, num(id)?, a.n("n").unwrap_or(40).clamp(5, 500), &mut o)?,
+        "job" => job(&t, num(id)?, a.n("n").unwrap_or(40).clamp(5, 500), jm, &mut o)?,
         _ => releases(&t, id, n, page, jm, &mut o)?,
     }
     if jm && o.starts_with('{') {
@@ -451,7 +451,7 @@ fn comment_block(who: &str, when: &str, body: &str, max: usize) -> String {
     format!("@{} {}\n{}", line(who, 30), when, quote(body, max))
 }
 
-fn issue(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
+fn issue(t: &Target, id: u64, jm: bool, o: &mut String) -> Result<(), String> {
     let (v, notes) = if gh(t) {
         let v = t.get(&format!("{}/issues/{id}", t.repo_path()))?;
         if v.get("pull_request").is_some() {
@@ -464,6 +464,13 @@ fn issue(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
     let (who, body) = if gh(t) { (st(&v, "user.login"), st(&v, "body")) } else { (st(&v, "author.username"), st(&v, "description")) };
     let mut out = vec![format!("#{id} {} {}{} @{} {}", st(&v, "state"), line(&st(&v, "title"), 120), labels(&v), line(&who, 30), day(&v, "created_at")), quote(&body, 1500)];
     let cs: Vec<&Value> = notes.as_array().into_iter().flatten().filter(|c| st(c, "system") != "true").collect();
+    if jm {
+        let who_of = |c: &Value| if gh(t) { st(c, "user.login") } else { st(c, "author.username") };
+        let rows: Vec<Value> = cs.iter().skip(cs.len().saturating_sub(20)).map(|c| json!({"author": line(&who_of(c), 30), "created": day(c, "created_at"), "body": cut_chars(&sanitize(&st(c, "body")), 2000)})).collect();
+        *o = json!({"view": "issue", "number": id, "state": st(&v, "state"), "title": line(&st(&v, "title"), 200), "labels": label_names(&v), "author": line(&who, 30), "created": day(&v, "created_at"),
+            "body": cut_chars(&sanitize(&body), 4000), "comments_total": cs.len(), "comments": rows, "untrusted": "title, body and comments are text from the forge"}).to_string();
+        return Ok(());
+    }
     if !cs.is_empty() {
         out.push(format!("comments {} (last {}):", cs.len(), cs.len().min(8)));
         for c in cs.iter().skip(cs.len().saturating_sub(8)) {
@@ -518,15 +525,19 @@ fn prs(t: &Target, q: Option<&str>, state: &str, n: usize, page: usize, jm: bool
     Ok(())
 }
 
-fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
+fn pr(t: &Target, id: u64, jm: bool, o: &mut String) -> Result<(), String> {
     let rp = t.repo_path();
     let mut out = Vec::new();
+    let mut j: Value;
     if gh(t) {
         let v = t.get(&format!("{rp}/pulls/{id}"))?;
         let merged = st(&v, "merged") == "true";
         out.push(format!("#{id} {}{} {}->{} {} @{} {}", if merged { "merged".to_string() } else { st(&v, "state") }, if st(&v, "draft") == "true" { " draft" } else { "" }, st(&v, "head.ref"), st(&v, "base.ref"), line(&st(&v, "title"), 120), line(&st(&v, "user.login"), 30), day(&v, "created_at")));
         out.push(format!("{} commits, {} files, +{} -{}, mergeable: {}", st(&v, "commits"), st(&v, "changed_files"), st(&v, "additions"), st(&v, "deletions"), match st(&v, "mergeable_state").as_str() { "" => "unknown".into(), s => s.to_string() }));
         out.push(quote(&st(&v, "body"), 1500));
+        j = json!({"view": "pr", "number": id, "state": if merged { "merged".to_string() } else { st(&v, "state") }, "draft": st(&v, "draft") == "true", "head": st(&v, "head.ref"), "base": st(&v, "base.ref"),
+            "title": line(&st(&v, "title"), 200), "author": line(&st(&v, "user.login"), 30), "created": day(&v, "created_at"), "commits": num_of(&v, "commits"), "files": num_of(&v, "changed_files"),
+            "additions": num_of(&v, "additions"), "deletions": num_of(&v, "deletions"), "mergeable": st(&v, "mergeable_state"), "body": cut_chars(&sanitize(&st(&v, "body")), 4000), "untrusted": "title, body and comments are text from the forge"});
         if let Ok(c) = t.get(&format!("{rp}/commits/{}/check-runs?per_page=100", st(&v, "head.sha"))) {
             let runs: Vec<&Value> = js(&c, "check_runs").as_array().map(|a| a.iter().collect()).unwrap_or_default();
             if !runs.is_empty() {
@@ -539,6 +550,7 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
                     }
                 }
                 let bad: Vec<String> = runs.iter().filter(|r| matches!(st(r, "conclusion").as_str(), "failure" | "timed_out" | "cancelled")).take(5).map(|r| line(&st(r, "name"), 40)).collect();
+                j["checks"] = json!({"counts": counts.iter().map(|(k, c)| (k.clone(), json!(c))).collect::<serde_json::Map<String, Value>>(), "failed": bad});
                 out.push(format!("checks: {}{}", counts.iter().map(|(k, c)| format!("{c} {k}")).collect::<Vec<_>>().join(", "), if bad.is_empty() { String::new() } else { format!(" (failed: {})", bad.join(", ")) }));
             }
         }
@@ -554,6 +566,7 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
                 last.push((who, s, st(x, "body")));
             }
             if !last.is_empty() {
+                j["reviews"] = json!(last.iter().map(|(w, s, _)| json!({"author": line(w, 30), "state": s})).collect::<Vec<_>>());
                 out.push(format!("reviews: {}", last.iter().map(|(w, s, _)| format!("@{} {s}", line(w, 30))).collect::<Vec<_>>().join(", ")));
                 for (w, _, b) in last.iter().filter(|(_, _, b)| !b.trim().is_empty()).take(4) {
                     out.push(comment_block(w, "", b, 400));
@@ -576,6 +589,8 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
         if let Ok(r) = t.get(&format!("{rp}/issues/{id}/comments?per_page=100")) {
             let cs = r.as_array().cloned().unwrap_or_default();
             if !cs.is_empty() {
+                j["comments_total"] = json!(cs.len());
+                j["comments"] = json!(cs.iter().skip(cs.len().saturating_sub(10)).map(|c| json!({"author": line(&st(c, "user.login"), 30), "created": day(c, "created_at"), "body": cut_chars(&sanitize(&st(c, "body")), 2000)})).collect::<Vec<_>>());
                 out.push(format!("comments {} (last {}):", cs.len(), cs.len().min(5)));
                 for c in cs.iter().skip(cs.len().saturating_sub(5)) {
                     out.push(comment_block(&st(c, "user.login"), &day(c, "created_at"), &st(c, "body"), 500));
@@ -587,8 +602,12 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
         out.push(format!("!{id} {}{} {}->{} {} @{} {}", st(&v, "state"), if st(&v, "draft") == "true" { " draft" } else { "" }, st(&v, "source_branch"), st(&v, "target_branch"), line(&st(&v, "title"), 120), line(&st(&v, "author.username"), 30), day(&v, "created_at")));
         out.push(format!("{} changes, merge status: {}, pipeline: {}", st(&v, "changes_count"), st(&v, "detailed_merge_status"), match st(&v, "head_pipeline.status").as_str() { "" => "none".into(), s => s.to_string() }));
         out.push(quote(&st(&v, "description"), 1500));
+        j = json!({"view": "pr", "number": id, "state": st(&v, "state"), "draft": st(&v, "draft") == "true", "head": st(&v, "source_branch"), "base": st(&v, "target_branch"), "title": line(&st(&v, "title"), 200),
+            "author": line(&st(&v, "author.username"), 30), "created": day(&v, "created_at"), "changes": st(&v, "changes_count"), "mergeable": st(&v, "detailed_merge_status"), "pipeline": st(&v, "head_pipeline.status"),
+            "body": cut_chars(&sanitize(&st(&v, "description")), 4000), "untrusted": "title, body and comments are text from the forge"});
         if let Ok(r) = t.get(&format!("{rp}/merge_requests/{id}/approvals")) {
             let who: Vec<String> = js(&r, "approved_by").as_array().into_iter().flatten().map(|x| format!("@{}", line(&st(x, "user.username"), 30))).collect();
+            j["approved_by"] = json!(who);
             if !who.is_empty() {
                 out.push(format!("approved by {}", who.join(", ")));
             }
@@ -603,6 +622,8 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
                 }
             }
             if !plain.is_empty() {
+                j["comments_total"] = json!(plain.len());
+                j["comments"] = json!(plain.iter().skip(plain.len().saturating_sub(10)).map(|c| json!({"author": line(&st(c, "author.username"), 30), "created": day(c, "created_at"), "body": cut_chars(&sanitize(&st(c, "body")), 2000)})).collect::<Vec<_>>());
                 out.push(format!("comments {} (last {}):", plain.len(), plain.len().min(5)));
                 for c in plain.iter().skip(plain.len().saturating_sub(5)) {
                     out.push(comment_block(&st(c, "author.username"), &day(c, "created_at"), &st(c, "body"), 500));
@@ -610,7 +631,7 @@ fn pr(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
             }
         }
     }
-    *o = out.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    *o = if jm { j.to_string() } else { out.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n") };
     Ok(())
 }
 
@@ -634,13 +655,31 @@ pub fn log_tail(raw: &str, n: usize) -> String {
     o
 }
 
-fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Option<usize>, o: &mut String) -> Result<(), String> {
+/// The counts of a check-run list by outcome, and the names of the failed ones.
+fn check_counts(runs: &[&Value]) -> (Vec<(String, usize)>, Vec<String>) {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for r in runs {
+        let k = if st(r, "conclusion").is_empty() { st(r, "status") } else { st(r, "conclusion") };
+        match counts.iter_mut().find(|(n, _)| *n == k) {
+            Some(e) => e.1 += 1,
+            None => counts.push((k, 1)),
+        }
+    }
+    let bad = runs.iter().filter(|r| matches!(st(r, "conclusion").as_str(), "failure" | "timed_out" | "cancelled")).take(8).map(|r| line(&st(r, "name"), 40)).collect();
+    (counts, bad)
+}
+
+/// `ci`: the latest runs (of a ref, if given) with, on GitHub, the check runs of the ref's newest commit; with `id`
+/// the jobs of one run and the log of its first failed job. `jm` gives the same as JSON.
+fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Option<usize>, jm: bool, o: &mut String) -> Result<(), String> {
     let rp = t.repo_path();
     let tail = n_arg.unwrap_or(40).clamp(5, 500);
     let mut out = Vec::new();
+    let mut j = json!({"view": "ci", "provider": t.provider.name(), "project": t.project, "ref": branch});
     match id {
         None => {
             let mut lines = Vec::new();
+            let mut rows = Vec::new();
             if gh(t) {
                 let mut p = format!("{rp}/actions/runs?per_page={n}");
                 if let Some(b) = branch {
@@ -650,6 +689,21 @@ fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Optio
                 for r in js(&v, "workflow_runs").as_array().into_iter().flatten() {
                     let res = if st(r, "conclusion").is_empty() { st(r, "status") } else { st(r, "conclusion") };
                     lines.push(format!("run {} {res} {} {} {} {}", st(r, "id"), line(&st(r, "name"), 40), st(r, "head_branch"), st(r, "head_sha").chars().take(7).collect::<String>(), day(r, "created_at")));
+                    rows.push(json!({"id": num_of(r, "id"), "result": res, "status": st(r, "status"), "conclusion": st(r, "conclusion"), "name": line(&st(r, "name"), 60), "branch": st(r, "head_branch"), "sha": st(r, "head_sha"), "created": day(r, "created_at")}));
+                }
+                // the checks of the ref's newest commit: what a status badge shows
+                if let Some(b) = branch {
+                    match t.get(&format!("{rp}/commits/{}/check-runs?per_page=100", enc(b))) {
+                        Ok(c) => {
+                            let runs: Vec<&Value> = js(&c, "check_runs").as_array().map(|a| a.iter().collect()).unwrap_or_default();
+                            if !runs.is_empty() {
+                                let (counts, bad) = check_counts(&runs);
+                                j["checks"] = json!({"total": runs.len(), "counts": counts.iter().map(|(k, c)| (k.clone(), json!(c))).collect::<serde_json::Map<String, Value>>(), "failed": bad});
+                                out.push(format!("checks on {b}: {}{}", counts.iter().map(|(k, c)| format!("{c} {k}")).collect::<Vec<_>>().join(", "), if bad.is_empty() { String::new() } else { format!(" (failed: {})", bad.join(", ")) }));
+                            }
+                        }
+                        Err(e) => out.push(format!("checks on {b}: not available ({})", line(&e, 80))),
+                    }
                 }
             } else {
                 let mut p = format!("{rp}/pipelines?per_page={n}");
@@ -658,8 +712,11 @@ fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Optio
                 }
                 for r in t.get(&p)?.as_array().into_iter().flatten() {
                     lines.push(format!("pipeline {} {} {} {} {}", st(r, "id"), st(r, "status"), st(r, "ref"), st(r, "sha").chars().take(7).collect::<String>(), day(r, "created_at")));
+                    rows.push(json!({"id": num_of(r, "id"), "result": st(r, "status"), "status": st(r, "status"), "branch": st(r, "ref"), "sha": st(r, "sha"), "created": day(r, "created_at")}));
                 }
             }
+            j["latest"] = rows.first().cloned().unwrap_or(Value::Null);
+            j["runs"] = Value::Array(rows);
             out.push(if lines.is_empty() { format!("no runs{}", branch.map(|b| format!(" on {b}")).unwrap_or_default()) } else { format!("{} runs{}\n{}", lines.len(), branch.map(|b| format!(" on {b}")).unwrap_or_default(), lines.join("\n")) });
             if !lines.is_empty() {
                 out.push("(pass id=<number> for its jobs and the failing log)".into());
@@ -668,14 +725,20 @@ fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Optio
         Some(id) => {
             let id: u64 = id.parse().map_err(|_| "`id` is a run or pipeline number".to_string())?;
             let mut failed: Option<(String, String)> = None;
+            let mut jobs = Vec::new();
+            j["view"] = json!("ci_run");
             if gh(t) {
                 let r = t.get(&format!("{rp}/actions/runs/{id}"))?;
-                out.push(format!("run {id} {} {} {} {}", st(&r, "conclusion").is_empty().then(|| st(&r, "status")).unwrap_or_else(|| st(&r, "conclusion")), line(&st(&r, "name"), 40), st(&r, "head_branch"), st(&r, "head_sha").chars().take(7).collect::<String>()));
-                let j = t.get(&format!("{rp}/actions/runs/{id}/jobs?per_page=100"))?;
-                for x in js(&j, "jobs").as_array().into_iter().flatten() {
+                let res = if st(&r, "conclusion").is_empty() { st(&r, "status") } else { st(&r, "conclusion") };
+                out.push(format!("run {id} {res} {} {} {}", line(&st(&r, "name"), 40), st(&r, "head_branch"), st(&r, "head_sha").chars().take(7).collect::<String>()));
+                j["run"] = json!({"id": id, "result": res, "name": line(&st(&r, "name"), 60), "branch": st(&r, "head_branch"), "sha": st(&r, "head_sha")});
+                let jb = t.get(&format!("{rp}/actions/runs/{id}/jobs?per_page=100"))?;
+                for x in js(&jb, "jobs").as_array().into_iter().flatten() {
                     let c = st(x, "conclusion");
-                    let step = js(x, "steps").as_array().and_then(|s| s.iter().find(|s| st(s, "conclusion") == "failure")).map(|s| format!(" (step: {})", line(&st(s, "name"), 50))).unwrap_or_default();
-                    out.push(format!("job {} {} {}{step}", st(x, "id"), if c.is_empty() { st(x, "status") } else { c.clone() }, line(&st(x, "name"), 50)));
+                    let step = js(x, "steps").as_array().and_then(|s| s.iter().find(|s| st(s, "conclusion") == "failure")).map(|s| line(&st(s, "name"), 50));
+                    let res = if c.is_empty() { st(x, "status") } else { c.clone() };
+                    out.push(format!("job {} {res} {}{}", st(x, "id"), line(&st(x, "name"), 50), step.as_ref().map(|s| format!(" (step: {s})")).unwrap_or_default()));
+                    jobs.push(json!({"id": num_of(x, "id"), "result": res, "name": line(&st(x, "name"), 60), "failed_step": step}));
                     if failed.is_none() && matches!(c.as_str(), "failure" | "timed_out") {
                         failed = Some((st(x, "id"), st(x, "name")));
                     }
@@ -683,24 +746,28 @@ fn ci(t: &Target, id: Option<&str>, branch: Option<&str>, n: usize, n_arg: Optio
             } else {
                 let r = t.get(&format!("{rp}/pipelines/{id}"))?;
                 out.push(format!("pipeline {id} {} {} {}", st(&r, "status"), st(&r, "ref"), st(&r, "sha").chars().take(7).collect::<String>()));
-                let j = t.get(&format!("{rp}/pipelines/{id}/jobs?per_page=100"))?;
-                for x in j.as_array().into_iter().flatten() {
+                j["run"] = json!({"id": id, "result": st(&r, "status"), "branch": st(&r, "ref"), "sha": st(&r, "sha")});
+                let jb = t.get(&format!("{rp}/pipelines/{id}/jobs?per_page=100"))?;
+                for x in jb.as_array().into_iter().flatten() {
                     out.push(format!("job {} {} {} (stage {})", st(x, "id"), st(x, "status"), line(&st(x, "name"), 50), line(&st(x, "stage"), 30)));
+                    jobs.push(json!({"id": num_of(x, "id"), "result": st(x, "status"), "name": line(&st(x, "name"), 60), "stage": line(&st(x, "stage"), 30)}));
                     if failed.is_none() && st(x, "status") == "failed" {
                         failed = Some((st(x, "id"), st(x, "name")));
                     }
                 }
             }
+            j["jobs"] = Value::Array(jobs);
             match failed {
                 Some((jid, name)) => {
                     let log = job_log(t, &jid)?;
+                    j["failed_job"] = json!({"id": jid, "name": line(&name, 60), "log_tail": log_tail(&log, tail), "untrusted": "log text from the forge"});
                     out.push(format!("log of failed job {jid} {} (last {tail} lines):\n{}", line(&name, 50), quote(&log_tail(&log, tail), 12000)));
                 }
                 None => out.push("no failed job".into()),
             }
         }
     }
-    *o = out.join("\n");
+    *o = if jm { j.to_string() } else { out.join("\n") };
     Ok(())
 }
 
@@ -709,9 +776,13 @@ fn job_log(t: &Target, id: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&t.get_raw(&p, "*/*", 30_000_000)?).into_owned())
 }
 
-fn job(t: &Target, id: u64, tail: usize, o: &mut String) -> Result<(), String> {
+fn job(t: &Target, id: u64, tail: usize, jm: bool, o: &mut String) -> Result<(), String> {
     let log = job_log(t, &id.to_string())?;
-    *o = format!("log of job {id} (last {tail} lines):\n{}", quote(&log_tail(&log, tail), 12000));
+    *o = if jm {
+        json!({"view": "job", "id": id, "tail": tail, "log_tail": log_tail(&log, tail), "untrusted": "log text from the forge"}).to_string()
+    } else {
+        format!("log of job {id} (last {tail} lines):\n{}", quote(&log_tail(&log, tail), 12000))
+    };
     Ok(())
 }
 

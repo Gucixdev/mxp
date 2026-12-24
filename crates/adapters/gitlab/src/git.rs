@@ -38,15 +38,20 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Out, String> {
 
 /// Same with another deadline (a push talks to the network).
 pub fn run_for(dir: &Path, args: &[&str], deadline: Duration) -> Result<Out, String> {
-    run_in(dir, args, deadline, None)
+    run_in(dir, args, deadline, None, &[])
+}
+
+/// Same with extra environment variables (`GIT_SEQUENCE_EDITOR` for a rebase plan).
+pub fn run_env(dir: &Path, args: &[&str], env: &[(&str, &str)], deadline: Duration) -> Result<Out, String> {
+    run_in(dir, args, deadline, None, env)
 }
 
 /// Runs git with `input` on its standard input (`git apply --cached -` takes a patch that way).
 pub fn run_with(dir: &Path, args: &[&str], input: &str) -> Result<Out, String> {
-    run_in(dir, args, DEADLINE, Some(input.as_bytes().to_vec()))
+    run_in(dir, args, DEADLINE, Some(input.as_bytes().to_vec()), &[])
 }
 
-fn run_in(dir: &Path, args: &[&str], deadline: Duration, input: Option<Vec<u8>>) -> Result<Out, String> {
+fn run_in(dir: &Path, args: &[&str], deadline: Duration, input: Option<Vec<u8>>, env: &[(&str, &str)]) -> Result<Out, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir).args(HARDEN).args(args);
     c.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -59,6 +64,7 @@ fn run_in(dir: &Path, args: &[&str], deadline: Duration, input: Option<Vec<u8>>)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
+        .envs(env.iter().copied())
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

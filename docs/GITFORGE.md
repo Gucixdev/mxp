@@ -94,8 +94,8 @@ dry runs, the backups and the checks, not a new git.
 | P0 | name `gitforge` (`forge` stays as alias); push gate with named override; commit scan for secrets and identity | done in tree 2026-12-24 (identity scan: only via publish-check -H at push) |
 | P0 | remote reads and stats (repo, tree, log, releases, contributors, issues, PRs) | done in tree 2026-12-24 |
 | P1 | local reads: blame with age, line and file history, graph, refs, conflicts, compare | done in tree 2026-12-24 (refs: via branches and tags) |
-| P1 | hunk staging, commit forms (amend, fixup), JSON mode for every view | done in tree 2026-12-24 (JSON on the main views, not on diff, show, tags, remotes) |
-| P2 | rebase plans, bisect, stash, undo from backup refs, conflict resolve | planned |
-| P2 | CI runs and logs, issue and PR writes with confirm | planned |
+| P1 | hunk staging, commit forms (amend, fixup), JSON mode for every view | done in tree 2026-12-24 (JSON on every repo and blame view since P2) |
+| P2 | rebase plans, bisect, stash, undo from backup refs, conflict resolve | done in tree 2026-12-24 (also reset, cherry-pick, revert; throwaway repos only; `squash` and `edit` rebase actions not exercised by tests) |
+| P2 | CI runs and logs, issue and PR writes with confirm | done in tree 2026-12-24 (fake HTTP servers; one real anonymous GitHub `ci` read; GitLab pipelines not read for real) |
 | P3 | `run` in isolation and `scan` | planned (agent phase 3 if budget) |
 | P3 | dashboard widget on the JSON views | later, after P1 |

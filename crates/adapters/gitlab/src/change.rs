@@ -1,7 +1,7 @@
 //! Tool `change`: the only tool that writes. Every action returns a plan unless `confirm=true`.
 //! Offered: commit, stage or unstage one hunk, amend the last commit while it is only local, fixup, new branch,
 //! push (never forced), open a PR/MR, open an issue, comment.
-//! Not offered at all: force, delete, clean, reset, rebase, amending a commit that is on a remote.
+//! Not offered at all: force, delete, clean, amending a commit that is on a remote.
 
 use std::path::Path;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use crate::gate::{self, Finding};
 use crate::git;
 use crate::text::{cut_chars, find_secret, find_secret_line, line, ok_ref, ok_rel};
 
-const ACTIONS: &str = "commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment";
+const ACTIONS: &str = "commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert";
 
 pub fn run(a: &crate::Args) -> Result<String, String> {
     let act = a.s("action").ok_or_else(|| format!("`action` is required: {ACTIONS}"))?;
@@ -29,6 +29,14 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         "pr" => pr(a, go),
         "issue" => issue(a, go),
         "comment" => comment(a, go),
+        "undo" => crate::backup::undo(a, go),
+        "reset" => crate::pick::reset(a, go),
+        "rebase" => crate::rebase::run(a, go),
+        "resolve" => crate::resolve::run(a, go),
+        "bisect" => crate::bisect::run(a, go),
+        "stash" => crate::pick::stash(a, go),
+        "cherry-pick" => crate::pick::pick(a, go, "cherry-pick"),
+        "revert" => crate::pick::pick(a, go, "revert"),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
 }
@@ -69,6 +77,89 @@ fn check_msg(m: &str) -> Result<(), String> {
         return Err(format!("the text looks like it contains a {k}; not sending it"));
     }
     Ok(())
+}
+
+/// Words that stand for "some user" in documentation and are not a person.
+const PLACEHOLDERS: [&str; 14] = ["user", "username", "you", "name", "me", "your", "yourname", "foo", "example", "runner", "ubuntu", "root", "john", "jane"];
+
+/// Personal-path shapes (`/home/<name>/`, `/Users/<name>/`, `C:\Users\<name>\`) in a text: the names found.
+fn personal_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for pre in ["/home/", "/Users/", "\\Users\\"] {
+        let mut rest = text;
+        while let Some(i) = rest.find(pre) {
+            let after = &rest[i + pre.len()..];
+            let name: String = after.chars().take_while(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).collect();
+            let sep = after[name.len()..].chars().next();
+            if !name.is_empty() && matches!(sep, Some('/') | Some('\\')) && !PLACEHOLDERS.contains(&name.to_lowercase().as_str()) && !out.contains(&name) {
+                out.push(name);
+            }
+            rest = &rest[i + pre.len()..];
+        }
+    }
+    out
+}
+
+fn has_word(text: &str, w: &str) -> bool {
+    let (t, w) = (text.to_lowercase(), w.to_lowercase());
+    let mut from = 0;
+    while let Some(i) = t[from..].find(&w) {
+        let (s, e) = (from + i, from + i + w.len());
+        let before = t[..s].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let after = t[e..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        if before && after {
+            return true;
+        }
+        from = e;
+    }
+    false
+}
+
+/// The publish gate for text that goes to a forge (titles, bodies, comments): a secret is refused outright; a
+/// personal path, the login name of this machine or this repository's commit e-mail needs `accept` (ids like
+/// `body:path`, `title:identity`) and `reason`. Returns the lines for a dry run (blocked, or accepted) and the
+/// override to audit; `Err` when something blocks a real call.
+fn text_gate(a: &crate::Args, dir: Option<&Path>, parts: &[(&str, &str)], go: bool, action: &str) -> Result<(Vec<String>, Value), String> {
+    for (_, t) in parts {
+        check_msg(t)?;
+    }
+    let ov = override_args(a)?;
+    let email = dir.and_then(|d| git::run(d, &["config", "--get", "user.email"]).ok()).filter(|o| o.ok).map(|o| o.text.trim().to_string()).filter(|e| e.contains('@'));
+    let login = ["USER", "LOGNAME"].iter().filter_map(|k| std::env::var(k).ok()).find(|u| u.len() >= 4 && !PLACEHOLDERS.contains(&u.to_lowercase().as_str()));
+    let mut fs = Vec::new();
+    for (label, t) in parts {
+        for n in personal_paths(t) {
+            fs.push(Finding { kind: "path".into(), id: format!("{label}:path:{n}"), text: format!("{label} has a personal path with the name {n:?}") });
+        }
+        if let Some(e) = &email {
+            if t.to_lowercase().contains(&e.to_lowercase()) {
+                fs.push(Finding { kind: "identity".into(), id: format!("{label}:identity:email"), text: format!("{label} contains this repository's commit e-mail") });
+            }
+        }
+        if let Some(u) = &login {
+            if has_word(t, u) {
+                fs.push(Finding { kind: "identity".into(), id: format!("{label}:identity:login"), text: format!("{label} contains the login name of this machine") });
+            }
+        }
+    }
+    let sp = gate::split(fs, &ov.accept);
+    let mut l = Vec::new();
+    if !sp.blocking.is_empty() {
+        let hint = format!("To send it anyway name the finding: accept=[{}] and reason=why (echoed and audited).", sp.blocking.iter().take(6).map(|f| format!("{:?}", f.id)).collect::<Vec<_>>().join(", "));
+        if go {
+            gate::audit(action, dir.unwrap_or(Path::new(".")), false, json!({"blocked": sp.blocking.iter().map(|f| f.id.clone()).collect::<Vec<_>>()}));
+            return Err(format!("not sent: {}\n{hint}", gate::list(&sp.blocking, 6)));
+        }
+        l.push(format!("BLOCKED: {}\n{hint}", gate::list(&sp.blocking, 6)));
+    }
+    if let Some(e) = ov.echo(&sp.accepted) {
+        l.push(e);
+    }
+    Ok((l, ov.json(&sp.accepted)))
+}
+
+fn echo_lines(l: &[String]) -> String {
+    l.iter().map(|x| format!("\n{x}")).collect()
 }
 
 /// Files that would be staged (modified or untracked inside the pathspecs) and what is staged already.
@@ -314,13 +405,14 @@ fn amend(a: &crate::Args, go: bool) -> Result<String, String> {
         l.push("the old commit stays in the reflog; hooks do not run".into());
         return Ok(plan(l, false));
     }
+    let b = crate::backup::record_head(&dir, "amend", &head)?;
     let mut args = vec!["-c", "user.useConfigOnly=true", "commit", "-q", "--no-verify", "--amend"];
     match &msg {
         Some(m) => args.extend(["-m", m.as_str()]),
         None => args.push("--no-edit"),
     }
     git::ok(&dir, &args)?;
-    let mut r = format!("amended on {br}: {}", head_line(&dir)?);
+    let mut r = format!("amended on {br}: {}\nbackup {} (action=undo id={} restores the old commit)", head_line(&dir)?, b.id, b.id);
     if let Some(e) = echo {
         r.push('\n');
         r.push_str(&e);
@@ -359,8 +451,9 @@ fn fixup(a: &crate::Args, go: bool) -> Result<String, String> {
         l.push("history is not rewritten; squash it later with git rebase -i --autosquash".into());
         return Ok(plan(l, false));
     }
+    let b = crate::backup::record_head(&dir, "fixup", &format!("before fixup of {}", &sha[..7]))?;
     git::ok(&dir, &["-c", "user.useConfigOnly=true", "commit", "-q", "--no-verify", &format!("--fixup={sha}")])?;
-    let mut r = format!("fixup of {} {}: committed {}", &sha[..7], cut_chars(&subject, 80), head_line(&dir)?);
+    let mut r = format!("fixup of {} {}: committed {}\nbackup {} (action=undo id={})", &sha[..7], cut_chars(&subject, 80), head_line(&dir)?, b.id, b.id);
     if let Some(e) = echo {
         r.push('\n');
         r.push_str(&e);
@@ -492,8 +585,7 @@ fn pr(a: &crate::Args, go: bool) -> Result<String, String> {
     let t = forge::target(a)?;
     let title = a.raw("msg").ok_or("`msg` is required: the title")?.trim().to_string();
     let body = a.raw("body").unwrap_or("").to_string();
-    check_msg(&title)?;
-    check_msg(&body)?;
+    let (gl, gj) = text_gate(a, Some(&dir), &[("title", &title), ("body", &body)], go, "pr")?;
     let head = git::branch(&dir).ok_or("HEAD is detached: switch to a branch first")?;
     let base = match a.s("base") {
         Some(b) => ok_ref(b)?.to_string(),
@@ -509,12 +601,14 @@ fn pr(a: &crate::Args, go: bool) -> Result<String, String> {
         if !note.is_empty() {
             l.push(note);
         }
+        l.extend(gl);
         if !t.has_token() {
             l.push("BLOCKED until a token exists".into());
         }
         return Ok(plan(l, false));
     }
     need_token(&t)?;
+    gate::audit("pr", &dir, false, gj);
     let (path, payload) = if t.provider == Provider::GitHub {
         (format!("{}/pulls", t.repo_path()), json!({"title": title, "head": head, "base": base, "body": body}))
     } else {
@@ -522,46 +616,51 @@ fn pr(a: &crate::Args, go: bool) -> Result<String, String> {
     };
     let v = t.post(&path, payload)?;
     let (no, url) = if t.provider == Provider::GitHub { (st(&v, "number"), st(&v, "html_url")) } else { (st(&v, "iid"), st(&v, "web_url")) };
-    Ok(format!("opened {}{no}: {}", if t.provider == Provider::GitHub { "#" } else { "!" }, line(&url, 200)))
+    Ok(format!("opened {}{no}: {}{}", if t.provider == Provider::GitHub { "#" } else { "!" }, line(&url, 200), echo_lines(&gl)))
 }
 
 fn issue(a: &crate::Args, go: bool) -> Result<String, String> {
     let t = forge::target(a)?;
     let title = a.raw("msg").ok_or("`msg` is required: the issue title")?.trim().to_string();
     let body = a.raw("body").unwrap_or("").to_string();
-    check_msg(&title)?;
-    check_msg(&body)?;
+    let here = git::repo_dir(a.s("path")).ok();
+    let (gl, gj) = text_gate(a, here.as_deref(), &[("title", &title), ("body", &body)], go, "issue")?;
     if !go {
         let mut l = vec![format!("open an issue on {} {}: {:?}", t.provider.name(), t.project, cut_chars(&line(&title, 200), 100)), t.token_note()];
+        l.extend(gl);
         if !t.has_token() {
             l.push("BLOCKED until a token exists".into());
         }
         return Ok(plan(l, false));
     }
     need_token(&t)?;
+    gate::audit("issue", here.as_deref().unwrap_or(Path::new(".")), false, gj);
     let (path, payload) = if t.provider == Provider::GitHub { (format!("{}/issues", t.repo_path()), json!({"title": title, "body": body})) } else { (format!("{}/issues", t.repo_path()), json!({"title": title, "description": body})) };
     let v = t.post(&path, payload)?;
     let (no, url) = if t.provider == Provider::GitHub { (st(&v, "number"), st(&v, "html_url")) } else { (st(&v, "iid"), st(&v, "web_url")) };
-    Ok(format!("opened issue #{no}: {}", line(&url, 200)))
+    Ok(format!("opened issue #{no}: {}{}", line(&url, 200), echo_lines(&gl)))
 }
 
 fn comment(a: &crate::Args, go: bool) -> Result<String, String> {
     let t = forge::target(a)?;
     let id: u64 = a.s("id").and_then(|s| s.trim_start_matches(['#', '!']).parse().ok()).ok_or("`id` is required: the issue or PR number")?;
     let body = a.raw("msg").or_else(|| a.raw("body")).ok_or("`msg` is required: the comment text")?.trim().to_string();
-    check_msg(&body)?;
+    let here = git::repo_dir(a.s("path")).ok();
+    let (gl, gj) = text_gate(a, here.as_deref(), &[("comment", &body)], go, "comment")?;
     let kind = a.s("kind").unwrap_or("pr");
     if kind != "pr" && kind != "issue" {
         return Err("`kind` is issue or pr".into());
     }
     if !go {
         let mut l = vec![format!("comment on {} {} {kind} {id}: {:?}", t.provider.name(), t.project, cut_chars(&line(&body, 300), 120)), t.token_note()];
+        l.extend(gl);
         if !t.has_token() {
             l.push("BLOCKED until a token exists".into());
         }
         return Ok(plan(l, false));
     }
     need_token(&t)?;
+    gate::audit("comment", here.as_deref().unwrap_or(Path::new(".")), false, gj);
     let path = if t.provider == Provider::GitHub {
         format!("{}/issues/{id}/comments", t.repo_path())
     } else {
@@ -569,7 +668,7 @@ fn comment(a: &crate::Args, go: bool) -> Result<String, String> {
     };
     let v: Value = t.post(&path, json!({"body": body}))?;
     let url = if t.provider == Provider::GitHub { st(&v, "html_url") } else { format!("note {}", js(&v, "id")) };
-    Ok(format!("commented on {kind} {id}: {}", line(&url, 200)))
+    Ok(format!("commented on {kind} {id}: {}{}", line(&url, 200), echo_lines(&gl)))
 }
 
 #[cfg(test)]
@@ -680,7 +779,7 @@ mod tests {
     /// A repository with one commit and a local bare remote named origin.
     fn with_bare(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let d = repo(tag);
-        let bare = std::env::temp_dir().join(format!("forge-bare-{}-{tag}.git", std::process::id()));
+        let bare = std::env::temp_dir().join(format!("forge-bare-{}-{}-{tag}.git", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)));
         sh(&d, &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()]);
         mk(&d, "a.txt", "one\n", "first");
         sh(&d, &["remote", "add", "origin", bare.to_str().unwrap()]);
@@ -838,7 +937,7 @@ mod tests {
         let e = call(json!({"action": "push", "path": p, "confirm": true})).unwrap_err();
         assert!(e.contains("push failed") && e.contains("force is not offered"), "{e}");
         assert_eq!(sh(&bare, &["rev-parse", "main"]), before, "remote must be unchanged");
-        for bad in ["force", "delete", "reset", "rebase"] {
+        for bad in ["force", "delete", "clean"] {
             assert!(call(json!({"action": bad, "path": p, "confirm": true})).unwrap_err().contains("unknown action"));
         }
     }
