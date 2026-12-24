@@ -33,6 +33,8 @@ pub struct Run<'a> {
     pub ms: u64,
     pub snippet: Option<&'a str>,
     pub timed_out: bool,
+    /// "bash" or "ts"
+    pub lang: &'a str,
     pub cmd: &'a str,
 }
 
@@ -95,14 +97,14 @@ impl History {
 
     /// A failed write is dropped: the history never makes a run fail.
     pub fn add(&self, r: &Run) {
-        let mut v = json!({"ts": r.ts, "lang": "bash", "cwd": r.cwd, "exit": r.exit, "ms": r.ms, "snippet": r.snippet, "cmd": mask(r.cmd)});
+        let mut v = json!({"ts": r.ts, "lang": r.lang, "cwd": r.cwd, "exit": r.exit, "ms": r.ms, "snippet": r.snippet, "cmd": mask(r.cmd)});
         if r.timed_out {
             v["timed_out"] = json!(true);
         }
         self.append(&v);
     }
 
-    /// Newest first: entries whose command, snippet name or folder match `q`, `page` (from 1) of `limit`. `q` is a
+    /// Newest first: entries (bash and ts runs) whose code, snippet name or folder match `q`, `page` (from 1) of `limit`. `q` is a
     /// case-insensitive substring, or a regular expression when written as `/pattern/`. The bool says that more follow.
     pub fn query(&self, q: &str, limit: usize, page: usize) -> Result<(Vec<Value>, bool), String> {
         let limit = limit.clamp(1, MAX_PAGE);
@@ -206,6 +208,8 @@ enum Matcher {
     All,
     Sub(String),
     Re(regex::Regex),
+    /// `cmd:WORD`: the runs where WORD is a command (the words the commands tab counts: `db::command_words`, `db::ts_words` for a ts run).
+    Word(String),
 }
 
 impl Matcher {
@@ -213,6 +217,9 @@ impl Matcher {
         let q = q.trim();
         if q.is_empty() {
             return Ok(Matcher::All);
+        }
+        if let Some(w) = q.strip_prefix("cmd:") {
+            return Ok(if w.trim().is_empty() { Matcher::Sub("cmd:".into()) } else { Matcher::Word(w.trim().to_string()) });
         }
         if q.len() > 2 && q.starts_with('/') && q.ends_with('/') {
             return regex::Regex::new(&q[1..q.len() - 1]).map(Matcher::Re).map_err(|e| format!("q: not a regular expression: {e}"));
@@ -226,6 +233,7 @@ impl Matcher {
             Matcher::All => true,
             Matcher::Sub(s) => f.iter().any(|x| x.to_lowercase().contains(s.as_str())),
             Matcher::Re(r) => f.iter().any(|x| r.is_match(x)),
+            Matcher::Word(w) => (if v["lang"] == "ts" { crate::db::ts_words(f[0]) } else { crate::db::command_words(f[0]) }).iter().any(|x| x == w),
         }
     }
 }
@@ -550,7 +558,7 @@ mod tests {
     }
 
     fn run(cmd: &str, ts: i64) -> Run<'_> {
-        Run { ts, cwd: "/work", exit: Some(0), ms: 5, snippet: None, timed_out: false, cmd }
+        Run { ts, cwd: "/work", exit: Some(0), ms: 5, snippet: None, timed_out: false, lang: "bash", cmd }
     }
 
     #[test]
@@ -589,6 +597,27 @@ mod tests {
         assert_eq!(h.query("/needle/", 10, 1).unwrap().0.len(), 0, "a regex is case sensitive unless it says (?i)");
         assert!(h.query("/(/", 10, 1).unwrap_err().contains("regular expression"));
         assert_eq!(h.query("/work", 10, 1).unwrap().0.len(), 8, "the folder is searched too");
+    }
+
+    #[test]
+    fn cmd_word_finds_the_runs_that_ran_that_command() {
+        let d = tmp("cmdword");
+        let h = History::new(&d);
+        h.add(&run("echo rg is a word here", 1));
+        h.add(&run("git ls-files | xargs rg -n foo", 2));
+        h.add(&run("x=$(fd a) && echo ok", 3));
+        h.add(&Run { snippet: Some("rgq"), ..run("out=$(rg -n \"$1\")", 4) });
+        h.add(&run("ls -la src/rg", 5));
+        h.add(&Run { lang: "ts", ..run("await tools.mem0.search({}); new Deno.Command('rg', {})", 6) });
+        let ts = |q: &str| h.query(q, 10, 1).unwrap().0.iter().map(|r| r["ts"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ts("cmd:rg"), [6, 4, 2], "only runs where rg is a command, not a word in an echo or a folder name; a ts run counts by what it calls");
+        assert_eq!(ts("cmd:tools.mem0.search"), [6], "a ts run is in the history and found by what it called");
+        let ts_row = h.query("cmd:tools.mem0.search", 10, 1).unwrap().0.remove(0);
+        assert_eq!(ts_row["lang"], "ts");
+        assert_eq!(ts("cmd:fd"), [3]);
+        assert_eq!(ts("cmd:xargs"), [2]);
+        assert!(ts("cmd:zzz").is_empty());
+        assert_eq!(ts("cmd:").len(), 0, "an empty word matches nothing");
     }
 
     #[test]

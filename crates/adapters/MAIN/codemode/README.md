@@ -31,11 +31,11 @@ type-check the code against the gateway's declarations before running it.
 
 | Tool | What it does |
 |---|---|
-| `run` | Run bash or TypeScript in the sandbox. `net: true` allows the network; `timeout_s` is 30 by default, 600 at most. |
+| `run` | Run bash or TypeScript in the sandbox. `net: true` allows the network; `timeout_s` is 30 by default, 600 at most. A last line `hint: ...` tells you to save a repeated command (see Hints). |
 | `types` | The TypeScript declarations (`declare const tools: {...}`) of every tool behind the gateway. Read them before writing ts. |
 | `snippet` | Save, list, search, get, rate and score reusable code. Scores: `user` and `model` (1-5) and `code` (0-100, from runs, success rate and recency). |
 | `tool` | Your own reusable tools: one `.ts` or `.sh` file each, in a git repo of their own. See below. |
-| `stats` | A heatmap of runs by weekday and hour, and top lists of snippets, commands and the slowest runs. `view=history` gives every bash command ever run, whole, newest first (`q` substring or `/regex/`, `limit`, `page`, `as=json`). |
+| `stats` | A heatmap of runs by weekday and hour, and top lists of snippets, commands and the slowest runs. `view=commands` lists every command word ever used (bash: the first word of each command; ts: `tools.SERVER.TOOL`, `adapters.NAME.fn`, the program of `Deno.Command`) with language, runs, failed runs, runs via a snippet and last use: no cut at 15, `of=bash\|ts\|all`, optional `top=N`. `view=summary` is three lines: snippets saved (per language) with the 5 most used, runs by language, number of different commands. `view=history` gives every run ever made, bash and ts, whole, newest first (`q` substring, `/regex/` or `cmd:WORD` for the runs that used that command; `limit`, `page`, `as=json`). |
 | `adapters` | The connectors (the adapters) with an on/off switch each: `action=list` (id, about, tags, state `ready`, `no key` or `switched off`, per key `here`, `host` or `no`, `as=json`) and `action=set` (`id`, `enabled`). Keys: `action=keys` (every settable name and where it is set, no values), `action=key` (`name`, `secret`) and `action=key_clear` (`name`). Own tools are switched with `tool action=set`. |
 
 ## Your own tools
@@ -70,9 +70,9 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
   PATH, so tools that are not installed in the system are still there: `ast-grep`, `difft`, `mlr`, `hyperfine` and
   uutils as `coreutils` and `uu-NAME` (`uu-ls`). At the end, so no system tool is shadowed.
 - Data: snippets and stats in `codemode.db` (`~/.local/state/mxp`), tools in `~/.local/share/mxp/codemode/tools`
-  (override: `MXP_TOOLS_DIR`). Next to the database: `history.jsonl` (every bash command, see below),
+  (override: `MXP_TOOLS_DIR`). Next to the database: `history.jsonl` (every bash and ts run, see below),
   `adapters-off.json` (what is switched off) and `last-use.json` (when a run last named each adapter or own tool).
-- History: each bash run through `run` appends one line to `history.jsonl` (mode 0600, never rewritten): time, folder,
+- History: each run through `run`, bash or ts, appends one line to `history.jsonl` (mode 0600, never rewritten): language, time, folder,
   exit code, ms, snippet name and the whole command, no size cap; the output is not stored. Secrets are masked before
   the write (`NAME=value` for names like token, key or password, `Authorization` and bearer values, `--password x`,
   `user:password@` in URLs, PEM blocks and token shapes such as `ghp_`, `glpat-`, `xox`, `sk-`, `AKIA`, JWTs). At 16 MiB the
@@ -89,9 +89,9 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
   omniapi and the adapters (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `adapters.rs` the registry,
-  manifest checks and lazy file selection of the adapters, `history.rs` the bash history (store, search, masking,
-  import of old runs), `switch.rs` the switches and last-use times, `keys.rs` the key file. `cargo test -p codemode` runs 50 tests;
-  `deno test --no-config --allow-read widget.test.ts` runs 10 widget tests against a fake DOM;
+  manifest checks and lazy file selection of the adapters, `history.rs` the run history (store, search, masking,
+  import of old runs), `hint.rs` the hint line of `run`, `switch.rs` the switches and last-use times, `keys.rs` the key file. `cargo test -p codemode` runs 72 tests;
+  `deno test --no-config --allow-read widget.test.ts` runs 12 widget tests against a fake DOM;
   `deno run --allow-all omniapi/test/e2e.ts BINARY` runs 25 end-to-end checks (needs a plain shell: bubblewrap does not nest).
 
 ## omniapi
@@ -147,7 +147,7 @@ The connectors tab takes API keys so that nobody has to edit `~/.secrets`. How i
 ## Dashboard widget
 
 `widget.js` is the codemode tab of the dashboard. Views: `#w-codemode/usage`, `#w-codemode/snippets`
-(`#w-codemode/snippets|NAME` opens one), `#w-codemode/history` (`history|TEXT` opens a search) and
+(`#w-codemode/snippets|NAME` opens one), `#w-codemode/commands` (`commands|TEXT` opens a search), `#w-codemode/history` (`history|TEXT` opens a search) and
 `#w-codemode/connectors` (the old `#w-codemode/tools` and `tools|TEXT` open the same view). Buttons and fields are at least 44 px high and the layout wraps, for a 360 px screen.
 
 - **usage.** Tiles (runs, failed, snippets, best score), a coloured weekday-by-hour grid, bars for the top commands
@@ -156,7 +156,12 @@ The connectors tab takes API keys so that nobody has to edit `~/.secrets`. How i
 - **snippets.** A table with the combined score, the code score (0-100), the user and model stars (1-5) and runs and
   fails. Click a star to rate (`snippet rate`). Click a row for the code, tags, the four parts of the code score,
   old versions and a 90 day grid.
-- **history.** Every bash command, newest first, 25 to a page, with a search box (text, or `/regex/`; folder and
+- **commands.** Every command word that was used, not only the top 15: one row each with language (`bash` or `ts`), runs, failed
+  runs, the share of its runs that came from a saved snippet, the last use and a bar of runs (amber when some failed).
+  Search box (part of the name), a language filter (asks the server, `of=`), a period (7, 30, 90, 365 days) and a sort (runs,
+  fails, last use, name). Click a row: the history view opens with `cmd:WORD`, which lists the runs that used it. The same
+  word in bash and in ts is two rows (`rg` in a bash run, `rg` in a `Deno.Command`). The usage tab links here from its top list.
+- **history.** Every command (bash or ts, a `ts` pill marks the second), newest first, 25 to a page, with a search box (text, or `/regex/`; folder and
   snippet name too). A row shows time, exit code, ms, snippet and folder; click it for the whole command (as text,
   never as markup) and a copy button. If the frame blocks the clipboard it says so and selects the text.
 - **connectors.** Adapters and own tools in one list, a card each: kind, about, state, hosts, key names and where each
@@ -168,4 +173,20 @@ The connectors tab takes API keys so that nobody has to edit `~/.secrets`. How i
   with `save` (also Enter) and, for a key stored here, `clear`. It opens by itself while the adapter has no key.
   Under the heading the page says where the file is and that it is write only.
 - It reads the text output of `stats` and `snippet`, so a change in those formats needs a change in the parsers at
-  the top of the file.
+  the top of the file (`parseCommands` reads the header line `N commands in R runs` and the rows of `view=commands`).
+
+## Hints
+
+`run` adds one last line to the answer of a run that exited 0, never changes the exit code or the rest of the text:
+
+- `hint: seen N times, save it: save_as=NAME`: the same normalized code ran N times (3 or more) in the last 24 hours as loose
+  code and no saved snippet of that language matches. Normalized: runs of digits become `0`, absolute paths and `~/` paths
+  `/P`, quoted strings `''`, blanks collapse; ts also drops comments and backtick strings and keeps `tools.x.y(` and
+  `adapters.x`, so two calls of the same tool with other arguments are one command. NAME is the first command (bash), or
+  the first tool called (ts, `mem0-search`), with `-2` added when a snippet has that name. Commands shorter than 15 normalized
+  characters (`ls`) do not count.
+- `hint: run snippet=NAME`: a saved snippet of the same language is the same normalized command, or the code starts with
+  the snippet's code (at least 10 characters).
+- Silent for a run with `snippet=`, a run with `save_as`, a failed run and when `MXP_CODEMODE_HINTS` is `off`, `0`, `false` or `no`.
+- Cost: one SQL statement per run, with the count on the index `runs(norm, ts)`; `norm` is a hash of language and normalized code,
+  stored on each run of loose code and on each snippet (old snippets get it at the first start). Bash and ts work the same way.

@@ -346,7 +346,7 @@ mod tests {
         ];
         let h = crate::history::History::new(&d);
         for (i, c) in cmds.iter().enumerate() {
-            h.add(&crate::history::Run { ts: i as i64, cwd: "/w", exit: Some(0), ms: 1, snippet: None, timed_out: false, cmd: c });
+            h.add(&crate::history::Run { ts: i as i64, cwd: "/w", exit: Some(0), ms: 1, snippet: None, timed_out: false, lang: "bash", cmd: c });
         }
         let raw = std::fs::read_to_string(d.join("history.jsonl")).unwrap();
         assert!(!raw.contains(&t) && !raw.contains("plain-value-123") && raw.matches("***").count() >= 3, "{raw}");

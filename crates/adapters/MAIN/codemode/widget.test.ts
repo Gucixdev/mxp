@@ -255,7 +255,7 @@ Deno.test("connectors: the tab is named connectors, tools is the old name of the
   const m = mount("connectors", handler);
   await tick();
   const nav = m.root.all().find((e) => e.tag === "div" && (e as unknown as { id?: string }).id === "nav")!;
-  assertEquals(nav.children.map((b) => b.textContent), ["usage", "snippets", "history", "connectors"]);
+  assertEquals(nav.children.map((b) => b.textContent), ["usage", "snippets", "commands", "history", "connectors"]);
   assertStringIncludes(m.root.textContent, "Connectors: the services your scripts reach as adapters.NAME");
   assertEquals(cardIds(m).length, 6);
   const old = mount("tools|notion", handler);                       // #w-codemode/tools|notion: the old link
@@ -341,4 +341,66 @@ Deno.test("connectors: a server from before the keys has no fields, and a key st
   assertEquals(cardOf(t, "notion").all().filter((e) => e.tag === "input").length, 2);
   assertEquals(cardOf(t, "notion").all().filter((e) => e.dataset.keystate).map((e) => e.dataset.key + ":" + e.dataset.keystate), ["A_KEY:here", "B_KEY:no"]);
   assertPhone(t.root);
+});
+
+// `stats view=commands` (src/db.rs): header, then word, language, runs, failed, runs via snippet, last use
+const CMDS = (hostile = "") => [
+  "commands in bash and ts runs, last 30 days: 5 commands in 160 runs; columns: language, runs, failed, via snippet, last use",
+  "rg                           bash   143     3    12  2026-12-24 18:41",
+  "tools.mem0.search            ts      20     0     0  2026-12-23 09:05",
+  "ast-grep                     bash     7     1     1  2026-12-24 10:00",
+  "mx:forge.repo                bash     4     0     4  2026-12-22 08:30",
+  "rg                           ts       1     0     0  2026-12-20 08:30",
+  hostile,
+].filter(Boolean).join("\n");
+
+Deno.test("commands: every row with runs, fails, snippet share and a bar; search, language and sort; textContent only", async () => {
+  const m = mount("commands", (c) => (c.tool === "stats" && c.args.view === "commands" ? CMDS("<img src=x onerror=alert(1)>   bash 1 0 0 2026-01-01 00:00") : new Error("unexpected " + c.tool)));
+  await tick();
+  assertEquals(m.calls[0], { tool: "stats", args: { view: "commands", days: 30 } });         // no `top`: all of them, and no `of` for all languages
+  const rows = () => m.root.all().filter((e) => e.dataset.word);
+  assertEquals(rows().map((e) => e.dataset.lang + ":" + e.dataset.word), ["bash:rg", "ts:tools.mem0.search", "bash:ast-grep", "bash:mx:forge.repo", "ts:rg"]);
+  const rg = rows()[0].textContent;
+  assertStringIncludes(rg, "143 runs"); assertStringIncludes(rg, "3 failed"); assertStringIncludes(rg, "8% via snippet"); assertStringIncludes(rg, "last 2026-12-24 18:41");
+  assertStringIncludes(rows()[3].textContent, "100% via snippet");
+  assertStringIncludes(m.root.textContent, "5 commands in 160 runs, last 30 days; 5 shown");
+  assert(!m.root.textContent.includes("onerror") || rows().length === 5, "a line that is not a row is dropped, not shown as markup");
+  assertNoMarkupElements(m.root); assertPhone(m.root);
+  const bars = rows()[0].all().filter((e) => String((e.style as unknown as { cssText?: string }).cssText ?? "").includes("width:100%;height:100%"));
+  assertEquals(bars.length, 1);
+  // search: part of the name, all words
+  const box = m.root.all().find((e) => e.tag === "input")! as unknown as { value: string; oninput: () => void };
+  box.value = "ast"; box.oninput(); await tick(200);
+  assertEquals(rows().map((e) => e.dataset.word), ["ast-grep"]);
+  assertStringIncludes(m.root.textContent, "1 shown for \"ast\"");
+  box.value = "zzz"; box.oninput(); await tick(200);
+  assertStringIncludes(m.root.textContent, "no command matches");
+  box.value = ""; box.oninput(); await tick(200);
+  // language: the server filters
+  const lang = m.root.all().filter((e) => e.tag === "select")[0] as unknown as { value: string; onchange: () => void };
+  lang.value = "ts"; lang.onchange(); await tick();
+  assertEquals(m.calls.at(-1), { tool: "stats", args: { view: "commands", days: 30, of: "ts" } });
+  assertStringIncludes(m.root.textContent, "ts only");
+  // sort by name
+  const sort = m.root.all().filter((e) => e.tag === "select")[2] as unknown as { value: string; onchange: () => void };
+  sort.value = "name"; sort.onchange();
+  assertEquals(rows().map((e) => e.dataset.word), ["ast-grep", "mx:forge.repo", "rg", "rg", "tools.mem0.search"]);
+});
+
+Deno.test("commands: a click on a row opens the history with that command; an old server and an empty period are said", async () => {
+  const m = mount("commands", (c) => (c.args.view === "commands" ? CMDS() : JSON.stringify({ entries: [], page: 1, limit: 25, next_page: null, q: c.args.q })));
+  await tick();
+  click(m.root.all().find((e) => e.dataset.word === "rg" && e.dataset.lang === "bash")!); await tick();
+  assertEquals(m.calls.at(-1), { tool: "stats", args: { view: "history", q: "cmd:rg", limit: 25, page: 1, as: "json" } });
+  const inp = m.root.all().find((e) => e.tag === "input")! as unknown as { value: string };
+  assertEquals(inp.value, "cmd:rg");                                   // the search box of the history shows the filter, it can be edited
+  const old = mount("commands", () => new Error("view: heatmap | top | recent | fails, not \"commands\"")); await tick();
+  assertStringIncludes(old.root.textContent, "view: heatmap");
+  const odd = mount("commands", () => "something else"); await tick();
+  assertStringIncludes(odd.root.textContent, "does not know the commands view yet");
+  const none = mount("commands", () => "commands in bash and ts runs, last 30 days: 0 commands in 0 runs; columns: x\n"); await tick();
+  assertStringIncludes(none.root.textContent, "no commands in this period");
+  const pre = mount("commands|ast", () => CMDS()); await tick();
+  assertEquals(pre.root.all().filter((e) => e.dataset.word).length, 1);   // #w-codemode/commands|ast
+  assertEquals(pre.test.parseCommands(CMDS()).rows.length, 5);
 });

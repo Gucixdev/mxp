@@ -9,6 +9,7 @@ mod bridge;
 mod db;
 mod dts;
 mod exec;
+mod hint;
 mod history;
 mod keys;
 mod omni;
@@ -96,14 +97,16 @@ struct ToolArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct StatsArgs {
-    /// heatmap | top | recent | fails | history (every bash command ever run, whole, newest first)
+    /// heatmap | top | commands (every command with runs, fails, last use) | summary | recent | fails | history (every command ever run, whole, newest first)
     view: String,
     /// Look back this many days (default 30).
     days: Option<i64>,
-    /// For heatmap: "cmd:git" (one command), "snippet:name", or "ts" / "bash". Default: all runs.
+    /// For heatmap: "cmd:git" (one command), "snippet:name", or "ts" / "bash". Default: all runs. For commands: "bash", "ts" or "all" (default).
     of: Option<String>,
     /// For history: a case-insensitive substring of the command, snippet name or folder, or a regular expression written /like this/.
     q: Option<String>,
+    /// For commands: show only the N most used commands (default: all of them).
+    top: Option<i64>,
     /// For history: entries per page (default 50, at most 200).
     limit: Option<u64>,
     /// For history: page, from 1 (default 1).
@@ -205,9 +208,7 @@ impl Codemode {
         if lang == "ts" {
             switch::touch(&adapters::named_in(&code).iter().map(|x| x.to_string()).collect::<Vec<_>>(), started);
         }
-        if lang == "bash" {
-            self.hist.add(&history::Run { ts: started, cwd: &cwd_used, exit: o.exit, ms: o.ms, snippet: snip.as_deref(), timed_out: o.timed_out, cmd: &code });
-        }
+        self.hist.add(&history::Run { ts: started, cwd: &cwd_used, exit: o.exit, ms: o.ms, snippet: snip.as_deref(), timed_out: o.timed_out, lang: &lang, cmd: &code });
         let mut head = match (o.timed_out, o.exit) {
             (true, _) => format!("timeout after {} s, killed", a.timeout_s.unwrap_or(30).clamp(1, 600)),
             (_, Some(c)) => format!("exit {c}  {} ms", o.ms),
@@ -221,7 +222,13 @@ impl Codemode {
         } else if a.save_as.is_some() {
             head += "\nnot saved: only a run that exits 0 is saved";
         }
-        let body = format!("{head}\n--- stdout\n{}\n--- stderr\n{}", o.stdout, o.stderr);
+        let mut body = format!("{head}\n--- stdout\n{}\n--- stderr\n{}", o.stdout, o.stderr);
+        // the one line after the answer: keep a repeated command as a snippet, or run the one that exists (hint.rs); never for a failed run
+        if hint::enabled(std::env::var(hint::ENV).ok().as_deref()) {
+            if let Some(h) = hint::line(&self.db, &lang, &code, ok, snip.is_some(), a.save_as.is_some(), now()) {
+                body += &format!("\n{h}");
+            }
+        }
         if ok { text(body) } else { fail(body) }
     }
 
@@ -318,7 +325,7 @@ impl Codemode {
                 Err(e) => fail(e),
             };
         }
-        match self.db.stats(&a.view, a.days.unwrap_or(30).clamp(1, 3650), a.of.as_deref()) {
+        match self.db.stats(&a.view, a.days.unwrap_or(30).clamp(1, 3650), a.of.as_deref(), a.top) {
             Ok(s) => text(s),
             Err(e) => fail(e),
         }

@@ -1,11 +1,12 @@
 // codemode widget: what ran (heatmap, top commands, timeline), the saved snippets with their three scores, every bash command
-// ever run (history), and the connectors: one list of adapters (services) and own tools, each with an on/off switch and, for an adapter
+// ever run (history), every command used (commands), and the connectors: one list of adapters (services) and own tools, each with an on/off switch and, for an adapter
 // that needs keys, a field per key name.
 // Runs in the dashboard's sandboxed frame with `root` and `own`; own.call() reaches only this server's tools, no network, no libraries.
 // A switch is a write (`adapters action=set`, `tool action=set`): it goes through own.call, so it carries the same page token as every other call.
 // A key is typed in a password field and sent once (`adapters action=key`, argument `secret`: that name makes the gateway audit and the bash history
 // hide it); the field is emptied before the call, the widget keeps the value nowhere else and the card only ever says set or not set.
 // Open a view with #w-codemode/usage, #w-codemode/snippets or #w-codemode/snippets|NAME, #w-codemode/history or #w-codemode/history|SEARCH,
+// #w-codemode/commands or #w-codemode/commands|SEARCH (every command word of bash runs and every tool a ts run called),
 // #w-codemode/connectors or #w-codemode/connectors|SEARCH (own.arg); the old name #w-codemode/tools opens the same view.
 // Gotcha: the tools answer in text for a model, so every view parses lines (formats live in src/db.rs `stats`, `list_snippets`, `score`);
 // a heatmap cell is one block character (8 levels), not a count, so the grid shows the level and the row total is exact.
@@ -20,12 +21,12 @@ const call = async (tool, args) => { const r = await own.call(tool, args); if (r
 const navEl = h("div", { id: "nav", style: "display:flex;flex-wrap:wrap;gap:.4em;margin-bottom:.8em;align-items:center" }), viewEl = h("div", { id: "view" });
 root.append(navEl, viewEl);
 const $ = (s) => (s === "#nav" ? navEl : viewEl);
-const VIEWS = { usage: "what ran: when, which commands, how long, what failed", snippets: "saved snippets with their scores; rate them with the stars", history: "every bash command ever run through codemode, whole, newest first", connectors: "adapters (services such as Slack, Notion, Gmail) and own tools in one list: an on/off switch each, and fields for the keys an adapter needs" };
+const VIEWS = { usage: "what ran: when, which commands, how long, what failed", snippets: "saved snippets with their scores; rate them with the stars", commands: "every command that was used, from bash and ts runs: runs, failures, last use, share of snippet runs; click one for the runs that used it", history: "every command ever run through codemode (bash and ts), whole, newest first", connectors: "adapters (services such as Slack, Notion, Gmail) and own tools in one list: an on/off switch each, and fields for the keys an adapter needs" };
 const [arg00, arg1] = (own.arg || "").split("|"), arg0 = arg00 === "tools" ? "connectors" : arg00;   // `tools` is the old name of the tab
-let view = VIEWS[arg0] ? arg0 : "usage", days = 30, heatOf = "", pick = arg1 || "", sortBy = "score", query = "", hq = arg0 === "history" ? arg1 || "" : "", hpage = 1, tq = arg0 === "connectors" ? arg1 || "" : "";
+let view = VIEWS[arg0] ? arg0 : "usage", days = 30, heatOf = "", pick = arg1 || "", sortBy = "score", query = "", hq = arg0 === "history" ? arg1 || "" : "", hpage = 1, cq = arg0 === "commands" ? arg1 || "" : "", clang = "all", csort = "runs", tq = arg0 === "connectors" ? arg1 || "" : "";
 
 for (const k in VIEWS) $("#nav").append(h("button", { className: "a", textContent: k, title: VIEWS[k], style: "min-height:44px;min-width:44px;padding:0 .9em", onclick: () => go(k) }));
-const go = (k, name) => { view = k; if (name !== undefined) pick = name; for (const b of $("#nav").children) b.style.opacity = b.textContent === k ? 1 : 0.55; const v = $("#view"); v.textContent = ""; ({ usage, snippets, history: histView, connectors })[k](v); };
+const go = (k, name) => { view = k; if (name !== undefined) pick = name; for (const b of $("#nav").children) b.style.opacity = b.textContent === k ? 1 : 0.55; const v = $("#view"); v.textContent = ""; ({ usage, snippets, history: histView, connectors, commands: cmdsView })[k](v); };
 own.on("show", () => go(view));
 
 const note = (t, bad) => h("div", { className: "kv", style: bad ? "color:var(--bad)" : "", textContent: t });
@@ -104,7 +105,7 @@ function usage(v) {
       h("div", { className: "kv", style: "margin:.3em 0 1em", textContent: "darker = more runs; the number at the end of a row is its exact total; busiest cell " + hm.max }));
 
     const two = h("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:1.2em;margin-bottom:1em" });
-    const cm = h("div", { className: "card" }, h("h4", { style: "margin:0 0 .4em", textContent: "Top commands in bash runs (click one for its heatmap)" }));
+    const cm = h("div", { className: "card" }, h("h4", { style: "margin:0 0 .4em", textContent: "Top commands in bash runs (click one for its heatmap)" }), h("button", { className: "a", textContent: "all commands", title: "Every command that was used, not only the top 15", style: "min-height:44px;min-width:44px;padding:0 .9em;margin-bottom:.4em", onclick: () => go("commands") }));
     const cmax = Math.max(1, ...tp.cmds.map((x) => x.n));
     for (const c of tp.cmds) cm.append(h("div", { style: "display:grid;grid-template-columns:8em 1fr;gap:.5em;cursor:pointer", title: "Heatmap of " + c.word, onclick: () => { heatOf = "cmd:" + c.word; go("usage"); } }, h("span", { textContent: short(c.word, 14) }), bar((c.n / cmax) * 100, "--start", c.n)));
     if (!tp.cmds.length) cm.append(note("no bash runs yet"));
@@ -207,6 +208,7 @@ function histRow(e, opened, toggle) {
       h("span", { className: "kv", textContent: stamp(e.ts) }),
       h("span", { style: `color:var(${ok ? "--ok" : "--bad"})`, textContent: e.exit == null ? (e.timed_out ? "timeout" : "exit ?") : "exit " + e.exit }),
       e.ms != null ? h("span", { className: "kv", textContent: e.ms + " ms" }) : null,
+      e.lang === "ts" ? h("span", { className: "pill", title: "A TypeScript run", textContent: "ts" }) : null,
       e.snippet ? h("span", { className: "pill", style: "color:var(--start)", textContent: e.snippet }) : null,
       e.partial ? h("span", { className: "pill", title: "From before the history file existed: only the first line was kept", textContent: "first line only" }) : null,
       h("span", { className: "kv", style: "word-break:break-all", textContent: e.cwd || "" })),
@@ -242,6 +244,54 @@ function histView(v) {
     }).catch((e) => { if (mine !== seq) return; list.textContent = ""; pager.textContent = ""; info.textContent = ""; list.append(note(e.message, 1)); });
   };
   let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { hq = q.value.trim(); hpage = 1; load(); }, 300); };
+  load();
+}
+
+// ---- commands: every command word of bash runs and every tool a ts run called, not only the top 15 ----
+// Text from `stats view=commands` (src/db.rs): a header "... : N commands in R runs ...", then one line per row: word, language, runs, failed, runs via a snippet, last use.
+function parseCommands(t) {
+  const lines = t.split("\n"), m = (lines[0] || "").match(/: (\d+) commands in (\d+) runs/);
+  if (!m) throw new Error("this codemode build does not know the commands view yet (restart the codemode server): " + short(t, 120));
+  const rows = lines.slice(1).map((l) => l.match(/^(\S+)\s+(bash|ts)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d{4}-\d\d-\d\d \d\d:\d\d)$/)).filter(Boolean).map((r) => ({ word: r[1], lang: r[2], runs: +r[3], fails: +r[4], snip: +r[5], last: r[6] }));
+  return { total: +m[1], runs: +m[2], rows };
+}
+const CSORTS = { runs: (a, b) => b.runs - a.runs || a.word.localeCompare(b.word), fails: (a, b) => b.fails - a.fails || b.runs - a.runs || a.word.localeCompare(b.word), last: (a, b) => b.last.localeCompare(a.last) || a.word.localeCompare(b.word), name: (a, b) => a.word.localeCompare(b.word) || a.lang.localeCompare(b.lang) };
+function cmdRow(r, max, onpick) {
+  const share = r.runs ? Math.round((100 * r.snip) / r.runs) : 0;
+  return h("button", { className: "a", dataset: { word: r.word, lang: r.lang }, title: `Open the ${r.runs} runs that used ${r.word} in the history`, style: `${TOUCH};width:100%;display:block;text-align:left;padding:.4em .6em;margin-bottom:.3em;color:inherit;cursor:pointer`, onclick: () => onpick(r) },
+    h("div", { style: "display:flex;flex-wrap:wrap;gap:.2em .6em;align-items:baseline" },
+      h("b", { style: "word-break:break-all", textContent: r.word }), h("span", { className: "pill", textContent: r.lang }),
+      h("span", { className: "kv", textContent: `${r.runs} runs` }),
+      h("span", { className: "kv", style: r.fails ? "color:var(--bad)" : "", textContent: `${r.fails} failed` }),
+      h("span", { className: "kv", title: `${r.snip} of ${r.runs} runs of ${r.word} were runs of a saved snippet`, textContent: `${share}% via snippet` }),
+      h("span", { className: "kv", textContent: "last " + r.last })),
+    bar((r.runs / max) * 100, r.fails ? "--busy" : "--start", r.runs, `${r.runs} runs, ${r.fails} failed`));
+}
+function cmdsView(v) {
+  const q = h("input", { type: "search", placeholder: "search a command: part of its name", value: cq, style: `margin:0;flex:1;min-width:0;${TOUCH}` });
+  const sel = h("select", { title: "How far back", style: TOUCH }, ...[7, 30, 90, 365].map((d) => h("option", { value: d, textContent: "last " + d + " days", selected: d === days })));
+  const lang = h("select", { title: "Which runs", style: TOUCH }, ...[["all", "bash and ts"], ["bash", "bash"], ["ts", "ts"]].map(([k, l]) => h("option", { value: k, textContent: l, selected: k === clang })));
+  const sort = h("select", { title: "Sort", style: TOUCH }, ...Object.keys(CSORTS).map((k) => h("option", { value: k, textContent: "sort: " + k, selected: k === csort })));
+  const info = h("div", { className: "kv", style: "margin:.4em 0", textContent: "…" }), list = h("div");
+  v.append(h("div", { style: "display:flex;gap:.5em;flex-wrap:wrap;margin-bottom:.4em" }, q, lang, sel, sort), h("div", { className: "kv", style: "margin-bottom:.4em", textContent: "bash: the first word of every command (also after |, ;, &&, $( ), and what xargs, env or timeout run; mx:server.tool is a tool called through mx). ts: tools.SERVER.TOOL, adapters.NAME, the program of Deno.Command. Click a row for the runs that used it." }), info, list);
+  let data = null, seq = 0;
+  const draw = () => {
+    if (!data) return;
+    list.textContent = "";
+    const words = q.value.toLowerCase().split(/\s+/).filter(Boolean), rows = data.rows.filter((r) => words.every((w) => r.word.toLowerCase().includes(w))).sort(CSORTS[csort]);
+    info.textContent = `${data.total} commands in ${data.runs} runs, last ${days} days${clang === "all" ? "" : ", " + clang + " only"}; ${rows.length} shown${words.length ? " for " + JSON.stringify(q.value.trim()) : ""}`;
+    if (!rows.length) { list.append(note(data.rows.length ? "no command matches" : "no commands in this period")); return; }
+    const max = Math.max(1, ...rows.map((r) => r.runs));
+    for (const r of rows) list.append(cmdRow(r, max, (x) => { hq = "cmd:" + x.word; hpage = 1; go("history"); }));
+  };
+  const load = () => {
+    const mine = ++seq; list.textContent = ""; info.textContent = "…";
+    call("stats", { view: "commands", days, ...(clang === "all" ? {} : { of: clang }) }).then((t) => { if (mine === seq) { data = parseCommands(t); draw(); } }).catch((e) => { if (mine !== seq) return; list.textContent = ""; info.textContent = ""; list.append(note(e.message, 1)); });
+  };
+  let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { cq = q.value.trim(); draw(); }, 150); };
+  sel.onchange = () => { days = +sel.value || days; load(); };
+  lang.onchange = () => { clang = lang.value || "all"; load(); };
+  sort.onchange = () => { csort = CSORTS[sort.value] ? sort.value : "runs"; draw(); };
   load();
 }
 
@@ -341,5 +391,5 @@ function connectors(v) {
   }
 }
 
-if (typeof __test !== "undefined") __test.CM = { go, parseHistory, stamp, histRow, toolRows, toolCard, keyBox, copyText, short };
+if (typeof __test !== "undefined") __test.CM = { go, parseCommands, cmdRow, parseHistory, stamp, histRow, toolRows, toolCard, keyBox, copyText, short };
 go(view);

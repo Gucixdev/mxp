@@ -37,7 +37,7 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn fnv(b: &[u8]) -> i64 {
+pub(crate) fn fnv(b: &[u8]) -> i64 {
     let mut h = 0xcbf29ce484222325u64;
     for x in b {
         h ^= *x as u64;
@@ -46,51 +46,219 @@ fn fnv(b: &[u8]) -> i64 {
     h as i64
 }
 
-/// First word of each command in a bash script: after `|`, `;`, `&&`, `||`, `$(`, backticks and newlines;
-/// skips VAR=x prefixes, comments and shell keywords. Approximate: it does not run a real parser.
-pub fn command_words(code: &str) -> Vec<String> {
-    const KW: &[&str] = &["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "{", "}", "!", "time", "select", "(", ")"];
-    let mut out = Vec::new();
-    let mut seg = String::new();
-    let flush = |seg: &mut String, out: &mut Vec<String>| {
-        for w in seg.split_whitespace() {
-            if w.contains('=') && !w.starts_with('=') && w.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') {
-                continue;
+/// Words that run the command after them (`xargs rg`, `timeout 5 fd`): both are recorded.
+const WRAPPERS: &[&str] = &["xargs", "env", "timeout", "nice", "nohup", "command", "exec", "sudo", "stdbuf", "ionice", "time"];
+/// Flags of a wrapper that take a value in the next word (`nice -n 5`, `xargs -I {}`).
+const FLAG_VALUE: &[&str] = &["-n", "-I", "-P", "-d", "-L", "-s", "-E", "-u", "-g", "-k", "-C"];
+const KW: &[&str] = &["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "{", "}", "!", "select", "(", ")"];
+
+/// Words of a segment, split on blanks outside quotes (the quote characters stay in the word).
+fn split_words(seg: &str) -> Vec<String> {
+    let (mut out, mut cur, mut q) = (Vec::new(), String::new(), None::<char>);
+    for c in seg.chars() {
+        match (q, c) {
+            (None, '\'' | '"') => {
+                q = Some(c);
+                cur.push(c);
             }
-            let w = w.trim_start_matches(['(', '{', '!']).trim_end_matches([')', '}']).trim_matches(['"', '\'']);
-            if w.is_empty() || KW.contains(&w) {
-                continue;
+            (Some(x), _) if x == c => {
+                q = None;
+                cur.push(c);
             }
-            if w.chars().all(|c| c.is_alphanumeric() || "._-/+:@".contains(c)) {
-                out.push(w.rsplit('/').next().unwrap_or(w).to_string());
+            (None, c) if c.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
             }
-            break;
+            _ => cur.push(c),
         }
-        seg.clear();
-    };
-    for line in code.lines() {
-        let line = line.trim_start();
-        if line.starts_with('#') {
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_assign(w: &str) -> bool {
+    w.contains('=') && !w.starts_with('=') && w.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_')
+}
+
+/// The command words of one segment (between `|`, `;`, `&&`, `$(` ...): the command and the wrappers in front of it.
+fn segment_words(seg: &str, out: &mut Vec<String>) {
+    let mut wrapped = false;
+    let (mut skip, mut timeout_left) = (false, false);
+    let toks = split_words(seg);
+    for (i, tok) in toks.iter().enumerate() {
+        if is_assign(tok) {
             continue;
         }
-        let mut chars = line.chars().peekable();
-        let (mut sq, mut dq) = (false, false);
-        while let Some(ch) = chars.next() {
+        let w = tok.trim_start_matches(['(', '{', '!']).trim_end_matches([')', '}']).trim_matches(['"', '\'']);
+        if std::mem::take(&mut skip) || w.is_empty() || KW.contains(&w) {
+            continue;
+        }
+        if wrapped {
+            if w.starts_with('-') {
+                skip = FLAG_VALUE.contains(&w);
+                continue;
+            }
+            if timeout_left && w.starts_with(|c: char| c.is_ascii_digit()) {
+                timeout_left = false;
+                continue;
+            }
+        }
+        let base = w.rsplit('/').next().unwrap_or(w);
+        let ok = !w.ends_with('/') && !base.starts_with('-') && !base.chars().all(|c| c.is_ascii_digit()) && !base.is_empty() && base.chars().all(|c| c.is_alphanumeric() || "._-+:@".contains(c));
+        if !ok {
+            return;
+        }
+        out.push(base.to_string());
+        if base == "mx" {
+            // `mx server.tool '{json}'`: the tool called is a word of its own, `mx:server.tool`
+            if let Some(t) = toks.get(i + 1).map(|t| t.trim_matches(['"', '\''])) {
+                if t.contains('.') && !t.starts_with('.') && !t.ends_with('.') && t.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) {
+                    out.push(format!("mx:{t}"));
+                }
+            }
+        }
+        if !WRAPPERS.contains(&base) {
+            return;
+        }
+        wrapped = true;
+        timeout_left = base == "timeout";
+    }
+}
+
+/// The delimiter of a heredoc that starts at `chars[i..]` (which begins with `<<`, not `<<<`): the word and whether `<<-` strips tabs.
+fn heredoc_start(chars: &[char], i: usize) -> Option<(String, bool, usize)> {
+    let mut j = i + 2;
+    let dash = chars.get(j) == Some(&'-');
+    if dash {
+        j += 1;
+    }
+    while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+        j += 1;
+    }
+    let q = chars.get(j).copied().filter(|c| *c == '\'' || *c == '"');
+    if q.is_some() {
+        j += 1;
+    }
+    let start = j;
+    while chars.get(j).is_some_and(|c| c.is_alphanumeric() || *c == '_') {
+        j += 1;
+    }
+    if j == start {
+        return None;
+    }
+    let word: String = chars[start..j].iter().collect();
+    if q.is_some() && chars.get(j) == q.as_ref() {
+        j += 1;
+    }
+    Some((word, dash, j))
+}
+
+/// First word of each command in a bash script, plus the command a wrapper runs (`xargs rg` gives xargs and rg): after `|`, `;`, `&&`,
+/// `||`, `$(`, `<(`, backticks and newlines; skips VAR=x prefixes, comments, heredoc bodies, the lines inside a quoted string that spans
+/// lines, and shell keywords. A continued line (`\` at the end) is one command. Approximate: it does not run a real parser.
+pub fn command_words(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seg = String::new();
+    let (mut sq, mut dq) = (false, false);
+    let mut heredoc: Option<(String, bool)> = None;
+    for line in code.lines() {
+        if let Some((d, tabs)) = &heredoc {
+            let l = if *tabs { line.trim_start_matches('\t') } else { line };
+            if l == d {
+                heredoc = None;
+            }
+            continue;
+        }
+        if !sq && !dq && seg.trim().is_empty() && line.trim_start().starts_with('#') {
+            continue;
+        }
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        let mut next_heredoc = None;
+        let mut continued = false;
+        while i < chars.len() {
+            let ch = chars[i];
+            i += 1;
+            let (n0, n1) = (chars.get(i).copied(), chars.get(i + 1).copied());
             match ch {
-                '\'' if !dq => sq = !sq,
-                '"' if !sq => dq = !dq,
-                '#' if !sq && !dq && seg.ends_with(' ') => break,
-                '&' if !sq && !dq && (seg.ends_with('>') || chars.peek() == Some(&'>')) => seg.push(ch), // 2>&1, &>
-                '|' | ';' | '`' | '&' if !sq && !dq => flush(&mut seg, &mut out),
-                '$' if !sq && chars.peek() == Some(&'(') => {
-                    chars.next();
-                    flush(&mut seg, &mut out);
+                '\\' if !sq && i == chars.len() => continued = true,
+                '\\' if !sq && i < chars.len() => {
+                    seg.push(ch);
+                    seg.push(chars[i]);
+                    i += 1;
+                }
+                '\'' if !dq => {
+                    sq = !sq;
+                    seg.push(ch);
+                }
+                '"' if !sq => {
+                    dq = !dq;
+                    seg.push(ch);
+                }
+                '#' if !sq && !dq && (seg.is_empty() || seg.ends_with(' ')) => break,
+                '<' if !sq && !dq && n0 == Some('<') && n1 == Some('<') => {
+                    seg.push_str("<<<"); // a here-string
+                    i += 2;
+                }
+                '<' if !sq && !dq && n0 == Some('<') => match heredoc_start(&chars, i - 1) {
+                    Some((w, dash, end)) => {
+                        next_heredoc = Some((w, dash));
+                        i = end;
+                    }
+                    None => seg.push(ch),
+                },
+                '<' | '>' if !sq && !dq && n0 == Some('(') => {
+                    i += 1;
+                    segment_words(&seg, &mut out);
+                    seg.clear();
+                }
+                '&' if !sq && !dq && (seg.ends_with('>') || n0 == Some('>')) => seg.push(ch), // 2>&1, &>
+                '|' | ';' | '`' | '&' if !sq && !dq => {
+                    segment_words(&seg, &mut out);
+                    seg.clear();
+                }
+                '$' if !sq && n0 == Some('(') => {
+                    i += 1;
+                    segment_words(&seg, &mut out);
+                    seg.clear();
                 }
                 _ => seg.push(ch),
             }
         }
-        flush(&mut seg, &mut out);
+        if sq || dq || continued {
+            seg.push(' ');
+        } else {
+            segment_words(&seg, &mut out);
+            seg.clear();
+        }
+        heredoc = next_heredoc;
     }
+    segment_words(&seg, &mut out);
+    out.truncate(40);
+    out
+}
+
+/// What a TypeScript run calls: `tools.SERVER.TOOL`, `adapters.NAME` (with `.fn` when one is called) and the program of `new Deno.Command("rg", ...)`.
+pub fn ts_words(code: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"\btools\.([A-Za-z_]\w*)\.([A-Za-z_]\w*)|\badapters\.([A-Za-z_]\w*)(?:\.([A-Za-z_]\w*))?|\bnew\s+Deno\.Command\(\s*[`'"]([^`'"\s]+)[`'"]"#).unwrap());
+    let mut out = Vec::new();
+    for c in re.captures_iter(code) {
+        if let (Some(a), Some(b)) = (c.get(1), c.get(2)) {
+            out.push(format!("tools.{}.{}", a.as_str(), b.as_str()));
+        } else if let Some(a) = c.get(3) {
+            out.push(match c.get(4) {
+                Some(f) => format!("adapters.{}.{}", a.as_str(), f.as_str()),
+                None => format!("adapters.{}", a.as_str()),
+            });
+        } else if let Some(p) = c.get(5) {
+            out.push(p.as_str().rsplit('/').next().unwrap_or("").to_string());
+        }
+    }
+    out.retain(|w| !w.is_empty());
     out.truncate(40);
     out
 }
@@ -140,7 +308,28 @@ impl Db {
                 c.execute_batch(&format!("ALTER TABLE snippets ADD COLUMN {col} INTEGER"))?;
             }
         }
-        Ok(Self { c: Mutex::new(c) })
+        // a run's normalized-command key (see hint.rs): old rows have none
+        if c.prepare("SELECT norm FROM runs LIMIT 0").is_err() {
+            c.execute_batch("ALTER TABLE runs ADD COLUMN norm INTEGER")?;
+        }
+        c.execute_batch("CREATE INDEX IF NOT EXISTS runs_norm ON runs(norm, ts)")?;
+        if c.prepare("SELECT norm FROM snippets LIMIT 0").is_err() {
+            c.execute_batch("ALTER TABLE snippets ADD COLUMN norm INTEGER")?;
+        }
+        let db = Self { c: Mutex::new(c) };
+        db.backfill_norm();
+        Ok(db)
+    }
+
+    /// Snippets saved before the hint existed have no `norm`: set it from their code (a few rows, once).
+    fn backfill_norm(&self) {
+        let c = self.c.lock().unwrap();
+        let Ok(mut st) = c.prepare("SELECT name,lang,code FROM snippets WHERE norm IS NULL") else { return };
+        let rows: Vec<(String, String, String)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(|r| r.flatten().collect()).unwrap_or_default();
+        drop(st);
+        for (n, l, code) in rows {
+            let _ = c.execute("UPDATE snippets SET norm=?2 WHERE name=?1", params![n, crate::hint::key(&l, &code)]);
+        }
     }
 
     pub fn get_snippet(&self, name: &str) -> Option<Snip> {
@@ -161,6 +350,7 @@ impl Db {
             return Err("lang must be bash or ts".into());
         }
         let h = fnv(code.as_bytes());
+        let norm = crate::hint::key(lang, code);
         let mut c = self.c.lock().unwrap();
         let tx = c.transaction().map_err(|e| e.to_string())?;
         let twin: Option<String> = tx.query_row("SELECT name FROM snippets WHERE hash=?1 AND name<>?2 AND deleted=0 LIMIT 1", params![h, name], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
@@ -168,7 +358,7 @@ impl Db {
         let t = now();
         let msg = match cur {
             None => {
-                tx.execute("INSERT INTO snippets(name,lang,code,about,tags,hash,version,created,updated) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7)", params![name, lang, code, about, tags, h, t]).map_err(|e| e.to_string())?;
+                tx.execute("INSERT INTO snippets(name,lang,code,about,tags,hash,version,created,updated,norm) VALUES(?1,?2,?3,?4,?5,?6,1,?7,?7,?8)", params![name, lang, code, about, tags, h, t, norm]).map_err(|e| e.to_string())?;
                 tx.execute("INSERT INTO snippet_versions VALUES(?1,1,?2,?3,?4)", params![name, lang, code, t]).map_err(|e| e.to_string())?;
                 format!("{name} v1")
             }
@@ -179,7 +369,7 @@ impl Db {
                 format!("{name} v{v} unchanged")
             }
             Some((_, v, _)) => {
-                tx.execute("UPDATE snippets SET lang=?2,code=?3,about=CASE WHEN ?4<>'' THEN ?4 ELSE about END,tags=CASE WHEN ?5<>'' THEN ?5 ELSE tags END,hash=?6,version=?7,updated=?8,deleted=0,streak=0 WHERE name=?1", params![name, lang, code, about, tags, h, v + 1, t]).map_err(|e| e.to_string())?;
+                tx.execute("UPDATE snippets SET lang=?2,code=?3,about=CASE WHEN ?4<>'' THEN ?4 ELSE about END,tags=CASE WHEN ?5<>'' THEN ?5 ELSE tags END,hash=?6,version=?7,updated=?8,deleted=0,streak=0,norm=?9 WHERE name=?1", params![name, lang, code, about, tags, h, v + 1, t, norm]).map_err(|e| e.to_string())?;
                 tx.execute("INSERT INTO snippet_versions VALUES(?1,?2,?3,?4,?5)", params![name, v + 1, lang, code, t]).map_err(|e| e.to_string())?;
                 format!("{name} v{} (v{v} kept in history)", v + 1)
             }
@@ -292,17 +482,33 @@ impl Db {
         let t = now();
         // masked first: the table is read by `stats` and by the import of old runs, and a pasted token must not be in it
         let first: String = crate::history::mask(code).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
-        let _ = tx.execute("INSERT INTO runs(ts,lang,snippet,ms,exit,ok,bytes,first) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![t, lang, snippet, ms as i64, exit, ok as i64, bytes as i64, first]);
+        // the key of the normalized command, only for runs of loose code: a run of a snippet is not a repeat to be saved
+        let norm = snippet.is_none().then(|| crate::hint::key(lang, code));
+        let _ = tx.execute("INSERT INTO runs(ts,lang,snippet,ms,exit,ok,bytes,first,norm) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)", params![t, lang, snippet, ms as i64, exit, ok as i64, bytes as i64, first, norm]);
         let id = tx.last_insert_rowid();
-        if lang == "bash" {
-            for w in command_words(code) {
-                let _ = tx.execute("INSERT INTO cmds(run,ts,word) VALUES(?1,?2,?3)", params![id, t, w]);
-            }
+        let words = if lang == "bash" { command_words(code) } else { ts_words(code) };
+        for w in words {
+            let _ = tx.execute("INSERT INTO cmds(run,ts,word) VALUES(?1,?2,?3)", params![id, t, w]);
         }
         if let Some(n) = snippet {
             let _ = tx.execute("UPDATE snippets SET runs=runs+1, fails=fails+?2, streak=CASE WHEN ?2=1 THEN streak+1 ELSE 0 END, last_run=?3 WHERE name=?1", params![n, (!ok) as i64, t]);
         }
         let _ = tx.commit();
+    }
+
+    /// For the hint of `run`: a saved snippet of this language that is the same normalized command (`norm`) or whose code the run starts
+    /// with (equal or longer, at least 10 characters; the same command first, then the longest), how many runs of loose code with the same key `norm` since `since`, and whether a snippet is already called `name`.
+    /// One statement; the count uses the index on `runs(norm, ts)`.
+    pub fn seen(&self, lang: &str, code: &str, norm: i64, name: &str, since: i64) -> (Option<String>, i64, bool) {
+        let c = self.c.lock().unwrap();
+        c.query_row(
+            "SELECT (SELECT name FROM snippets WHERE deleted=0 AND lang=?1 AND (norm=?3 OR (length(code)>=10 AND instr(?2,code)=1)) ORDER BY (norm=?3) DESC, length(code) DESC LIMIT 1),\
+                    (SELECT COUNT(*) FROM runs WHERE norm=?3 AND ts>=?4 AND snippet IS NULL),\
+                    EXISTS(SELECT 1 FROM snippets WHERE name=?5)",
+            params![lang, code, norm, since, name],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
+        )
+        .unwrap_or((None, 0, false))
     }
 
     /// Every bash run in the table, oldest first. Only the first 60 characters of the code were ever stored (`first`).
@@ -313,7 +519,8 @@ impl Db {
         rows.map(|r| r.flatten().collect()).unwrap_or_default()
     }
 
-    pub fn stats(&self, view: &str, days: i64, of: Option<&str>) -> Result<String, String> {
+    /// `top` limits the `commands` view to the N most used (default: all).
+    pub fn stats(&self, view: &str, days: i64, of: Option<&str>, top: Option<i64>) -> Result<String, String> {
         let c = self.c.lock().unwrap();
         let since = now() - days * 86400;
         let e = |x: rusqlite::Error| x.to_string();
@@ -374,13 +581,43 @@ impl Db {
                 }
                 Ok(s)
             }
+            "commands" => {
+                // one row per command word and language, from `cmds`: runs that used it (once per run), failed runs, runs of a saved snippet, last use.
+                // `of` = bash | ts | all (default). ts words are what the script calls: tools.SERVER.TOOL, adapters.NAME.fn, the program of Deno.Command.
+                let lang = match of {
+                    None | Some("all") => "all",
+                    Some(l @ ("bash" | "ts")) => l,
+                    Some(o) => return Err(format!("of: bash, ts or all for the commands view, not {o:?}")),
+                };
+                let (rows_n, runs): (i64, i64) = c.query_row("SELECT COUNT(DISTINCT c.word||' '||r.lang), COUNT(DISTINCT c.run) FROM cmds c JOIN runs r ON r.id=c.run WHERE c.ts>=?1 AND (?2='all' OR r.lang=?2)", params![since, lang], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+                let n = top.map(|t| t.clamp(1, 100_000)).unwrap_or(-1);
+                let mut st = c.prepare("SELECT d.word,r.lang,COUNT(*),SUM(1-r.ok),SUM(r.snippet IS NOT NULL),strftime('%Y-%m-%d %H:%M',MAX(r.ts),'unixepoch','localtime') FROM (SELECT DISTINCT word,run FROM cmds WHERE ts>=?1) d JOIN runs r ON r.id=d.run WHERE (?2='all' OR r.lang=?2) GROUP BY d.word,r.lang ORDER BY 3 DESC,1,2 LIMIT ?3").map_err(e)?;
+                let rows: Vec<String> = st.query_map(params![since, lang, n], |r| Ok(format!("{:<28} {:<4} {:>5} {:>5} {:>5}  {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, String>(5)?))).map_err(e)?.flatten().collect();
+                let cut = if n >= 0 && n < rows_n { format!("; top {n} of {rows_n}") } else { String::new() };
+                Ok(format!("commands in {} runs, last {days} days: {rows_n} commands in {runs} runs{cut}; columns: language, runs, failed, via snippet, last use\n{}", if lang == "all" { "bash and ts" } else { lang }, rows.join("\n")))
+            }
+            "summary" => {
+                let n: i64 = c.query_row("SELECT COUNT(*) FROM snippets WHERE deleted=0", [], |r| r.get(0)).map_err(e)?;
+                let by: (i64, i64) = c.query_row("SELECT COALESCE(SUM(lang='bash'),0),COALESCE(SUM(lang='ts'),0) FROM snippets WHERE deleted=0", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+                let mut st = c.prepare("SELECT name||' '||runs FROM snippets WHERE deleted=0 AND runs>0 ORDER BY runs DESC, name LIMIT 5").map_err(e)?;
+                let used = st.query_map([], |r| r.get::<_, String>(0)).map_err(e)?.flatten().collect::<Vec<_>>().join(", ");
+                let (all, bash, fails): (i64, i64, i64) = c.query_row("SELECT COUNT(*),COALESCE(SUM(lang='bash'),0),COALESCE(SUM(1-ok),0) FROM runs WHERE ts>=?1", [since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(e)?;
+                let words: i64 = c.query_row("SELECT COUNT(DISTINCT word) FROM cmds WHERE ts>=?1", [since], |r| r.get(0)).map_err(e)?;
+                Ok(format!(
+                    "snippets: {n} saved (bash {}, ts {}){}\nruns, last {days} days: {all} (bash {bash}, ts {}), {fails} failed\ncommands: {words} different in bash and ts runs; view=commands lists them all",
+                    by.0,
+                    by.1,
+                    if used.is_empty() { String::new() } else { format!(", most used: {used}") },
+                    all - bash
+                ))
+            }
             "recent" | "fails" => {
                 let cond = if view == "fails" { "AND ok=0" } else { "" };
                 let mut st = c.prepare(&format!("SELECT strftime('%m-%d %H:%M',ts,'unixepoch','localtime'),lang,ms,exit,COALESCE(snippet,first) FROM runs WHERE ts>=?1 {cond} ORDER BY ts DESC, id DESC LIMIT 15")).map_err(e)?;
                 let v: Vec<String> = st.query_map([since], |r| Ok(format!("{}  {:<4} {:>7} ms  exit {:<4} {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?.map(|x| x.to_string()).unwrap_or("-".into()), r.get::<_, String>(4)?))).map_err(e)?.flatten().collect();
                 Ok(if v.is_empty() { "no runs".into() } else { v.join("\n") })
             }
-            x => Err(format!("view: heatmap | top | recent | fails, not {x:?}")),
+            x => Err(format!("view: heatmap | top | commands | summary | recent | fails, not {x:?}")),
         }
     }
 }
@@ -392,9 +629,90 @@ mod tests {
     #[test]
     fn words() {
         assert_eq!(command_words("ls -la | grep foo && echo $(date)\n# comment\nFOO=1 git status; if true; then cargo build; fi"), ["ls", "grep", "echo", "date", "git", "true", "cargo"]);
-        assert_eq!(command_words("/usr/bin/env python3 x.py"), ["env"]);
+        assert_eq!(command_words("/usr/bin/env python3 x.py"), ["env", "python3"], "a wrapper and what it runs");
         assert_eq!(command_words("echo 'a | b'"), ["echo"]);
         assert_eq!(command_words("git status >/dev/null 2>&1; make &> log & echo done"), ["git", "make", "echo"]);
+    }
+
+    #[test]
+    fn words_skip_heredoc_bodies_and_multiline_quotes() {
+        assert_eq!(command_words("python3 - <<'E'\nimport os\nlet x = 1\nE\nrg foo"), ["python3", "rg"]);
+        assert_eq!(command_words("cat <<-EOF > f\n\tpub fn x() {}\n\tEOF\nfd x"), ["cat", "fd"]);
+        assert_eq!(command_words("git commit -m \"fix\nrg inside the message\nmore\"\nfd x"), ["git", "fd"]);
+        assert_eq!(command_words("echo 'a\n# not a comment\nsd x y'\njq ."), ["echo", "jq"]);
+        assert_eq!(command_words("cat <<< 'a b'\nrg x"), ["cat", "rg"], "a here-string is not a heredoc");
+    }
+
+    #[test]
+    fn words_see_through_wrappers_and_substitutions() {
+        assert_eq!(command_words("git ls-files | xargs rg -n foo"), ["git", "xargs", "rg"]);
+        assert_eq!(command_words("timeout 5 fd x; nice -n 5 sd a b; env A=1 B=\"x y\" jq ."), ["timeout", "fd", "nice", "sd", "env", "jq"]);
+        assert_eq!(command_words("diff <(rg a f) <(rg b f)"), ["diff", "rg", "rg"]);
+        assert_eq!(command_words("~/.claude/skills/x/publish-check -H ."), ["publish-check"]);
+        assert_eq!(command_words("\"$HOME/bin/ast-grep\" run -p x; $cmd y"), ["ast-grep"]);
+        assert_eq!(command_words("FOO=\"a b\" rg x"), ["rg"]);
+        assert_eq!(command_words("rg -n \\\n  --glob '!x' foo \\\n  src\nfd y"), ["rg", "fd"], "a continued line is one command, its flags are not commands");
+    }
+
+    #[test]
+    fn the_commands_view_lists_every_word_with_runs_fails_and_snippet_share() {
+        let d = Db::open(Path::new(":memory:")).unwrap();
+        d.save_snippet("rgq", "bash", "rg -n \"$1\"", "", "").unwrap();
+        d.record_run("bash", "rg foo src | head -3", None, 3, Some(0), true, 0);
+        d.record_run("bash", "rg bar; rg baz", None, 3, Some(1), false, 0);
+        d.record_run("bash", "rg -n \"$1\"", Some("rgq"), 3, Some(0), true, 0);
+        d.record_run("ts", "console.log(1)", None, 1, Some(0), true, 1);
+        for i in 0..20 {
+            d.record_run("bash", &format!("tool{i:02} x"), None, 1, Some(0), true, 0);
+        }
+        let all = d.stats("commands", 30, None, None).unwrap();
+        let rows: Vec<&str> = all.lines().skip(1).collect();
+        assert_eq!(rows.len(), 22, "rg, head and 20 others, no cut at 15: {all}");
+        let rg: Vec<&str> = rows[0].split_whitespace().collect();
+        assert_eq!(&rg[..5], ["rg", "bash", "3", "1", "1"], "runs (rg twice in one run counts once), fails, runs by snippet: {all}");
+        assert!(all.lines().next().unwrap().contains("22 commands in 23 runs"), "{all}");
+        let few = d.stats("commands", 30, None, Some(3)).unwrap();
+        assert_eq!(few.lines().count(), 4, "{few}");
+        assert!(few.lines().next().unwrap().contains("top 3 of 22"), "{few}");
+        let top = d.stats("top", 30, None, None).unwrap();
+        let cmds = top.split("commands in bash runs (uses):\n").nth(1).unwrap().split("slowest runs:").next().unwrap();
+        assert_eq!(cmds.lines().count(), 15, "the old top view keeps its cut: {top}");
+        assert!(d.stats("commands", 30, Some("perl"), None).is_err());
+    }
+
+    #[test]
+    fn ts_runs_list_what_the_script_called_beside_the_bash_words() {
+        let d = Db::open(Path::new(":memory:")).unwrap();
+        d.record_run("ts", "const r = await tools.mem0.search({q: 'x'}); await adapters.slack.post(1); await adapters.list(); new Deno.Command(\"/usr/bin/rg\", {args: []}).output()", None, 4, Some(0), true, 0);
+        d.record_run("ts", "await tools.mem0.search({}); await tools.own.job({})", None, 4, Some(1), false, 0);
+        d.record_run("bash", "rg -n x | mx forge.repo '{\"action\":\"log\"}'", None, 4, Some(0), true, 0);
+        let ts = d.stats("commands", 30, Some("ts"), None).unwrap();
+        let row = |s: &str, w: &str, l: &str| s.lines().skip(1).find(|r| r.split_whitespace().take(2).collect::<Vec<_>>() == [w, l]).map(|r| r.split_whitespace().skip(2).take(3).collect::<Vec<_>>().join(" "));
+        assert_eq!(row(&ts, "tools.mem0.search", "ts").as_deref(), Some("2 1 0"), "{ts}");
+        assert_eq!(row(&ts, "adapters.slack.post", "ts").as_deref(), Some("1 0 0"), "{ts}");
+        assert!(row(&ts, "adapters.list", "ts").is_some() && row(&ts, "tools.own.job", "ts").is_some() && row(&ts, "rg", "ts").is_some(), "{ts}");
+        assert!(row(&ts, "rg", "bash").is_none(), "ts only: {ts}");
+        let all = d.stats("commands", 30, None, None).unwrap();
+        assert!(row(&all, "rg", "bash").is_some() && row(&all, "rg", "ts").is_some() && row(&all, "mx:forge.repo", "bash").is_some() && row(&all, "mx", "bash").is_some(), "the same word in two languages is two rows: {all}");
+        assert_eq!(ts_words("tools.a.b(); tools.a.b(); x.tools.c"), ["tools.a.b", "tools.a.b"]);
+    }
+
+    #[test]
+    fn the_summary_view_names_the_snippets_and_the_most_used() {
+        let d = Db::open(Path::new(":memory:")).unwrap();
+        assert!(d.stats("summary", 30, None, None).unwrap().starts_with("snippets: 0 saved (bash 0, ts 0)"));
+        for n in ["a", "b", "c", "d", "e", "f"] {
+            d.save_snippet(n, "bash", &format!("echo {n}"), "", "").unwrap();
+        }
+        d.save_snippet("g", "ts", "console.log('g')", "", "").unwrap();
+        for (n, k) in [("c", 4), ("a", 2), ("f", 3), ("g", 1), ("b", 5), ("d", 1)] {
+            for _ in 0..k {
+                d.record_run("bash", &format!("echo {n}"), Some(n), 1, Some(0), true, 0);
+            }
+        }
+        let s = d.stats("summary", 30, None, None).unwrap();
+        assert!(s.lines().next().unwrap().starts_with("snippets: 7 saved (bash 6, ts 1), most used: b 5, c 4, f 3, a 2, d 1"), "5 names, ties by name: {s}");
+        assert!(s.lines().count() <= 3, "{s}");
     }
 
     #[test]
@@ -420,13 +738,23 @@ mod tests {
         }
         assert!(d.list_snippets(None).contains("WARNING"));
         assert!(d.list_snippets(Some("biggest")).contains("ls-big"));
-        let h = d.stats("heatmap", 30, Some("cmd:ls")).unwrap();
+        let h = d.stats("heatmap", 30, Some("cmd:ls"), None).unwrap();
         assert!(h.contains("3 uses"), "{h}");
-        assert!(d.stats("top", 30, None).unwrap().contains("ls"));
+        assert!(d.stats("top", 30, None, None).unwrap().contains("ls"));
         d.record_run("ts", "console.log(1)", None, 1, Some(0), true, 1);
         let old = d.old_bash_runs();
         assert_eq!((old.len(), old[0].snippet.as_deref(), old[0].exit), (3, Some("ls-big"), Some(1)), "bash runs only");
         assert!(d.delete_snippet("ls-big").is_ok() && d.get_snippet("ls-big").is_none());
+    }
+
+    #[test]
+    fn snippets_saved_before_the_hint_get_their_key() {
+        let d = Db::open(Path::new(":memory:")).unwrap();
+        d.save_snippet("old", "bash", "rg -n \"x\" /a 1", "", "").unwrap();
+        d.c.lock().unwrap().execute("UPDATE snippets SET norm=NULL", []).unwrap();
+        assert_eq!(d.seen("bash", "rg -n \"y\" /b 2", crate::hint::key("bash", "rg -n \"y\" /b 2"), "n", 0).0, None);
+        d.backfill_norm();
+        assert_eq!(d.seen("bash", "rg -n \"y\" /b 2", crate::hint::key("bash", "rg -n \"y\" /b 2"), "n", 0).0.as_deref(), Some("old"));
     }
 
     #[test]
