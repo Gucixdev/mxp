@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mxp-core", "crates/adapters/MAIN/codemode", "crates/adapters/MAIN/graphify", "crates/adapters/MAIN/mem0", "crates/adapters/MAIN/external", "crates/adapters/MAIN/llmwiki", "crates/adapters/MAIN/bstruct", "crates/adapters/gitlab", "crates/adapters/dcc"]
+members = ["crates/mxp-core", "crates/adapters/MAIN/codemode", "crates/adapters/MAIN/graphify", "crates/adapters/MAIN/mem0", "crates/adapters/MAIN/external", "crates/adapters/MAIN/llmwiki", "crates/adapters/MAIN/bstruct", "crates/adapters/MAIN/gitforge", "crates/adapters/apps/dcc"]
 
 [workspace.package]
 version = "0.0.1"

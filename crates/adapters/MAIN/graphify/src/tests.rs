@@ -319,6 +319,29 @@ fn a_removed_project_leaves_the_list_and_its_index_is_kept() {
 }
 
 #[test]
+fn an_old_shard_without_the_secrets_table_is_listed_with_zero_not_aborting_the_process() {
+    let root = project("oldshard-zq", &[("a.py", "def f():\n    return 1\n")]);
+    let db = store::shard_path(&root);
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch("DROP TABLE secrets").unwrap();
+    drop(c);
+    let out = crate::tools::t_projects().unwrap();
+    let row: Vec<&str> = out.lines().find(|l| l.starts_with(root.to_string_lossy().as_ref())).expect("the old shard is listed").split('\t').collect();
+    assert_eq!(row[8], "0", "secrets column of a shard that has no such table: {row:?}");
+}
+
+#[test]
+fn a_shard_that_is_not_a_database_does_not_fail_the_list_and_the_other_projects_still_answer() {
+    let good = project("goodshard-zq", &[("a.py", "def f():\n    return 1\n")]);
+    let bad = project("garbageshard-zq", &[("a.py", "def g():\n    return 2\n")]);
+    std::fs::write(store::shard_path(&bad), "this is not a sqlite file".repeat(200)).unwrap();
+    let out = crate::tools::t_projects().expect("one broken shard must not fail the whole list");
+    let row = |r: &std::path::Path| out.lines().find(|l| l.starts_with(r.to_string_lossy().as_ref())).map(|l| l.split('\t').map(String::from).collect::<Vec<_>>());
+    assert!(row(&good).is_some_and(|c| c[1] != "0"), "the good project keeps its counts");
+    assert!(row(&bad).is_none(), "a file with no readable root cannot be listed, and it is not an error");
+}
+
+#[test]
 fn projects_rows_keep_the_root_first_and_add_counts_after_the_old_columns() {
     let d = demo();
     let out = crate::tools::t_projects().unwrap();

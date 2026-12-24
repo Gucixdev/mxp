@@ -54,8 +54,9 @@ pub(crate) fn rows(c: &Connection, sql: &str, p: &[&dyn ToSql]) -> Result<Vec<Ve
     Ok(out)
 }
 
-pub(crate) fn one<T: rusqlite::types::FromSql>(c: &Connection, sql: &str) -> T {
-    c.query_row(sql, [], |r| r.get(0)).unwrap_or_else(|_| panic!("query: {sql}"))
+/// A count that cannot be read (a shard from an older schema lacks a table) is 0: the process is built with panic=abort, so a panic here kills it.
+pub(crate) fn one<T: rusqlite::types::FromSql + Default>(c: &Connection, sql: &str) -> T {
+    c.query_row(sql, [], |r| r.get(0)).unwrap_or_default()
 }
 
 pub struct Shard {
@@ -164,7 +165,18 @@ pub fn t_index(path: &str, force: bool) -> Result<String> {
 pub fn t_projects() -> Result<String> {
     let mut s = String::from("root\tfiles\tnodes\tedges\tindexed\tn\tname\tsymbols\tsecrets\tat\tbytes\tcommit\n");
     for (i, p) in store::projects().into_iter().enumerate() {
-        let c = store::open_ro(&p.db)?;
+        // A shard that vanished between the listing and the open is skipped; one that cannot be read is listed and marked, so a single
+        // bad file never fails the whole list (the widget calls this on every click).
+        let c = match store::open_ro(&p.db) {
+            Ok(c) if c.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).is_ok() => c,
+            _ => {
+                if p.db.exists() {
+                    let name = p.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    s += &format!("{}\t0\t0\t0\t0s ago\t{}\t{name} (unreadable)\t0\t0\t0\t0\t\n", p.root.display(), i + 1);
+                }
+                continue;
+            }
+        };
         let meta = |k: &str| c.query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get::<_, String>(0)).ok();
         let at: i64 = meta("indexed_at").and_then(|v| v.parse().ok()).unwrap_or(0);
         let bytes: u64 = ["", "-wal", "-shm"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", p.db.display())).ok()).map(|m| m.len()).sum();
