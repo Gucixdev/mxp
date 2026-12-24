@@ -1,0 +1,31 @@
+{
+  "id": "outlook",
+  "about": "Outlook mail through Microsoft Graph: search, read, draft, send.",
+  "kind": "mail",
+  "base": "https://graph.microsoft.com/v1.0/me",
+  "auth": {
+    "t": "oauth",
+    "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    "access_env": "MS_ACCESS_TOKEN",
+    "client_id_env": "MS_CLIENT_ID",
+    "client_secret_env": "MS_CLIENT_SECRET",
+    "refresh_env": "MS_REFRESH_TOKEN",
+    "scope": "Mail.ReadWrite Mail.Send offline_access"
+  },
+  "headers": {
+    "Prefer": "outlook.body-content-type=\"text\""
+  },
+  "guard": true,
+  "hosts": [
+    "graph.microsoft.com",
+    "login.microsoftonline.com"
+  ],
+  "writes": [
+    "draft",
+    "send"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://learn.microsoft.com/legal/microsoft-graph/"
+  }
+}

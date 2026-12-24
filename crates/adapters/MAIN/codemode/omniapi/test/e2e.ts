@@ -1,11 +1,12 @@
 // End to end: the freshly built codemode binary as an MCP stdio server, a real bubblewrap sandbox, the bridge, the host
-// side (omni.rs) and curl, against the Deno fake server. Never the live daemon, never a real service.
+// side (omni.rs, adapters.rs) and curl, against the Deno fake server. Never the live daemon, never a real service.
 //   deno run --allow-all omniapi/test/e2e.ts target-omni/release/codemode
 import { startFake } from "./fake.ts";
 import { eq, ok, KEY } from "./t.ts";
 
 const bin = Deno.args[0] ?? "target-omni/release/codemode";
 const GROQ = KEY("groq"), HCL = KEY("hcloud"), GTOK = KEY("gmail");
+const ddgPage = await Deno.readTextFile(new URL("../../adapters/ddg/fixture.html", import.meta.url));
 const home = await Deno.makeTempDir({ prefix: "omni-e2e-" });
 const work = await Deno.makeTempDir({ prefix: "omni-e2e-cwd-" });
 await Deno.writeTextFile(`${home}/.secrets`, `export HCLOUD_TOKEN='${HCL}'\n`, { mode: 0o600 });
@@ -13,11 +14,14 @@ await Deno.writeTextFile(`${home}/.secrets`, `export HCLOUD_TOKEN='${HCL}'\n`, {
 const f = startFake({
   groq: (h) => h.path === "/models" ? { json: { data: [{ id: "llama-3.3-70b-versatile" }] } } : { json: { choices: [{ message: { content: "pong" }, finish_reason: "stop" }], usage: { total_tokens: 3 } } },
   gmail: (h) => h.path === "/messages" ? { json: { messages: [{ id: "m1" }] } } : { json: { payload: { headers: [{ name: "From", value: "a@example.test" }, { name: "Subject", value: "hello" }, { name: "Date", value: "Mon" }] } } },
-  hetzner: (h) => h.method === "GET" ? { json: { servers: [{ id: 1, name: "a", status: "running" }] } } : { json: { ok: true } },
+  hetzner: (h) => h.method === "GET" ? { json: { servers: [{ id: 1, name: "a", status: "running" }], meta: { pagination: { next_page: null } } } } : { json: { ok: true } },
+  ddg: () => ({ text: ddgPage }),
+  searxng: () => ({ json: { results: [{ title: "SX", url: "https://sx.test/?utm_source=a", content: "c" }] } }),
+  license: (h) => h.path === "/text/MIT.txt" ? { text: "MIT License\n\nCopyright (c) <year> <copyright holders>\n" } : { status: 404, text: "no" },
 });
 
 const env: Record<string, string> = {
-  PATH: Deno.env.get("PATH") ?? "", HOME: home, GOOGLE_ACCESS_TOKEN: GTOK, OMNIAPI_FAKE: f.url, GROQ_API_KEY: GROQ,
+  PATH: Deno.env.get("PATH") ?? "", HOME: home, GOOGLE_ACCESS_TOKEN: GTOK, OMNIAPI_FAKE: f.url, GROQ_API_KEY: GROQ, SEARXNG_URL: "http://searx.example.test",
   OMNIAPI_PROVIDERS: `${home}/none.json`, MXP_TOOLS_DIR: `${home}/tools`,
 };
 const child = new Deno.Command(bin, { env, clearEnv: true, stdin: "piped", stdout: "piped", stderr: "null" }).spawn();
@@ -74,7 +78,7 @@ await t("the script cannot read a key: no env, ~/.secrets is masked, the key fil
 });
 
 await t("a key that only the file has (HCLOUD_TOKEN) is used on the host and scrubbed from a fake error echo", async () => {
-  const r = await run(`const s = await omni.hosting.servers({ provider: "hetzner" }); console.log(JSON.stringify(s));`);
+  const r = await run(`const s = await adapters.hetzner.servers(); console.log(JSON.stringify(s));`);
   ok(r.text.includes('"name":"a"'), r.text);
   eq(f.sent("hetzner", "GET")[0].headers.get("authorization"), "Bearer " + HCL);
   ok(!r.text.includes(HCL));
@@ -82,14 +86,14 @@ await t("a key that only the file has (HCLOUD_TOKEN) is used on the host and scr
 
 await t("create and delete are dry-run plans without confirm: nothing reaches the fake", async () => {
   const before = f.log.length;
-  const r = await run(`console.log(JSON.stringify([await omni.hosting.create({ provider: "hetzner", name: "n", plan: "cx22", region: "fsn1", image: "debian-12" }), await omni.api({ service: "hetzner", method: "DELETE", path: "/servers/1" })]));`);
+  const r = await run(`console.log(JSON.stringify([await adapters.hosting.create({ provider: "hetzner", name: "n", plan: "cx22", region: "fsn1", image: "debian-12" }), await adapters.hetzner.remove({ id: "1" })]));`);
   ok(r.text.includes('"dry_run":true'), r.text);
   eq(f.log.length, before, "no request");
 });
 
 await t("the host refuses a write without confirm even when the library is bypassed", async () => {
   const before = f.log.length;
-  const r = await run(`try { await __mx({ op: "omni.http", req: { provider: "hetzner", method: "DELETE", path: "/servers/1" } }); console.log("sent"); } catch (e) { console.log("refused: " + e.message); }`);
+  const r = await run(`try { await __mx({ op: "omni.http", req: { adapter: "hetzner", method: "DELETE", path: "/servers/1" } }); console.log("sent"); } catch (e) { console.log("refused: " + e.message); }`);
   ok(r.text.includes("refused") && r.text.includes("confirm"), r.text);
   eq(f.log.length, before);
 });
@@ -100,8 +104,60 @@ await t("a bad path is refused on the host", async () => {
 });
 
 await t("a script that does not mention omni makes no bridge and no library", async () => {
-  const r = await run(`console.log(typeof (globalThis as any)["om" + "ni"])`);
-  ok(r.text.includes("undefined"), r.text);
+  const r = await run(`console.log(typeof (globalThis as any)["om" + "ni"] + "," + typeof (globalThis as any)["adap" + "ters"])`);
+  ok(r.text.includes("undefined,undefined"), r.text);
+});
+
+// ---- adapters ----
+await t("lazy loading: a script that names gmail gets the gmail folder and no other adapter", async () => {
+  const r = await run(`const d = new URL("./adapters/", import.meta.url); const names = [...Deno.readDirSync(d)].map((e) => e.name).sort(); console.log("files:" + names.join(",")); await adapters.gmail.search({ limit: 1 });`);
+  ok(r.text.includes("files:core.ts,gmail,list.ts,mod.ts"), r.text);
+  const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
+  ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
+  const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
+  ok(dyn.text.includes("count:20") && dyn.text.includes("function"), dyn.text);
+});
+
+await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
+  const r = await run(`try { adapters.nosuch.x(); } catch (e) { console.log("err: " + e.message); }`);
+  ok(r.text.includes("no adapter nosuch") && r.text.includes("adapters.list()"), r.text);
+});
+
+await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
+  const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
+  ok(r.text.includes('"n":16') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
+  ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
+});
+
+await t("an adapter write is a plan without confirm and the host refuses it again when the library is bypassed", async () => {
+  const before = f.log.length;
+  const r = await run(`console.log(JSON.stringify(await adapters.gmail.send({ to: "a@example.test", subject: "s", body: "b" })));
+    try { await __mx({ op: "omni.http", req: { adapter: "gmail", method: "POST", path: "/messages/send", json: { raw: "x" } } }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }
+    try { await __mx({ op: "omni.http", req: { adapter: "ddg", path: "/html/", headers: { host: "evil.test" } } }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }`);
+  ok(r.text.includes('"dry_run":true') && r.text.includes("refused: gmail: POST /messages/send changes something") && r.text.includes("refused: ") && !r.text.includes("WENT-OUT"), r.text);
+  eq(f.log.length, before, "nothing reached the fake");
+});
+
+await t("websearch: ddg through the host, failover to searxng when ddg has no page, next line points at mediactx.read", async () => {
+  const r = await run(`const a = await adapters.websearch.search({ query: "rust async", n: 2 }); console.log(JSON.stringify({ b: a.backend, urls: a.results.map((x) => x.url), next: a.next, tried: a.tried }));`);
+  ok(r.text.includes('"b":"ddg"') && r.text.includes("https://tokio.rs/tokio/tutorial?page=2") && r.text.includes('"next":"next: mediactx.read {'), r.text);
+  const h = f.sent("ddg").at(-1)!;
+  eq([h.path, h.query.get("q")], ["/html/", "rust async"]);
+  ok(!r.text.includes("utm_source") && !r.text.includes("fbclid"), "tracking parameters are gone");
+  const s = await run(`const a = await adapters.websearch.search({ query: "x", backend: "searxng" }); console.log(JSON.stringify(a.results));`);
+  ok(s.text.includes('"url":"https://sx.test/"'), s.text);
+  const b = await run(`const a = await adapters.websearch.backends(); console.log(JSON.stringify(a.map((x) => [x.name, x.configured])));`);
+  ok(b.text.includes('[["ddg",true],["searxng",true],["brave",false]]'), b.text);
+});
+
+await t("license: lookup and compatibility run offline, the text comes through the host with holder and year", async () => {
+  const before = f.log.length;
+  const r = await run(`console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT")); console.log(JSON.stringify(adapters.license.fits("Apache-2.0")));`);
+  ok(r.text.includes("GPL-3.0-only (strong-copyleft): no") && r.text.includes('"GPL-2.0-only":"no"'), r.text);
+  eq(f.log.length, before, "no request for a lookup");
+  const t = await run(`console.log(await adapters.license.ask("MIT text", { holder: "Ada", year: 2026 }));`);
+  ok(t.text.includes("Copyright (c) 2026 Ada"), t.text);
 });
 
 // own-tool wrappers: saved into a temporary store (MXP_TOOLS_DIR), never the live one; save runs a test first
@@ -128,11 +184,17 @@ await t("omni_mail_search reads gmail through the oauth token that only the host
   eq(f.sent("gmail")[0].headers.get("authorization"), "Bearer " + GTOK);
 });
 
-// cold start: one omniapi call per run, a fresh sandbox and a fresh deno each time
-const times: number[] = [];
-for (let i = 0; i < 7; i++) times.push((await run(`await omni.llm.ask({ prompt: "ping", model: "groq" });`)).ms);
-times.sort((a, b) => a - b);
-console.log(`cold start of one omniapi call through codemode.run: min ${times[0].toFixed(0)} ms, median ${times[3].toFixed(0)} ms, max ${times[6].toFixed(0)} ms (7 runs)`);
+// cold start: one call per run, a fresh sandbox and a fresh deno each time
+async function cold(label: string, code: string) {
+  const times: number[] = [];
+  for (let i = 0; i < 7; i++) times.push((await run(code)).ms);
+  times.sort((a, b) => a - b);
+  console.log(`cold start of ${label} through codemode.run: min ${times[0].toFixed(0)} ms, median ${times[3].toFixed(0)} ms, max ${times[6].toFixed(0)} ms (7 runs)`);
+}
+await cold("one omniapi call", `await omni.llm.ask({ prompt: "ping", model: "groq" });`);
+await cold("one adapter call (hetzner, HTTP through the host)", `await adapters.hetzner.servers();`);
+await cold("one adapter call (license, offline, 740-row table)", `await adapters.license.ask("GPL-3.0-only -> MIT");`);
+await cold("one adapter call (websearch, ddg page parsed)", `await adapters.websearch.search({ query: "x" });`);
 
 await w.close();
 try { child.kill(); } catch { /* gone */ }

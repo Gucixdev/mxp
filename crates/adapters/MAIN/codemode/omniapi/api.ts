@@ -1,8 +1,9 @@
-// The generic REST door: any service of the table that is not an LLM, mail or media row (26 of them: hosting, CDN, domains,
-// payments, error trackers, ...). GET runs at once; anything else is a dry-run plan until `confirm: true`.
+// The generic REST door: any `rest:*` row of the table (20 services: CDN, domains, payments, error trackers, ...). The services
+// that have their own adapter (mail, notes, hosting, CodeRabbit, ...) are in ../adapters/. GET runs at once; anything else is a
+// dry-run plan until `confirm: true`.
 import { type Plan, OmniError, brief, http, plan, providers } from "./core.ts";
 
-const isRest = (k: string) => k.startsWith("rest:") || k === "hosting" || k === "notes";
+const isRest = (k: string) => k.startsWith("rest:");
 
 export async function services(): Promise<{ name: string; kind: string; keyed: boolean; docs: string }[]> {
   return (await providers()).filter((p) => isRest(p.kind)).map((p) => ({ name: p.name, kind: p.kind.replace("rest:", ""), keyed: p.keyed, docs: p.signup }));

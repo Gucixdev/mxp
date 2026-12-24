@@ -1,6 +1,7 @@
-//! omniapi, host side: the keys and the HTTP calls of the TypeScript library in `omniapi/`.
+//! omniapi and adapters, host side: the keys and the HTTP calls of the TypeScript libraries in `omniapi/` (model providers)
+//! and `adapters/` (services; the registry and the manifests are in `adapters.rs`).
 //!
-//! The sandbox asks over the bridge (`omni.http`, `omni.providers`); this side holds the provider table, reads the keys
+//! The sandbox asks over the bridge (`omni.http`, `omni.providers`, `omni.adapters`); this side holds the provider table, reads the keys
 //! (environment, then `~/.secrets`, then `~/.config/openapi/keys.env`; a file others can read is refused), puts them
 //! in the request and calls `curl` with the request on stdin, so a key is in no argument list. Every answer is scrubbed
 //! of the keys and tokens of its provider before it goes back.
@@ -23,24 +24,27 @@ pub const LIB: &[(&str, &str)] = &[
     ("mod.ts", include_str!("../omniapi/mod.ts")),
     ("core.ts", include_str!("../omniapi/core.ts")),
     ("llm.ts", include_str!("../omniapi/llm.ts")),
-    ("mail.ts", include_str!("../omniapi/mail.ts")),
-    ("notes.ts", include_str!("../omniapi/notes.ts")),
     ("media.ts", include_str!("../omniapi/media.ts")),
-    ("hosting.ts", include_str!("../omniapi/hosting.ts")),
     ("api.ts", include_str!("../omniapi/api.ts")),
 ];
 
+/// `dir` is `<run>/omniapi`; its `core.ts` re-exports `../adapters/core.ts`, so that one is written beside it.
 pub fn write_lib(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     for (n, t) in LIB {
         std::fs::write(dir.join(n), t)?;
     }
-    Ok(())
+    crate::adapters::write_core(&dir.with_file_name("adapters"))
 }
 
-/// Does this code use the library? (a loose test: a false yes only writes seven small files)
-pub fn mentioned(code: &str) -> bool {
+/// Does this code use `omni`? (a loose test: a false yes only writes six small files)
+pub fn wants_omni(code: &str) -> bool {
     code.contains("omni")
+}
+
+/// Does this code use `omni` or `adapters`? Then the run needs the bridge.
+pub fn mentioned(code: &str) -> bool {
+    wants_omni(code) || crate::adapters::mentioned(code)
 }
 
 /// The host's own config, made once: environment variables and key files are read when asked, never put into a run.
@@ -49,11 +53,12 @@ pub fn cfg() -> &'static Cfg {
     C.get_or_init(Cfg::from_env)
 }
 
-/// The bridge ops `omni.http` and `omni.providers`.
+/// The bridge ops `omni.http`, `omni.providers` and `omni.adapters`.
 pub async fn op(op: &str, req: &Value) -> Result<Value, String> {
     match op {
         "omni.http" => http(cfg(), &req["req"]).await,
         "omni.providers" => Ok(providers(cfg())),
+        "omni.adapters" => Ok(crate::adapters::info(cfg())),
         x => Err(format!("unknown op {x:?}")),
     }
 }
@@ -132,8 +137,34 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
-/// Is there what the row needs to authenticate (or does it need nothing)?
-fn keyed(cfg: &Cfg, row: &Value) -> bool {
+/// Names of the model-provider table (an adapter id may not equal one).
+pub fn provider_names() -> Vec<String> {
+    table().iter().map(|r| s(r, "name").to_string()).collect()
+}
+
+/// The host part of an `http(s)://host[:port]/...` URL; None for userinfo, other schemes or an empty host.
+pub fn host_of(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let h = rest.split(['/', '?', '#']).next()?;
+    (!h.is_empty() && !h.contains('@') && !h.contains(char::is_whitespace)).then_some(h)
+}
+
+/// An adapter row names the hosts it may reach (`$VAR` is the host of that variable). Rows of the provider table have no list.
+fn hosts_ok(cfg: &Cfg, row: &Value, url: &str) -> Result<(), String> {
+    let Some(hosts) = row["hosts"].as_array() else { return Ok(()) };
+    let h = host_of(url).ok_or_else(|| format!("{}: {url:?} is not an http(s) URL", s(row, "name")))?;
+    let ok = hosts.iter().filter_map(Value::as_str).any(|x| match x.strip_prefix('$') {
+        Some(v) => (cfg.key)(v).is_some_and(|u| host_of(u.trim()) == Some(h)),
+        None => x == h,
+    });
+    if ok { Ok(()) } else { Err(format!("{}: host {h} is not in the hosts of this adapter", s(row, "name"))) }
+}
+
+/// Is there what the row needs to authenticate (or does it need nothing)? An adapter with `base_env` also needs that variable.
+pub fn keyed(cfg: &Cfg, row: &Value) -> bool {
+    if row["base_env"].as_str().is_some_and(|e| (cfg.key)(e).is_none()) {
+        return false;
+    }
     let a = &row["auth"];
     let has = |k: &str| a[k].as_str().is_some_and(|e| (cfg.key)(e).is_some());
     match s(a, "t") {
@@ -288,11 +319,25 @@ async fn curl(config: String, tmp: &Tmp) -> Result<Answer, String> {
     Ok(Answer { status, headers, body: out[..cut].to_vec() })
 }
 
-fn base_of(cfg: &Cfg, row: &Value) -> String {
-    match &cfg.fake {
-        Some(f) => format!("{}/{}", f.trim_end_matches('/'), s(row, "name")),
+/// The base URL of a row: its `base`, or the address in the variable `base_env` (the host's config, never the script's).
+/// The real one is checked against the row's `hosts` even when tests send everything to a fake server.
+fn base_of(cfg: &Cfg, row: &Value) -> Result<String, String> {
+    let real = match row["base_env"].as_str() {
+        Some(e) => {
+            let v = (cfg.key)(e).ok_or_else(|| format!("{}: no address (set {e})", s(row, "name")))?;
+            let v = v.trim().trim_end_matches('/').to_string();
+            if host_of(&v).is_none() || v.contains(['?', '#']) {
+                return Err(format!("{}: {e} is not an http(s) URL without a query", s(row, "name")));
+            }
+            v
+        }
         None => s(row, "base").trim_end_matches('/').to_string(),
-    }
+    };
+    hosts_ok(cfg, row, &real)?;
+    Ok(match &cfg.fake {
+        Some(f) => format!("{}/{}", f.trim_end_matches('/'), s(row, "name")),
+        None => real,
+    })
 }
 
 /// The access token of an `oauth` row: the ready-made one from the environment, else a refresh (kept in memory until it expires).
@@ -312,6 +357,7 @@ async fn bearer(cfg: &Cfg, row: &Value, secrets: &mut Vec<String>) -> Result<Str
     let get = |k: &str| a[k].as_str().and_then(|e| (cfg.key)(e));
     let (id, refresh) = (get("client_id_env").ok_or("no client id")?, get("refresh_env").ok_or("no refresh token")?);
     secrets.push(refresh.clone());
+    hosts_ok(cfg, row, s(a, "token_url"))?;
     let url = match &cfg.fake {
         Some(f) => format!("{}/{}/token", f.trim_end_matches('/'), s(row, "name")),
         None => s(a, "token_url").to_string(),
@@ -348,8 +394,14 @@ fn scrub(mut t: String, secrets: &[String]) -> String {
 }
 
 pub async fn http(cfg: &Cfg, req: &Value) -> Result<Value, String> {
-    let name = s(req, "provider");
-    let row = table().iter().find(|r| s(r, "name") == name).ok_or_else(|| format!("unknown provider {name:?}"))?;
+    // `adapter` names a row of an adapter manifest, `provider` one of the model-provider table
+    let (name, row) = match req["adapter"].as_str() {
+        Some(n) => (n, crate::adapters::rows().iter().find(|r| s(r, "name") == n).ok_or_else(|| format!("unknown adapter {n:?}"))?),
+        None => {
+            let n = s(req, "provider");
+            (n, table().iter().find(|r| s(r, "name") == n).ok_or_else(|| format!("unknown provider {n:?}"))?)
+        }
+    };
     let (path, method) = (s(req, "path"), req["method"].as_str().unwrap_or("GET").to_uppercase());
     if !path_ok(path) {
         return Err(format!("bad path {path:?} (starts with one /, no .., no ? or #: use `query`)"));
@@ -359,7 +411,7 @@ pub async fn http(cfg: &Cfg, req: &Value) -> Result<Value, String> {
     }
     if !keyed(cfg, row) {
         let a = &row["auth"];
-        let env = a["env"].as_str().or(a["refresh_env"].as_str()).unwrap_or("?");
+        let env = a["env"].as_str().or(a["refresh_env"].as_str()).or(row["base_env"].as_str()).unwrap_or("?");
         return Err(format!("{name}: no key (set {env})"));
     }
     if row["guard"].as_bool() == Some(true) && !matches!(method.as_str(), "GET" | "HEAD") && req["confirm"] != json!(true) && !read_post(row, path) {
@@ -395,7 +447,7 @@ pub async fn http(cfg: &Cfg, req: &Value) -> Result<Value, String> {
         "oauth" => { let t = bearer(cfg, row, &mut secrets).await?; heads.push(("Authorization".into(), format!("Bearer {t}"))); }
         _ => {}
     }
-    let mut url = format!("{}{path}", base_of(cfg, row));
+    let mut url = format!("{}{path}", base_of(cfg, row)?);
     if !query.is_empty() {
         url.push('?');
         url.push_str(&query.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&"));
@@ -534,17 +586,17 @@ fn csec() -> String {
     }
 
     #[tokio::test]
-    async fn guarded_provider_refuses_writes_without_confirm() {
+    async fn guarded_adapter_refuses_writes_without_confirm() {
         let (url, log) = fake(|_, _| (200, "application/json".into(), b"{}".to_vec())).await;
         let c = cfg(&url, &[("HCLOUD_TOKEN", &k()), ("NOTION_API_KEY", &k())]);
-        let e = http(&c, &json!({"provider": "hetzner", "method": "POST", "path": "/servers", "json": {}})).await.unwrap_err();
+        let e = http(&c, &json!({"adapter": "hetzner", "method": "POST", "path": "/servers", "json": {}})).await.unwrap_err();
         assert!(e.contains("confirm"), "{e}");
-        let e = http(&c, &json!({"provider": "hetzner", "method": "DELETE", "path": "/servers/1"})).await.unwrap_err();
+        let e = http(&c, &json!({"adapter": "hetzner", "method": "DELETE", "path": "/servers/1"})).await.unwrap_err();
         assert!(e.contains("confirm"), "{e}");
         assert!(log.lock().unwrap().is_empty(), "nothing reached the server");
         // a POST that only reads is listed in the table
-        http(&c, &json!({"provider": "notion", "method": "POST", "path": "/search", "json": {"query": "x"}})).await.unwrap();
-        http(&c, &json!({"provider": "hetzner", "method": "POST", "path": "/servers", "json": {}, "confirm": true})).await.unwrap();
+        http(&c, &json!({"adapter": "notion", "method": "POST", "path": "/search", "json": {"query": "x"}})).await.unwrap();
+        http(&c, &json!({"adapter": "hetzner", "method": "POST", "path": "/servers", "json": {}, "confirm": true})).await.unwrap();
         assert_eq!(log.lock().unwrap().len(), 2);
     }
 
@@ -558,6 +610,12 @@ fn csec() -> String {
             (json!({"provider": "groq", "path": "//evil.test/x"}), "path"),
             (json!({"provider": "groq", "path": "x"}), "path"),
             (json!({"provider": "nope", "path": "/x"}), "unknown provider"),
+            (json!({"adapter": "nope", "path": "/x"}), "unknown adapter"),
+            // the services that became adapters are no longer rows of the provider table, and the other way round
+            (json!({"provider": "gmail", "path": "/x"}), "unknown provider"),
+            (json!({"provider": "hetzner", "path": "/x"}), "unknown provider"),
+            (json!({"adapter": "groq", "path": "/x"}), "unknown adapter"),
+            (json!({"adapter": "obsidian", "path": "/x"}), "unknown adapter"),
             (json!({"provider": "cerebras", "path": "/x"}), "no key"),
             (json!({"provider": "groq", "path": "/x", "method": "TRACE"}), "method"),
             (json!({"provider": "groq", "path": "/x", "headers": {"Authorization": "Bearer other"}}), "header"),
@@ -573,8 +631,8 @@ fn csec() -> String {
     async fn oauth_refreshes_once_and_the_token_is_not_returned() {
         let (url, log) = fake(|_, p| if p.ends_with("/token") { (200, "application/json".into(), format!(r#"{{"access_token":"{}","expires_in":3600}}"#, tok()).into_bytes()) } else { (200, "text/plain".into(), b"ECHO".to_vec()) }).await;
         let c = cfg(&url, &[("GOOGLE_CLIENT_ID", "cid"), ("GOOGLE_CLIENT_SECRET", &csec()), ("GOOGLE_REFRESH_TOKEN", &rtok())]);
-        let r1 = http(&c, &json!({"provider": "gmail", "path": "/messages"})).await.unwrap();
-        let r2 = http(&c, &json!({"provider": "gmail", "path": "/messages"})).await.unwrap();
+        let r1 = http(&c, &json!({"adapter": "gmail", "path": "/messages"})).await.unwrap();
+        let r2 = http(&c, &json!({"adapter": "gmail", "path": "/messages"})).await.unwrap();
         let l = log.lock().unwrap();
         assert_eq!(l.iter().filter(|x| x.contains("/gmail/token")).count(), 1, "one refresh");
         assert!(l.iter().any(|x| x.contains(&format!("Bearer {}", tok()))));
@@ -596,6 +654,70 @@ fn csec() -> String {
         let l = log.lock().unwrap();
         let up = l.last().unwrap();
         assert!(up.contains("multipart/form-data") && up.contains("name=\"model\"") && up.contains("filename=\"a_b.mp3\""), "{up}");
+    }
+
+    #[tokio::test]
+    async fn an_adapter_with_an_address_variable_is_off_until_it_is_set_and_checks_the_address() {
+        let (url, log) = fake(|_, _| (200, "application/json".into(), b"{\"results\":[]}".to_vec())).await;
+        let off = cfg(&url, &[]);
+        let e = http(&off, &json!({"adapter": "searxng", "path": "/search"})).await.unwrap_err();
+        assert!(e.contains("SEARXNG_URL"), "{e}");
+        assert!(log.lock().unwrap().is_empty(), "nothing was sent");
+        for bad in ["ftp://box.test", "http://user:pw@box.test", "http://box.test/x?a=1", "box.test", "http://"] {
+            let c = cfg(&url, &[("SEARXNG_URL", bad)]);
+            let e = http(&c, &json!({"adapter": "searxng", "path": "/search"})).await.unwrap_err();
+            assert!(e.contains("not an http(s) URL"), "{bad}: {e}");
+        }
+        let c = cfg(&url, &[("SEARXNG_URL", "http://127.0.0.1:8888/")]);
+        let r = http(&c, &json!({"adapter": "searxng", "path": "/search", "query": {"q": "x", "format": "json"}})).await.unwrap();
+        assert_eq!(r["status"], 200);
+        let l = log.lock().unwrap();
+        assert!(l[0].starts_with("GET /searxng/search?") && l[0].contains("q=x") && l[0].contains("format=json"), "{}", l[0]);
+        assert!(!l[0].to_lowercase().contains("authorization"), "an adapter with no auth sends no key");
+    }
+
+    #[test]
+    fn hosts_are_checked_for_adapters_and_not_for_providers() {
+        let c = cfg("http://127.0.0.1:1", &[("BOX_URL", "https://box.test:8443/")]);
+        let row = json!({"name": "x", "hosts": ["api.x.test", "$BOX_URL"]});
+        assert!(hosts_ok(&c, &row, "https://api.x.test/v1").is_ok());
+        assert!(hosts_ok(&c, &row, "https://box.test:8443").is_ok());
+        for bad in ["https://api.x.test.evil.test/", "https://evil.test/", "https://box.test/", "https://api.x.test@evil.test/", "ftp://api.x.test/", "api.x.test"] {
+            assert!(hosts_ok(&c, &row, bad).is_err(), "{bad}");
+        }
+        assert!(hosts_ok(&c, &json!({"name": "groq"}), "https://anything.test").is_ok(), "provider rows carry no list");
+        assert_eq!(host_of("https://a.test:1/x?y"), Some("a.test:1"));
+        assert_eq!(host_of("http://a@b/"), None);
+        // every real adapter manifest keeps its base and token host inside its list (the manifest test checks the same in validate)
+        let none = cfg("http://127.0.0.1:1", &[("SEARXNG_URL", "https://s.test")]);
+        for r in crate::adapters::rows() {
+            if let Some(b) = r["base"].as_str() {
+                assert!(hosts_ok(&none, r, b).is_ok(), "{}", r["name"]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn adapter_keys_are_scrubbed_and_never_in_the_list() {
+        let (url, log) = fake(|_, _| (200, "text/plain".into(), b"ECHO".to_vec())).await;
+        let c = cfg(&url, &[("CODERABBIT_API_KEY", &k())]);
+        let r = http(&c, &json!({"adapter": "coderabbit", "path": "/v1/users"})).await.unwrap();
+        assert!(log.lock().unwrap()[0].contains(&format!("x-coderabbitai-api-key: {}", k())));
+        assert!(!r.to_string().contains(&k()) && r.to_string().contains("[key]"));
+        // coderabbit is guarded: a POST needs confirm even though the adapter only reads
+        let e = http(&c, &json!({"adapter": "coderabbit", "method": "POST", "path": "/v1/users"})).await.unwrap_err();
+        assert!(e.contains("confirm"), "{e}");
+        // jev: a POST that only reads is listed in read_post
+        let cj = cfg(&url, &[("TYPESAFE_API_KEY", &k())]);
+        http(&cj, &json!({"adapter": "jev", "method": "POST", "path": "/v1/systemone", "json": {}})).await.unwrap();
+        let e = http(&cj, &json!({"adapter": "jev", "method": "POST", "path": "/v1/other", "json": {}})).await.unwrap_err();
+        assert!(e.contains("confirm"), "{e}");
+    }
+
+    #[test]
+    fn mentioned_covers_omni_and_adapters() {
+        assert!(mentioned("await omni.llm.ask()") && mentioned("adapters.gmail.search()") && !mentioned("console.log(1)"));
+        assert!(wants_omni("omni.api()") && !wants_omni("adapters.list()"));
     }
 
     #[test]

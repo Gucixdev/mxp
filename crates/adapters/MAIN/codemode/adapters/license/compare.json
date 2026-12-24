@@ -1,0 +1,152 @@
+[
+ {
+  "q": "MIT",
+  "python": "MIT | MIT License | permissive | OSI, FSF-libre\nduties: keep the copyright line and the license text"
+ },
+ {
+  "q": "Apache-2.0",
+  "python": "Apache-2.0 | Apache License 2.0 | permissive | OSI, FSF-libre\nduties: keep NOTICE and the license, mark changed files; includes a patent grant that ends if you sue over patents"
+ },
+ {
+  "q": "GPL-3.0-only",
+  "python": "GPL-3.0-only | GNU General Public License v3.0 only | strong-copyleft | OSI, FSF-libre\nduties: the whole combined work must be GPL-3.0 with source"
+ },
+ {
+  "q": "mit",
+  "python": "MIT | MIT License | permissive | OSI, FSF-libre\nduties: keep the copyright line and the license text"
+ },
+ {
+  "q": "AGPL-3.0-or-later",
+  "python": "AGPL-3.0-or-later | GNU Affero General Public License v3.0 or later | network-copyleft | OSI, FSF-libre\nduties: like GPL-3.0, and also for users who only reach it over a network"
+ },
+ {
+  "q": "CC-BY-NC-4.0",
+  "python": "CC-BY-NC-4.0 | Creative Commons Attribution Non Commercial 4.0 International | noncommercial\nduties: no commercial use; not a software license"
+ },
+ {
+  "q": "0BSD",
+  "python": "0BSD | BSD Zero Clause License | public-domain | OSI\nduties: nothing, no notice needed"
+ },
+ {
+  "q": "mit or apache-2.0",
+  "python": "valid: MIT OR Apache-2.0\nfamilies: Apache-2.0=permissive, MIT=permissive"
+ },
+ {
+  "q": "MIT AND (Apache-2.0 OR GPL-2.0-only)",
+  "python": "valid: MIT AND (Apache-2.0 OR GPL-2.0-only)\nfamilies: Apache-2.0=permissive, GPL-2.0-only=strong-copyleft, MIT=permissive"
+ },
+ {
+  "q": "Apache-2.0 WITH LLVM-exception",
+  "python": "valid: Apache-2.0 WITH LLVM-exception\nfamilies: Apache-2.0=permissive"
+ },
+ {
+  "q": "GPL-2.0-or-later+",
+  "python": "valid: GPL-2.0-or-later+\nfamilies: GPL-2.0-or-later=strong-copyleft"
+ },
+ {
+  "q": "MIT OR",
+  "python": "invalid: expression ends where an id or exception is expected\nfix: join ids with AND, OR or WITH; look an id up with {\"q\":\"<word>\"}"
+ },
+ {
+  "q": "(MIT",
+  "python": "invalid: unbalanced parentheses\nfix: join ids with AND, OR or WITH; look an id up with {\"q\":\"<word>\"}"
+ },
+ {
+  "q": "MIT OR Foo-9.9",
+  "python": "invalid: unknown license key(s): Foo-9.9\nfix: join ids with AND, OR or WITH; look an id up with {\"q\":\"<word>\"}"
+ },
+ {
+  "q": "GPL-3.0-only, Apache-2.0 -> MIT",
+  "python": "into MIT (permissive), static:\nGPL-3.0-only (strong-copyleft): no - strong-copyleft would force the whole result to GPL-3.0-only; take the idea, write your own code\nApache-2.0 (permissive): yes - permissive: keep its notice; the combined work is effectively governed by Apache terms too\nnot legal advice"
+ },
+ {
+  "q": "MIT, BSD-3-Clause -> GPL-3.0-or-later",
+  "python": "into GPL-3.0-or-later (strong-copyleft), static:\nMIT (permissive): yes - permissive: keep its notice\nBSD-3-Clause (permissive): yes - permissive: keep its notice\nnot legal advice"
+ },
+ {
+  "q": "Apache-2.0 -> GPL-2.0-only",
+  "python": "into GPL-2.0-only (strong-copyleft), static:\nApache-2.0 (permissive): no - Apache-2.0 patent terms clash with GPL-2.0-only; GPL-3.0 or GPL-2.0-or-later can take it\nnot legal advice"
+ },
+ {
+  "q": "LGPL-2.1-only -> MIT process",
+  "python": "into MIT (permissive), process:\nLGPL-2.1-only (weak-copyleft): yes - a separate process is not a derived work; keep its license for the program itself\nnot legal advice"
+ },
+ {
+  "q": "AGPL-3.0-only -> Apache-2.0",
+  "link": "process",
+  "python": "into Apache-2.0 (permissive), process:\nAGPL-3.0-only (network-copyleft): yes - a separate process is not a derived work; keep its license for the program itself\nnot legal advice"
+ },
+ {
+  "q": "MPL-2.0 -> GPL-3.0-or-later",
+  "python": "into GPL-3.0-or-later (strong-copyleft), static:\nMPL-2.0 (weak-copyleft): check - weak copyleft keeps its own files under its license; the rest follows the outbound license\nnot legal advice"
+ },
+ {
+  "q": "GPL-2.0-only -> GPL-3.0-only",
+  "python": "into GPL-3.0-only (strong-copyleft), static:\nGPL-2.0-only (strong-copyleft): no - GPL-2.0-only and GPL-3.0 cannot be mixed\nnot legal advice"
+ },
+ {
+  "q": "CC-BY-NC-4.0 -> MIT",
+  "python": "into MIT (permissive), static:\nCC-BY-NC-4.0 (noncommercial): no - no-commercial terms are not open-source terms; inspiration only\nnot legal advice"
+ },
+ {
+  "q": "MIT -> MIT",
+  "python": "into MIT (permissive), static:\nMIT (permissive): yes - same license\nnot legal advice"
+ },
+ {
+  "q": "NoSuch-1.0 -> MIT",
+  "python": "FAIL: no SPDX id 'NoSuch-1.0'. Search by words instead: {\"q\":\"nosuch\"}"
+ },
+ {
+  "q": "MIT -> Apache-2.0 sideways",
+  "link": "weird",
+  "python": "FAIL: link is `static` (copied or linked in, default) or `process` (called as a separate program)"
+ },
+ {
+  "q": "permissive",
+  "python": "47 match(es), first 15 (id | name | family | flags):\nApache-2.0 | Apache License 2.0 | permissive | OSI, FSF-libre\nBSD-2-Clause | BSD 2-Clause \"Simplified\" License | permissive | OSI, FSF-libre\nBSD-3-Clause | BSD 3-Clause \"New\" or \"Revised\" License | permissive | OSI, FSF-libre\nBSL-1.0 | Boost Software License 1.0 | permissive | OSI, FSF-libre\nCC-BY-4.0 | Creative Commons Attribution 4.0 International | permissive | FSF-libre\nISC | ISC License | permissive | OSI, FSF-libre\nMIT | MIT License | permissive | OSI, FSF-libre\nZlib | zlib License | permissive | OSI, FSF-libre\nBSD-1-Clause | BSD 1-Clause License | permissive | OSI\nBSD-2-Clause-Darwin | BSD 2-Clause - Ian Darwin variant | permissive\nBSD-2-Clause-Patent | BSD-2-Clause Plus Patent License | permissive | OSI\nBSD-2-Clause-Views | BSD 2-Clause with views sentence | permissive\nBSD-2-Clause-first-lines | BSD 2-Clause - first lines requirement | permissive\nBSD-2-Clause-pkgconf-disclaimer | BSD 2-Clause pkgconf disclaimer variant | permissive\nBSD-2-Clause-pos-unchanged | BSD 2-Clause - position unchanged variant | permissive"
+ },
+ {
+  "q": "gnu",
+  "python": "33 match(es), first 15 (id | name | family | flags):\nAGPL-3.0-only | GNU Affero General Public License v3.0 only | network-copyleft | OSI, FSF-libre\nAGPL-3.0-or-later | GNU Affero General Public License v3.0 or later | network-copyleft | OSI, FSF-libre\nGPL-2.0-only | GNU General Public License v2.0 only | strong-copyleft | OSI, FSF-libre\nGPL-2.0-or-later | GNU General Public License v2.0 or later | strong-copyleft | OSI, FSF-libre\nGPL-3.0-only | GNU General Public License v3.0 only | strong-copyleft | OSI, FSF-libre\nGPL-3.0-or-later | GNU General Public License v3.0 or later | strong-copyleft | OSI, FSF-libre\nLGPL-2.1-only | GNU Lesser General Public License v2.1 only | weak-copyleft | OSI, FSF-libre\nLGPL-2.1-or-later | GNU Lesser General Public License v2.1 or later | weak-copyleft | OSI, FSF-libre\nLGPL-3.0-only | GNU Lesser General Public License v3.0 only | weak-copyleft | OSI, FSF-libre\nLGPL-3.0-or-later | GNU Lesser General Public License v3.0 or later | weak-copyleft | OSI, FSF-libre\nGFDL-1.1-invariants-only | GNU Free Documentation License v1.1 only - invariants | other\nGFDL-1.1-invariants-or-later | GNU Free Documentation License v1.1 or later - invariants | other\nGFDL-1.1-no-invariants-only | GNU Free Documentation License v1.1 only - no invariants | other\nGFDL-1.1-no-invariants-or-later | GNU Free Documentation License v1.1 or later - no invariants | other\nGFDL-1.1-only | GNU Free Documentation License v1.1 only | other | FSF-libre"
+ },
+ {
+  "q": "copyleft",
+  "python": "23 match(es), first 15 (id | name | family | flags):\nAGPL-3.0-only | GNU Affero General Public License v3.0 only | network-copyleft | OSI, FSF-libre\nAGPL-3.0-or-later | GNU Affero General Public License v3.0 or later | network-copyleft | OSI, FSF-libre\nEPL-2.0 | Eclipse Public License 2.0 | weak-copyleft | OSI, FSF-libre\nGPL-2.0-only | GNU General Public License v2.0 only | strong-copyleft | OSI, FSF-libre\nGPL-2.0-or-later | GNU General Public License v2.0 or later | strong-copyleft | OSI, FSF-libre\nGPL-3.0-only | GNU General Public License v3.0 only | strong-copyleft | OSI, FSF-libre\nGPL-3.0-or-later | GNU General Public License v3.0 or later | strong-copyleft | OSI, FSF-libre\nLGPL-2.1-only | GNU Lesser General Public License v2.1 only | weak-copyleft | OSI, FSF-libre\nLGPL-2.1-or-later | GNU Lesser General Public License v2.1 or later | weak-copyleft | OSI, FSF-libre\nLGPL-3.0-only | GNU Lesser General Public License v3.0 only | weak-copyleft | OSI, FSF-libre\nLGPL-3.0-or-later | GNU Lesser General Public License v3.0 or later | weak-copyleft | OSI, FSF-libre\nMPL-2.0 | Mozilla Public License 2.0 | weak-copyleft | OSI, FSF-libre\nSSPL-1.0 | Server Side Public License, v 1 | network-copyleft\nAGPL-1.0-only | Affero General Public License v1.0 only | network-copyleft\nAGPL-1.0-or-later | Affero General Public License v1.0 or later | network-copyleft"
+ },
+ {
+  "q": "public-domain",
+  "python": "4 match(es), first 4 (id | name | family | flags):\n0BSD | BSD Zero Clause License | public-domain | OSI\nCC0-1.0 | Creative Commons Zero v1.0 Universal | public-domain | FSF-libre\nMIT-0 | MIT No Attribution | public-domain | OSI\nUnlicense | The Unlicense | public-domain | OSI, FSF-libre"
+ },
+ {
+  "q": "apache",
+  "python": "3 match(es), first 3 (id | name | family | flags):\nApache-2.0 | Apache License 2.0 | permissive | OSI, FSF-libre\nApache-1.0 | Apache License 1.0 | other | FSF-libre\nApache-1.1 | Apache License 1.1 | other | OSI, FSF-libre"
+ },
+ {
+  "q": "need patent grant",
+  "python": "1. Apache-2.0 - explicit patent grant; adds NOTICE and changed-file duties; not compatible with GPL-2.0-only\nnot legal advice; contributors must agree before a later change of license"
+ },
+ {
+  "q": "I want a library licence, users must relink",
+  "python": "1. LGPL-3.0-or-later - library changes come back, apps may be closed; users must be able to relink\n2. MPL-2.0 - file-level, no relinking duty, patent clause\nnot legal advice; contributors must agree before a later change of license"
+ },
+ {
+  "q": "single header file like stb",
+  "python": "1. MIT - short, widely accepted, one notice\n2. Unlicense - stb-style 'MIT or public domain': offer both\nnot legal advice; contributors must agree before a later change of license"
+ },
+ {
+  "q": "everything built on it must stay open",
+  "python": "FAIL: nothing matches 'everything built on it must stay open'. Try one word, e.g. {\"q\":\"apache\"}, or a family: public-domain, permissive, weak-copyleft, strong-copyleft, network-copyleft, noncommercial"
+ },
+ {
+  "q": "saas network service",
+  "python": "1. AGPL-3.0-or-later - copyleft that also covers network use\nnot legal advice; contributors must agree before a later change of license"
+ },
+ {
+  "q": "mit apache-2.0 bsd-3-clause",
+  "python": "MIT | MIT License | permissive | OSI, FSF-libre\nduties: keep the copyright line and the license text\nApache-2.0 | Apache License 2.0 | permissive | OSI, FSF-libre\nduties: keep NOTICE and the license, mark changed files; includes a patent grant that ends if you sue over patents\nBSD-3-Clause | BSD 3-Clause \"New\" or \"Revised\" License | permissive | OSI, FSF-libre\nduties: keep the notice; do not use the authors' names to endorse"
+ },
+ {
+  "q": "zzzzqqq",
+  "python": "FAIL: nothing matches 'zzzzqqq'. Try one word, e.g. {\"q\":\"apache\"}, or a family: public-domain, permissive, weak-copyleft, strong-copyleft, network-copyleft, noncommercial"
+ }
+]

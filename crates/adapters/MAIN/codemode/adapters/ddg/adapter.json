@@ -1,0 +1,25 @@
+{
+  "id": "ddg",
+  "about": "Web search through the DuckDuckGo HTML endpoint: no key, parsed in TypeScript. Scraping, not an official API.",
+  "kind": "websearch",
+  "base": "https://html.duckduckgo.com",
+  "auth": {
+    "t": "none"
+  },
+  "headers": {
+    "User-Agent": "mxp-codemode/0.1 (+https://github.com/Gucixdev/mxp)"
+  },
+  "guard": false,
+  "hosts": [
+    "html.duckduckgo.com"
+  ],
+  "shared": [
+    "web.ts"
+  ],
+  "writes": [],
+  "notes": "Scraping: the page has no stable contract and may rate-limit (a bot check page, HTTP 202 or 429) or change its markup. robots.txt of html.duckduckgo.com allows all paths (checked 2026-12-24; duckduckgo.com disallows /html on its own host). The parser is covered by a fixture in this folder.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://duckduckgo.com/terms"
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "id": "brave",
+  "about": "Web search through the Brave Search API. Needs a key; off unless BRAVE_API_KEY is set.",
+  "kind": "websearch",
+  "base": "https://api.search.brave.com/res/v1",
+  "auth": {
+    "t": "header",
+    "env": "BRAVE_API_KEY",
+    "name": "X-Subscription-Token"
+  },
+  "headers": {
+    "Accept": "application/json"
+  },
+  "guard": false,
+  "hosts": [
+    "api.search.brave.com"
+  ],
+  "shared": [
+    "web.ts"
+  ],
+  "writes": [],
+  "notes": "Pricing page read 2026-12-24: $5 per 1,000 requests, prepaid, $5 of free credit every month (about 1,000 requests), 50 requests per second. A paid key: the cost is the owner's call.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://api-dashboard.search.brave.com/documentation/resources/terms-of-service"
+  }
+}

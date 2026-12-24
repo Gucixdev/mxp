@@ -1,0 +1,23 @@
+{
+  "id": "jev",
+  "about": "Jev (TypeSafe System One): typed questions about a text, answered with calibrated probabilities. One POST that only reads.",
+  "kind": "model-service",
+  "base": "https://api.typesafe.ai",
+  "auth": {
+    "t": "bearer",
+    "env": "TYPESAFE_API_KEY"
+  },
+  "guard": true,
+  "read_post": [
+    "/v1/systemone"
+  ],
+  "hosts": [
+    "api.typesafe.ai"
+  ],
+  "writes": [],
+  "notes": "Request shape taken from the docs quickstart as read once by a summarising fetch; check it against https://docs.typesafe.ai before relying on it.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://docs.typesafe.ai"
+  }
+}

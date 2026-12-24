@@ -5,20 +5,28 @@ Plan and status of the TypeScript rewrite of the Python server `openapi` (reposi
 The old folder `crates/adapters/openapi` is now `crates/adapters/omniapi` and keeps the manifest of the old server
 until the user switches that server off.
 
+Update 2026-12-24 (later): the services were split off into codemode adapters, `crates/adapters/MAIN/codemode/adapters/`
+(one folder per service, manifest, own tests, loaded lazily; see its README). `omni` keeps the model providers. Rows
+below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail`, `adapters.outlook`,
+`adapters.obsidian`, `adapters.notion`, `adapters.hosting` (and `hetzner`, `digitalocean`, `vultr`, `linode`).
+
 ## What moves, what is dropped
 
 | openapi tool(s) | omniapi | Notes |
 |---|---|---|
 | ask, council, best, list_models | `omni.llm.ask`, `council`, `models`, `providers` | Failover over every provider that has a key or needs none; 180 rows in `providers.json`. |
 | research | dropped | One prompt to a search-grounded model: `omni.llm.ask({model: "perplexity"})`. |
-| gmail_search/read/draft/send | `omni.mail.gmail.*` | OAuth refresh happens on the host side. |
-| outlook_search/read/draft/send | `omni.mail.outlook.*` | Same. |
-| obsidian_search/read/write | `omni.notes.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
-| notion_search/read/create | `omni.notes.notion.*` | |
-| hosting_plans/servers/create/delete | `omni.hosting.*` | Hetzner, DigitalOcean, Vultr, Linode. |
+| gmail_search/read/draft/send | `adapters.gmail.*` | OAuth refresh happens on the host side. |
+| outlook_search/read/draft/send | `adapters.outlook.*` | Same. |
+| obsidian_search/read/write | `adapters.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
+| notion_search/read/create | `adapters.notion.*` | |
+| hosting_plans/servers/create/delete | `adapters.hosting.*`, `adapters.hetzner` ... | Create and remove: Hetzner and DigitalOcean; Vultr and Linode read only. |
 | image, speak, transcribe | `omni.media.*` | Files go to `./omniapi-out/` in the run's folder. |
-| api, services, coderabbit | `omni.api(service, ...)` | 26 REST services from `services.json`, coderabbit is one of them. |
-| jev | later | One POST; fits as a `rest:` row once the format of its answer is checked. |
+| api, services | `omni.api(service, ...)` | The 20 `rest:*` rows left in `providers.json`. |
+| coderabbit | `adapters.coderabbit.get` | Read only, `/v1/` paths only (stricter than the old tool). |
+| jev | `adapters.jev.ask` | One POST to `/v1/systemone`; the request shape is from the Python code, not checked live. |
+| (new) web search | `adapters.websearch` | ddg (no key, scraping), searxng (self-hosted), brave (key). |
+| (moved) license | `adapters.license` | TypeScript port of the `license` tool of mediactx; mediactx keeps its copy. |
 | budget, stats, status | later | They need state that survives a run (a counter file or a codemode db table); a run is a fresh process. Each answer carries provider, model, tokens and tried providers instead. |
 | blender, gimp, krita, godot | dropped | They start local programs: they belong to the `dcc` adapter, not to an API library. |
 | video | dropped | Is `mediactx` / yt-dlp now. |
@@ -29,13 +37,15 @@ until the user switches that server off.
 ```
 crates/adapters/MAIN/codemode/
   src/omni.rs            host side: key lookup, provider table, HTTP through curl, the guard, redaction
-  omniapi/
+  src/adapters.rs        host side: adapter registry, manifest checks, lazy file selection, op omni.adapters
+  omniapi/               model providers
     providers.json       the table (embedded into the binary; the sandbox never reads it)
-    core.ts              transport, errors, dry-run plans
-    llm.ts mail.ts notes.ts media.ts hosting.ts api.ts   one file per family
+    core.ts              re-exports ../adapters/core.ts
+    llm.ts media.ts api.ts   one file per family
     mod.ts               what `omni` and `import` expose
     tools/               own-tool wrappers (`// mxp-tool:` header)
-    test/                fake servers and tests (Deno)
+    test/                tests (Deno); fake server and test transport are shared with the adapters
+  adapters/              one folder per service: adapter.ts adapter.json adapter.test.ts (see its README)
 ```
 
 codemode writes the `.ts` files it needs into the run's private bridge folder, so a script can use the global `omni`
@@ -53,13 +63,38 @@ well). All HTTP goes through one bridge request, `omni.http`, which the Rust sid
    list and no file.
 3. The answer is scrubbed: every key and access token the host knows is replaced by `[key]` in the body, headers and
    errors before it goes back.
-4. A provider marked `guard` (mail, notes, hosting, REST services) refuses POST, PUT, PATCH and DELETE unless the
+4. A provider or adapter marked `guard` (mail, notes, hosting, REST services) refuses POST, PUT, PATCH and DELETE unless the
    request carries `confirm: true`. The library sets it only when the caller passed `confirm: true`; otherwise it
    returns a dry-run plan and sends nothing. Read-only POSTs (Notion search, Notion database query) are listed in the table.
 
 Limits: the guard protects against a model's mistake, not against a script that was written to misuse the bridge:
 such a script can set `confirm` itself. Keys never reach it, but it can spend a provider's free quota. Tests set
 `OMNIAPI_FAKE=http://127.0.0.1:PORT` on the host side: every base URL becomes `PORT/<provider>`; the sandbox cannot set it.
+
+## Adapters (2026-12-24)
+
+Decision of the user: each service becomes its own codemode adapter, not part of one library; the model providers and
+the router stay in `omni` for now, and later the router is rewritten in TypeScript and the whole `openapi` is absorbed.
+
+- An adapter is a folder with `adapter.ts`, `adapter.json` (id, about, hosts it may reach, key variable names, which
+  operations write, SPDX licence of the code and the API terms URL of the service) and its tests. It is exposed as
+  `adapters.<id>.fn(...)`, loaded only for a script that names it, and `adapters.list()` names all with their licence line.
+- The host side did not get weaker: the same `omni::http` serves adapters (`adapter` field instead of `provider`), with
+  the same key lookup, curl on stdin, path allowlists, OAuth refresh, write guard and scrubbing. New: the manifest
+  `hosts` list is checked on the host for every request and for the OAuth token URL; `base_env` adapters (searxng)
+  take their address from a host-side variable, refuse anything that is not a plain http(s) URL and check it against
+  `hosts` (`$SEARXNG_URL`).
+- Left in omniapi: `llm.ts`, `media.ts`, `api.ts` with 20 `rest:*` rows (reasons in omniapi/README.md). `providers.json`
+  has 202 rows instead of 210: the rows gmail, outlook, notion, hetzner, digitalocean, vultr, linode, coderabbit are
+  now adapter manifests.
+- Licence module: `adapters/license` is a TypeScript port of `crates/adapters/mediactx/.../license.py` (data: SPDX list
+  as `spdx.json`, 740 licences, 86 exceptions). 37 fixed cases carry the answers of the Python tool byte for byte, and
+  the test runs the Python tool live when `python3` exists. mediactx was not touched.
+- Web search: `adapters.websearch` with failover ddg (HTML endpoint, scraping, no key), searxng (self-hosted), brave
+  (key, USD 5 per 1,000 requests, USD 5 free credit a month). The first real ddg query answered with its bot-check
+  page (plain curl): ddg is the least reliable backend; use searxng or brave for anything that must work.
+- Not done: the old `openapi` Python server is not switched off; no adapter was run against a live account; the
+  `prefer-mxp` hook does not yet remind on WebSearch and WebFetch (ROADMAP row); `mcp` 2.0 compatibility of MXP was not checked.
 
 ## Licence per provider family
 
@@ -69,7 +104,7 @@ Every line of code is own code (author of openapi and MXP), MIT in MXP; nothing 
 | Family | Code | API terms |
 |---|---|---|
 | llm (all rows) | own code, MIT | the URL in the row's `signup` field of `providers.json` |
-| gmail | own code, MIT | https://developers.google.com/terms/api-services-user-data-policy |
+| gmail (adapter) | own code, MIT | https://developers.google.com/terms/api-services-user-data-policy |
 | outlook | own code, MIT | https://learn.microsoft.com/legal/microsoft-graph/ |
 | notion | own code, MIT | https://developers.notion.com (terms linked there) |
 | obsidian | own code, MIT | none: reads and writes a folder |
@@ -82,7 +117,27 @@ Every line of code is own code (author of openapi and MXP), MIT in MXP; nothing 
 
 See the end of this file for the numbers measured on the day of the build.
 
-## Numbers (2026-12-24)
+## Numbers after the adapter split (2026-12-24)
+
+| What | Before the split | After |
+|---|---|---|
+| Cold start of one call through `codemode.run` (median of 7, fake server) | omni.llm.ask 37 ms | omni.llm.ask 39 ms; adapters.hetzner.servers 29 ms; adapters.license.ask 25 ms (offline, 740-row table); adapters.websearch.search 32 ms (ddg page parsed). Python server: 3,549 ms |
+| Source of omniapi (`omniapi/*.ts`) | 37,274 bytes | 15,223 bytes (without providers.json) |
+| Source of the adapters (`adapter.ts` x16 + `core.ts`, `web.ts`, `list.ts`, `mod.ts`) | n/a | 65,456 bytes, of which license 20,990; manifests 9,124 bytes; `spdx.json` 53,466 bytes |
+| `providers.json` | 49,095 bytes, 210 rows | 47,069 bytes, 202 rows |
+| `types` (tool `types` text) | `declare const omni` 154 bytes | plus 193 bytes for `declare const adapters` |
+| `codemode` binary (release) | 5,091,944 bytes | 5,261,160 bytes (+169,216) |
+| Tests | 29 Deno, 7 cargo (omni.rs), 9 e2e | 73 Deno (58 adapters, 15 omniapi), 24 cargo in the crate (11 omni.rs, 6 adapters.rs, 7 others), 15 e2e |
+| New Cargo dependencies | none | none |
+
+Red before green. Deno: the adapter tests failed with 34 type errors, 17 of them "Cannot find module .../adapter.ts",
+before the adapters existed; green at 58 after (one failure on the way: a fake server crash on an empty 204 answer,
+fixed in the test helper). Cargo: the host tests for adapters were written together with `adapters.rs`, so there is no
+red run of them; instead the checks were proven by breaking the code: with the hosts check and the write guard
+switched off, 3 tests fail (`hosts_are_checked_for_adapters_and_not_for_providers`,
+`guarded_adapter_refuses_writes_without_confirm`, `adapter_keys_are_scrubbed_and_never_in_the_list`); restored, 24 pass.
+
+## Numbers (2026-12-24, first build)
 
 | What | Python server `openapi` | omniapi in codemode |
 |---|---|---|

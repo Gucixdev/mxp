@@ -75,6 +75,10 @@ const TS_PRELUDE: &str = r#"const __mx=async(o:unknown)=>{const c=await Deno.con
 /// `omni` is the omniapi library (`omni.llm.ask(...)`); the files were written next to main.ts just before.
 const OMNI_PRELUDE: &str = r#"(globalThis as any).omni=await import("./omniapi/mod.ts"); "#;
 
+/// `adapters` is the adapter library (`adapters.gmail.search(...)`): a namespace of the adapters this run names; any other
+/// name is an error that says so instead of `undefined is not a function`.
+const ADAPTERS_PRELUDE: &str = r#"(globalThis as any).adapters=new Proxy(await import("./adapters/mod.ts"),{get:(t:any,k:any)=>{if(typeof k==="string"&&!(k in t)&&k!=="then")throw new Error("no adapter "+k+" in this run: write it as adapters."+k+" (a literal name) or it does not exist; adapters.list() names them");return t[k]}}); "#;
+
 /// `mx server.tool '{"json":"args"}'`: prints the result (text, or JSON); fails with the tool's error.
 const BASH_PRELUDE: &str = r#"mx(){ local a=${2:-'{}'}; printf '{"op":"call","tool":"%s","args":%s}\n' "$1" "$a" | socat - "UNIX-CONNECT:$MX_SOCK" | jq -er 'if .ok then (.value|if type=="string" then . else tojson end) else (.error|halt_error(1)) end'; }; "#;
 
@@ -138,10 +142,11 @@ pub async fn run(s: Spec) -> Outcome {
         match &s.bridge {
             Some(b) => {
                 // a file, so that Deno can check it against tools.d.ts
-                let mentioned = crate::omni::mentioned(&s.code);
-                // the declarations for `check` import the library, so it has to be there then too
-                let lib = (mentioned || s.dts.is_some()) && crate::omni::write_lib(&b.join("omniapi")).is_ok();
-                let full = if mentioned && lib { format!("{TS_PRELUDE}{OMNI_PRELUDE}{}", s.code) } else { full };
+                let (want_omni, want_ad, check) = (crate::omni::wants_omni(&s.code), crate::adapters::mentioned(&s.code), s.dts.is_some());
+                // the declarations for `check` import the libraries, so they have to be there then too (all adapters)
+                let lib = (want_omni || check) && crate::omni::write_lib(&b.join("omniapi")).is_ok();
+                let ads = (want_ad || check) && crate::adapters::write_lib(&b.join("adapters"), &s.code, check).is_ok();
+                let full = format!("{TS_PRELUDE}{}{}{}", if want_omni && lib { OMNI_PRELUDE } else { "" }, if want_ad && ads { ADAPTERS_PRELUDE } else { "" }, s.code);
                 let _ = std::fs::write(b.join("main.ts"), &full);
                 if let Some(d) = &s.dts {
                     let _ = std::fs::write(b.join("tools.d.ts"), d);

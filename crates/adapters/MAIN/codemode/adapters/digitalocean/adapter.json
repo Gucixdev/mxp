@@ -1,0 +1,22 @@
+{
+  "id": "digitalocean",
+  "about": "digitalocean: list servers, list plans cheapest first, create and delete a server (bills, not undoable).",
+  "kind": "hosting",
+  "base": "https://api.digitalocean.com/v2",
+  "auth": {
+    "t": "bearer",
+    "env": "DIGITALOCEAN_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "api.digitalocean.com"
+  ],
+  "writes": [
+    "create",
+    "remove"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://www.digitalocean.com/legal/terms-of-service-agreement"
+  }
+}

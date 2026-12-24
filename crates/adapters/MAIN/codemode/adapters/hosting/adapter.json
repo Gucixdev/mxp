@@ -1,0 +1,20 @@
+{
+  "id": "hosting",
+  "about": "The four hosting adapters asked the same way: servers, plans across providers (cheapest first), create, remove.",
+  "kind": "hosting",
+  "hosts": [],
+  "uses": [
+    "hetzner",
+    "digitalocean",
+    "vultr",
+    "linode"
+  ],
+  "writes": [
+    "create",
+    "remove"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "see hetzner, digitalocean, vultr, linode"
+  }
+}

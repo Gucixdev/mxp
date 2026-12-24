@@ -1,0 +1,22 @@
+{
+  "id": "searxng",
+  "about": "Web search on a SearXNG instance you run (JSON format). The base URL is the host's SEARXNG_URL; without it the adapter is off.",
+  "kind": "websearch",
+  "base_env": "SEARXNG_URL",
+  "auth": {
+    "t": "none"
+  },
+  "guard": false,
+  "hosts": [
+    "$SEARXNG_URL"
+  ],
+  "shared": [
+    "web.ts"
+  ],
+  "writes": [],
+  "notes": "The instance must allow format=json (search.formats in its settings.yml); a public instance usually answers 403. The host reads SEARXNG_URL, the script cannot choose the address.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://docs.searxng.org/"
+  }
+}

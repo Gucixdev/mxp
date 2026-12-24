@@ -132,7 +132,7 @@ pub fn declare(servers: &[(String, String, Vec<(String, Value)>)]) -> String {
         s.push_str("  };\n");
     }
     s.push_str(&crate::store::dts_block());
-    s.push_str("};\n/** The `args` of the run: JSON from the `args` parameter. */\ndeclare const args: any;\n/** The omniapi library: llm, mail, notes, media, hosting, api (keys stay outside the sandbox). */\ndeclare const omni: typeof import(\"./omniapi/mod.ts\");\n");
+    s.push_str("};\n/** The `args` of the run: JSON from the `args` parameter. */\ndeclare const args: any;\n/** The omniapi library: llm, media, api, services (model providers; keys stay outside the sandbox). */\ndeclare const omni: typeof import(\"./omniapi/mod.ts\");\n/** The adapters: gmail, outlook, notion, obsidian, hosting, coderabbit, jev, websearch, license, ... adapters.list() names them. */\ndeclare const adapters: typeof import(\"./adapters/mod.ts\");\n");
     s
 }
 

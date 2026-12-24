@@ -1,0 +1,22 @@
+{
+  "id": "hetzner",
+  "about": "hetzner: list servers, list plans cheapest first, create and delete a server (bills, not undoable).",
+  "kind": "hosting",
+  "base": "https://api.hetzner.cloud/v1",
+  "auth": {
+    "t": "bearer",
+    "env": "HCLOUD_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "api.hetzner.cloud"
+  ],
+  "writes": [
+    "create",
+    "remove"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://www.hetzner.com/legal/terms-and-conditions"
+  }
+}

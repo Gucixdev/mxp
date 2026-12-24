@@ -1,0 +1,19 @@
+{
+  "id": "websearch",
+  "about": "Web search with failover: ddg, then searxng, then brave (each only when configured). Returns [{title, url, snippet}] and a next line for mediactx.read.",
+  "kind": "websearch",
+  "hosts": [],
+  "uses": [
+    "ddg",
+    "searxng",
+    "brave"
+  ],
+  "shared": [
+    "web.ts"
+  ],
+  "writes": [],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "see ddg, searxng, brave"
+  }
+}

@@ -1,7 +1,8 @@
-import { startFake } from "./fake.ts";
-import { useFake } from "./direct.ts";
-import { eq, ok, throws, KEY } from "./t.ts";
-import * as hosting from "../hosting.ts";
+import { startFake } from "../test/fake.ts";
+import { useFake } from "../test/direct.ts";
+import { eq, ok, throws, KEY } from "../test/t.ts";
+import { dryRunAll } from "../test/conform.ts";
+import * as hosting from "./adapter.ts";
 
 const fake = () => startFake({
   hetzner: (h) => {
@@ -25,7 +26,7 @@ Deno.test("servers: one shape for the providers that have a key, others are name
   await f.close();
 });
 
-Deno.test("plans: cheapest first, deprecated dropped, filters apply", async () => {
+Deno.test("plans: cheapest first across providers, deprecated dropped, filters apply", async () => {
   const f = fake(); useFake(f, { HCLOUD_TOKEN: KEY("hcloud"), DIGITALOCEAN_TOKEN: KEY("do") });
   const r = await hosting.plans({ min_ram: 0 });
   eq(r.plans.map((p) => [p.provider, p.plan, p.month]), [["hetzner", "cx22", 4.51], ["digitalocean", "s-1vcpu-1gb", 6]]);
@@ -33,18 +34,16 @@ Deno.test("plans: cheapest first, deprecated dropped, filters apply", async () =
   await f.close();
 });
 
-Deno.test("create and delete are dry-run plans until confirm=true", async () => {
+Deno.test("create and remove are dry-run plans until confirm=true", async () => {
   const f = fake(); useFake(f, { HCLOUD_TOKEN: KEY("hcloud") });
-  const c = await hosting.create({ provider: "hetzner", name: "n", plan: "cx22", region: "fsn1", image: "debian-12" });
-  eq(c.dry_run, true);
-  const d = await hosting.remove({ provider: "hetzner", id: "42" });
-  eq(d.dry_run, true);
-  eq(f.log.filter((h) => h.method === "POST" || h.method === "DELETE").length, 0, "nothing was created or deleted");
-  await hosting.create({ provider: "hetzner", name: "n", plan: "cx22", region: "fsn1", image: "debian-12", confirm: true });
+  const spec = { provider: "hetzner", name: "n", plan: "cx22", region: "fsn1", image: "debian-12" };
+  await dryRunAll("hosting", f, { create: () => hosting.create(spec), remove: () => hosting.remove({ provider: "hetzner", id: "42" }) });
+  await hosting.create({ ...spec, confirm: true });
   eq(JSON.parse(f.sent("hetzner", "POST")[0].body), { name: "n", server_type: "cx22", location: "fsn1", image: "debian-12" });
   await hosting.remove({ provider: "hetzner", id: "42", confirm: true });
   eq(f.sent("hetzner", "DELETE").length, 1);
   await throws(() => hosting.remove({ provider: "hetzner", id: "42; rm", confirm: true }), /number/);
-  await throws(() => hosting.create({ provider: "vultr", name: "n", plan: "p", region: "r", image: "i" }), /hetzner or digitalocean/);
+  await throws(() => hosting.create({ ...spec, provider: "vultr" }), /hetzner or digitalocean/);
+  await throws(() => hosting.servers({ provider: "nope" }), /unknown provider/);
   await f.close();
 });

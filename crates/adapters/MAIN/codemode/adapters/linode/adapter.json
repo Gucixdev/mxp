@@ -1,0 +1,19 @@
+{
+  "id": "linode",
+  "about": "linode: list servers, list plans cheapest first. Read only; create and delete are in hetzner and digitalocean.",
+  "kind": "hosting",
+  "base": "https://api.linode.com/v4",
+  "auth": {
+    "t": "bearer",
+    "env": "LINODE_TOKEN"
+  },
+  "guard": true,
+  "hosts": [
+    "api.linode.com"
+  ],
+  "writes": [],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://www.linode.com/legal-tos/"
+  }
+}

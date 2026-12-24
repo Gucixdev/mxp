@@ -2,6 +2,7 @@
 //!
 //! Tools: `run`, `snippet`, `stats`. Everything is local: one SQLite file in the state dir.
 
+mod adapters;
 mod bridge;
 mod db;
 mod dts;

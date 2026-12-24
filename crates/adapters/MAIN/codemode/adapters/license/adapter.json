@@ -1,0 +1,23 @@
+{
+  "id": "license",
+  "about": "SPDX licences offline: lookup by id or by text, permissive or copyleft, what can be combined, compatibility with MIT, Apache-2.0 and GPL. Not legal advice.",
+  "kind": "license",
+  "base": "https://raw.githubusercontent.com/spdx/license-list-data/main",
+  "auth": {
+    "t": "none"
+  },
+  "guard": false,
+  "hosts": [
+    "raw.githubusercontent.com"
+  ],
+  "files": [
+    "adapter.ts",
+    "spdx.json"
+  ],
+  "writes": [],
+  "notes": "Only `ask('<id> text')` and `text()` use the network (the licence text, from the SPDX list); everything else is offline. The data table (spdx.json) is built from the SPDX licence list as kept in mediactx.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://github.com/spdx/license-list-data (the list is CC0-1.0)"
+  }
+}

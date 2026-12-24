@@ -1,0 +1,19 @@
+{
+  "id": "vultr",
+  "about": "vultr: list servers, list plans cheapest first. Read only; create and delete are in hetzner and digitalocean.",
+  "kind": "hosting",
+  "base": "https://api.vultr.com/v2",
+  "auth": {
+    "t": "bearer",
+    "env": "VULTR_API_KEY"
+  },
+  "guard": true,
+  "hosts": [
+    "api.vultr.com"
+  ],
+  "writes": [],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://www.vultr.com/legal/tos/"
+  }
+}

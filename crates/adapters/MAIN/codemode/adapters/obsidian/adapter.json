@@ -1,0 +1,13 @@
+{
+  "id": "obsidian",
+  "about": "Obsidian vault: a folder of .md files. Run with the vault as the working folder of the run, or pass `vault`. No network, no key.",
+  "kind": "notes",
+  "hosts": [],
+  "writes": [
+    "write"
+  ],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "none: reads and writes a folder"
+  }
+}

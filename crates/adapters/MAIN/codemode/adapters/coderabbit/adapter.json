@@ -1,0 +1,20 @@
+{
+  "id": "coderabbit",
+  "about": "CodeRabbit admin and metrics API, read only (GET under /v1/).",
+  "kind": "dev",
+  "base": "https://api.coderabbit.ai",
+  "auth": {
+    "t": "header",
+    "env": "CODERABBIT_API_KEY",
+    "name": "x-coderabbitai-api-key"
+  },
+  "guard": true,
+  "hosts": [
+    "api.coderabbit.ai"
+  ],
+  "writes": [],
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://docs.coderabbit.ai/api"
+  }
+}

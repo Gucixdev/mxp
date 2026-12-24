@@ -68,7 +68,7 @@ ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio se
 
 ## Honest status
 
-It runs every day on one machine (Linux). The adapters have 258 tests between them (graphify 104, codemode 7, external 40,
+It runs every day on one machine (Linux). The adapters have 287 tests between them (graphify 116, codemode 24 in Rust plus 73 in Deno, external 40,
 mediactx 17 (1 skipped), forge 43, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 27. Windows and macOS are not
 tried. Nothing here has a stable API promise yet.
 

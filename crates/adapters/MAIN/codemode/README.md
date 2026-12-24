@@ -62,15 +62,25 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
   (override: `MXP_TOOLS_DIR`).
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
-  omniapi (bridge ops `omni.http`, `omni.providers`). `cargo test -p codemode` runs 14 tests.
+  omniapi and the adapters (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `adapters.rs` the registry,
+  manifest checks and lazy file selection of the adapters. `cargo test -p codemode` runs 24 tests.
 
 ## omniapi
 
-A script that mentions `omni` gets the TypeScript library in `omniapi/` (LLM providers with failover, Gmail, Outlook,
-Obsidian, Notion, media, hosting, REST services) as a global: `await omni.llm.ask({prompt: "ping"})`. The keys stay
-on the host: `src/omni.rs` reads them (environment, `~/.secrets`, `~/.config/openapi/keys.env`; both files are masked
-inside the sandbox), adds them to the request and calls `curl`. One call through `codemode.run` took 37 ms
-(median of 7, local fake server) against 3,549 ms for the Python server. See [omniapi/README.md](omniapi/README.md).
+A script that mentions `omni` gets the TypeScript library in `omniapi/` (LLM providers with failover, media, generic
+REST services) as a global: `await omni.llm.ask({prompt: "ping"})`. The keys stay on the host: `src/omni.rs` reads them
+(environment, `~/.secrets`, `~/.config/openapi/keys.env`; both files are masked inside the sandbox), adds them to the
+request and calls `curl`. One call through `codemode.run` took 39 ms (median of 7, local fake server) against 3,549 ms
+for the Python server. See [omniapi/README.md](omniapi/README.md).
+
+## adapters
+
+A script that mentions `adapters` gets the adapter library in `adapters/`, one folder per service, loaded only for the
+adapters the script names: `adapters.gmail`, `outlook`, `obsidian`, `notion`, `hetzner`, `digitalocean`, `vultr`,
+`linode`, `hosting`, `coderabbit`, `jev`, `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
+(hosts it may reach, key variable names, which operations write, SPDX licence and API terms link) and its own tests;
+writes are plans until `confirm: true`. A call took 25 to 32 ms through `codemode.run` (median of 7, local fake).
+Table of adapters, web search costs and the files: [adapters/README.md](adapters/README.md).
 
 ## Dashboard widget
 

@@ -1,0 +1,420 @@
+//! Adapters, host side: the registry of `adapters/<id>/` (manifest and TypeScript embedded in the binary), the checks of
+//! the manifests, the files a run gets (only the adapters its code names) and the bridge op `omni.adapters`.
+//!
+//! The HTTP side of an adapter (keys, curl on stdin, host and path allowlists, OAuth refresh, the write guard, scrubbing)
+//! is `omni::http`, the same code that serves the model providers; an adapter row is its manifest plus `name = id`.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::OnceLock;
+
+use serde_json::{Value, json};
+
+use crate::omni::Cfg;
+
+pub struct Adapter {
+    pub id: &'static str,
+    pub manifest: Value,
+    ts: &'static str,
+    /// Files next to adapter.ts (data), written with it.
+    files: &'static [(&'static str, &'static str)],
+}
+
+macro_rules! ad {
+    ($id:literal $(, $f:literal)*) => {
+        (
+            $id,
+            include_str!(concat!("../adapters/", $id, "/adapter.json")),
+            include_str!(concat!("../adapters/", $id, "/adapter.ts")),
+            &[$(($f, include_str!(concat!("../adapters/", $id, "/", $f)))),*] as &[(&str, &str)],
+        )
+    };
+}
+
+type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
+const RAW: &[Raw] = &[
+    ad!("brave"), ad!("coderabbit"), ad!("ddg"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
+    ad!("license", "spdx.json"), ad!("linode"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
+];
+
+/// Written for every run that names an adapter: the shared transport and `adapters.list()`.
+const ALWAYS: &[(&str, &str)] = &[("core.ts", include_str!("../adapters/core.ts")), ("list.ts", include_str!("../adapters/list.ts"))];
+/// Written when a selected adapter lists the name in its manifest `shared`.
+const SHARED: &[(&str, &str)] = &[("web.ts", include_str!("../adapters/web.ts"))];
+const MOD: &str = include_str!("../adapters/mod.ts");
+
+pub fn all() -> &'static Vec<Adapter> {
+    static A: OnceLock<Vec<Adapter>> = OnceLock::new();
+    A.get_or_init(|| {
+        let list: Vec<Adapter> = RAW
+            .iter()
+            .map(|(id, json, ts, files)| Adapter { id, manifest: serde_json::from_str(json).unwrap_or_else(|e| panic!("adapters/{id}/adapter.json: {e}")), ts, files })
+            .collect();
+        // the tests keep this empty; a user's own build that breaks a manifest says so once, on stderr
+        for e in validate(&list, &crate::omni::provider_names()) {
+            eprintln!("codemode: adapter manifest: {e}");
+        }
+        list
+    })
+}
+
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or("")
+}
+
+/// The adapters that talk HTTP, as rows for `omni::http`: the manifest with `name` = id.
+pub fn rows() -> &'static Vec<Value> {
+    static R: OnceLock<Vec<Value>> = OnceLock::new();
+    R.get_or_init(|| {
+        all()
+            .iter()
+            .filter(|a| a.manifest["base"].is_string() || a.manifest["base_env"].is_string())
+            .map(|a| {
+                let mut r = a.manifest.clone();
+                r["name"] = json!(a.id);
+                r
+            })
+            .collect()
+    })
+}
+
+/// Names of the environment variables an adapter reads (auth `*env` fields and `base_env`). Never a value.
+pub fn key_names(m: &Value) -> Vec<String> {
+    let mut v: Vec<String> = m["auth"].as_object().into_iter().flatten().filter(|(k, _)| k.ends_with("env")).filter_map(|(_, x)| x.as_str().map(String::from)).collect();
+    if let Some(b) = m["base_env"].as_str() {
+        v.push(b.to_string());
+    }
+    v
+}
+
+/// The op `omni.adapters`: every adapter, `keyed` when everything it needs on the host is set. No key, no address.
+pub fn info(cfg: &Cfg) -> Value {
+    Value::Array(
+        all()
+            .iter()
+            .map(|a| {
+                let m = &a.manifest;
+                let http = m["base"].is_string() || m["base_env"].is_string();
+                let row = rows().iter().find(|r| s(r, "name") == a.id);
+                json!({
+                    "id": a.id, "about": m["about"], "kind": m["kind"], "hosts": m["hosts"], "keys": key_names(m),
+                    "keyed": !http || row.is_some_and(|r| crate::omni::keyed(cfg, r)),
+                    "writes": m["writes"], "uses": m.get("uses").cloned().unwrap_or(json!([])), "license": m["license"], "notes": s(m, "notes"),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Does this code use `adapters`? (loose: a false yes only writes a few small files)
+pub fn mentioned(code: &str) -> bool {
+    code.contains("adapters")
+}
+
+/// `adapters[` followed by anything but a quote picks the adapter at run time, so every adapter is needed.
+fn dynamic(code: &str) -> bool {
+    code.match_indices("adapters[").any(|(i, _)| !matches!(code[i + 9..].trim_start().chars().next(), Some('"' | '\'' | '`')))
+}
+
+/// The adapters a run needs: those whose id the code names, plus what they `uses`; all of them for a dynamic lookup or `all`.
+pub fn select(code: &str, all_of_them: bool) -> Vec<&'static Adapter> {
+    let every = all();
+    if all_of_them || dynamic(code) {
+        return every.iter().collect();
+    }
+    let mut want: HashSet<&str> = every.iter().filter(|a| code.contains(a.id)).map(|a| a.id).collect();
+    loop {
+        let more: Vec<&str> = every.iter().filter(|a| want.contains(a.id)).flat_map(|a| a.manifest["uses"].as_array().into_iter().flatten().filter_map(Value::as_str)).filter(|u| !want.contains(u)).collect();
+        if more.is_empty() {
+            break;
+        }
+        want.extend(more);
+    }
+    every.iter().filter(|a| want.contains(a.id)).collect()
+}
+
+/// `mod.ts` with only the selected adapters.
+fn mod_for(sel: &[&Adapter]) -> String {
+    let ids: HashSet<&str> = sel.iter().map(|a| a.id).collect();
+    MOD.lines()
+        .filter(|l| match l.strip_prefix("export * as ") {
+            Some(r) => r.split_whitespace().next().is_some_and(|id| ids.contains(id)),
+            None => true,
+        })
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
+/// Only the transport (`omniapi` imports it too).
+pub fn write_core(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(dir.join("core.ts"), ALWAYS[0].1)
+}
+
+/// The files of a run: the shared transport, `list.ts`, a `mod.ts` of the selected adapters and each of them with its data.
+pub fn write_lib(dir: &Path, code: &str, all_of_them: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (n, t) in ALWAYS {
+        std::fs::write(dir.join(n), t)?;
+    }
+    let sel = select(code, all_of_them);
+    let shared: HashSet<&str> = sel.iter().flat_map(|a| a.manifest["shared"].as_array().into_iter().flatten().filter_map(Value::as_str)).collect();
+    for (n, t) in SHARED.iter().filter(|(n, _)| shared.contains(n)) {
+        std::fs::write(dir.join(n), t)?;
+    }
+    for a in &sel {
+        let d = dir.join(a.id);
+        std::fs::create_dir_all(&d)?;
+        std::fs::write(d.join("adapter.ts"), a.ts)?;
+        for (n, t) in a.files {
+            std::fs::write(d.join(n), t)?;
+        }
+    }
+    std::fs::write(dir.join("mod.ts"), mod_for(&sel))
+}
+
+/// What is wrong with the manifests (empty when all is well). `providers` are the names of the model-provider table.
+pub fn validate(list: &[Adapter], providers: &[String]) -> Vec<String> {
+    let mut e = Vec::new();
+    let ids: HashSet<&str> = list.iter().map(|a| a.id).collect();
+    let env_ok = |v: &str| v.len() > 2 && v.starts_with(|c: char| c.is_ascii_uppercase()) && v.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    let host = |u: &str| crate::omni::host_of(u).map(String::from);
+    for a in list {
+        let (id, m) = (a.id, &a.manifest);
+        let mut bad = |t: String| e.push(format!("{id}: {t}"));
+        if m["id"] != json!(id) {
+            bad(format!("manifest id is {}", m["id"]));
+        }
+        if !id.starts_with(|c: char| c.is_ascii_lowercase()) || !id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) {
+            bad("id is a-z0-9".into());
+        }
+        if providers.iter().any(|p| p == id) {
+            bad("id is also a name in providers.json".into());
+        }
+        let about = s(m, "about");
+        if about.len() < 10 || about.len() > 260 {
+            bad("about is 10 to 260 characters".into());
+        }
+        if s(m, "kind").is_empty() {
+            bad("kind is missing".into());
+        }
+        if s(&m["license"], "spdx").is_empty() || s(&m["license"], "api_terms").len() < 3 {
+            bad("license needs spdx and api_terms".into());
+        }
+        let hosts: Vec<&str> = m["hosts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_else(|| {
+            bad("hosts is not a list".into());
+            vec![]
+        });
+        if !m["writes"].is_array() {
+            bad("writes is not a list".into());
+        }
+        let http = m["base"].is_string() || m["base_env"].is_string();
+        if let Some(b) = m["base"].as_str() {
+            if !b.starts_with("https://") {
+                bad("base is https".into());
+            }
+            if !host(b).is_some_and(|h| hosts.contains(&h.as_str())) {
+                bad(format!("the host of base {b} is not in hosts"));
+            }
+        }
+        if let Some(v) = m["base_env"].as_str() {
+            if !env_ok(v) || m["base"].is_string() {
+                bad("base_env is a variable name and excludes base".into());
+            }
+            if !hosts.contains(&format!("${v}").as_str()) {
+                bad(format!("hosts needs \"${v}\""));
+            }
+        }
+        if !http && !hosts.is_empty() {
+            bad("hosts without a base".into());
+        }
+        if let Some(t) = m["auth"]["token_url"].as_str() {
+            if !host(t).is_some_and(|h| hosts.contains(&h.as_str())) {
+                bad("the host of token_url is not in hosts".into());
+            }
+        }
+        if http && !matches!(s(&m["auth"], "t"), "none" | "bearer" | "header" | "query" | "basic" | "oauth") {
+            bad("auth.t is none, bearer, header, query, basic or oauth".into());
+        }
+        for n in key_names(m) {
+            if !env_ok(&n) {
+                bad(format!("{n} is not a variable name"));
+            }
+        }
+        let writes = m["writes"].as_array().is_some_and(|w| !w.is_empty());
+        if (writes && http || m["guard"] == json!(true)) && !(http && m["guard"] == json!(true)) {
+            bad("a base with writes needs guard: true, and guard needs a base".into());
+        }
+        for p in m["read_post"].as_array().into_iter().flatten() {
+            if !p.as_str().is_some_and(|p| p.starts_with('/')) {
+                bad("read_post paths start with /".into());
+            }
+        }
+        for u in m["uses"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !ids.contains(u) {
+                bad(format!("uses {u}, which does not exist"));
+            }
+        }
+        for n in m["shared"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !SHARED.iter().any(|(s, _)| *s == n) {
+                bad(format!("shared file {n} is not embedded"));
+            }
+        }
+        if let Some(f) = m["files"].as_array() {
+            let mut want: Vec<&str> = std::iter::once("adapter.ts").chain(a.files.iter().map(|x| x.0)).collect();
+            let mut got: Vec<&str> = f.iter().filter_map(Value::as_str).collect();
+            want.sort();
+            got.sort();
+            if want != got {
+                bad(format!("files {got:?} differ from the embedded {want:?}"));
+            }
+        }
+        // a cycle in `uses`
+        let (mut seen, mut stack) = (HashSet::new(), vec![id]);
+        while let Some(x) = stack.pop() {
+            for u in list.iter().find(|y| y.id == x).into_iter().flat_map(|y| y.manifest["uses"].as_array().into_iter().flatten().filter_map(Value::as_str)) {
+                if u == id {
+                    bad("uses itself through a cycle".into());
+                } else if seen.insert(u) {
+                    stack.push(u);
+                }
+            }
+        }
+    }
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names() -> Vec<String> {
+        crate::omni::provider_names()
+    }
+
+    #[test]
+    fn the_registry_is_the_folder_and_mod_ts() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters");
+        let mut folders: Vec<String> = std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|e| e.path().is_dir() && e.file_name() != "test").map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        folders.sort();
+        let mut reg: Vec<String> = all().iter().map(|a| a.id.to_string()).collect();
+        reg.sort();
+        assert_eq!(folders, reg, "an adapter folder is not in RAW (or the other way round)");
+        let mut in_mod: Vec<String> = MOD.lines().filter_map(|l| l.strip_prefix("export * as ")).filter_map(|r| r.split_whitespace().next()).map(String::from).collect();
+        in_mod.sort();
+        assert_eq!(in_mod, reg, "adapters/mod.ts and the registry differ");
+        for a in all() {
+            for f in ["adapter.test.ts", "adapter.json", "adapter.ts"] {
+                assert!(dir.join(a.id).join(f).is_file(), "{}/{f}", a.id);
+            }
+        }
+    }
+
+    #[test]
+    fn every_manifest_is_valid_and_ids_do_not_collide_with_providers() {
+        assert_eq!(validate(all(), &names()), Vec::<String>::new());
+        assert!(all().len() >= 16, "{}", all().len());
+    }
+
+    #[test]
+    fn validate_names_the_problem() {
+        let bad = |m: Value| {
+            let a = Adapter { id: "x", manifest: m, ts: "", files: &[] };
+            validate(&[a], &["groq".to_string()]).join(" | ")
+        };
+        let good = json!({"id": "x", "about": "a good about line", "kind": "k", "base": "https://api.x.test/v1", "auth": {"t": "bearer", "env": "X_KEY"}, "guard": true, "hosts": ["api.x.test"], "writes": ["send"], "license": {"spdx": "MIT", "api_terms": "https://x.test/terms"}});
+        assert_eq!(bad(good.clone()), "");
+        let mut m = good.clone();
+        m["hosts"] = json!(["other.test"]);
+        assert!(bad(m).contains("not in hosts"));
+        let mut m = good.clone();
+        m["guard"] = json!(false);
+        assert!(bad(m).contains("guard"));
+        let mut m = good.clone();
+        m["base"] = json!("http://api.x.test/v1");
+        assert!(bad(m).contains("https"));
+        let mut m = good.clone();
+        m["auth"]["env"] = json!("lower");
+        assert!(bad(m).contains("variable name"));
+        let mut m = good.clone();
+        m["id"] = json!("y");
+        assert!(bad(m).contains("manifest id"));
+        let mut m = good.clone();
+        m["uses"] = json!(["nope"]);
+        assert!(bad(m).contains("does not exist"));
+        let mut m = good.clone();
+        m["license"] = json!({"spdx": "MIT"});
+        assert!(bad(m).contains("license"));
+        let mut m = good.clone();
+        m["base_env"] = json!("X_URL");
+        assert!(bad(m).contains("base_env"));
+        let a = Adapter { id: "groq", manifest: json!({"id": "groq"}), ts: "", files: &[] };
+        assert!(validate(&[a], &["groq".to_string()]).join("|").contains("also a name in providers.json"));
+    }
+
+    #[test]
+    fn a_run_gets_only_the_adapters_its_code_names() {
+        let ids = |code: &str| select(code, false).iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(ids("await adapters.gmail.search({})"), ["gmail"]);
+        assert_eq!(ids("adapters.obsidian.read(); adapters.notion.read()"), ["notion", "obsidian"]);
+        assert_eq!(ids("await adapters.list()"), Vec::<&str>::new());
+        // `uses` come along, transitively
+        assert_eq!(ids("adapters.hosting.servers()"), ["digitalocean", "hetzner", "hosting", "linode", "vultr"]);
+        assert_eq!(ids("adapters.websearch.search()"), ["brave", "ddg", "searxng", "websearch"]);
+        // a name chosen at run time needs all of them; a literal key does not
+        assert_eq!(ids("adapters[name].search()").len(), all().len());
+        assert_eq!(ids("adapters['gmail'].search()"), ["gmail"]);
+        assert_eq!(select("", true).len(), all().len());
+    }
+
+    #[test]
+    fn the_files_written_are_the_selection_and_nothing_else() {
+        let d = std::env::temp_dir().join(format!("adapters-lib-{}", std::process::id()));
+        write_lib(&d, "adapters.license.ask('MIT'); adapters.ddg.search()", false).unwrap();
+        let mut got: Vec<String> = Vec::new();
+        for e in walk(&d) {
+            got.push(e.strip_prefix(&d).unwrap().to_string_lossy().into_owned());
+        }
+        got.sort();
+        assert_eq!(got, ["core.ts", "ddg/adapter.ts", "license/adapter.ts", "license/spdx.json", "list.ts", "mod.ts", "web.ts"]);
+        let m = std::fs::read_to_string(d.join("mod.ts")).unwrap();
+        assert!(m.contains("export * as license") && m.contains("export * as ddg") && !m.contains("./gmail/") && m.contains("export { list }"), "{m}");
+        let d2 = std::env::temp_dir().join(format!("adapters-lib2-{}", std::process::id()));
+        write_lib(&d2, "adapters.list()", false).unwrap();
+        assert!(!d2.join("web.ts").exists() && !d2.join("gmail").exists());
+        write_core(&d2.join("again")).unwrap();
+        assert!(d2.join("again/core.ts").is_file());
+    }
+
+    fn walk(d: &Path) -> Vec<std::path::PathBuf> {
+        let mut o = Vec::new();
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            if e.path().is_dir() {
+                o.extend(walk(&e.path()));
+            } else {
+                o.push(e.path());
+            }
+        }
+        o
+    }
+
+    #[test]
+    fn the_list_has_every_adapter_names_keys_and_never_values() {
+        let secret = ["fake", "key", "0123456789abcdef"].join("-");
+        let cfg = Cfg { fake: None, key: Box::new({ let s = secret.clone(); move |k| (k == "HCLOUD_TOKEN" || k == "SEARXNG_URL").then(|| s.clone()) }) };
+        let v = info(&cfg);
+        assert!(!v.to_string().contains(&secret), "a value is in the list");
+        let rows = v.as_array().unwrap();
+        assert_eq!(rows.len(), all().len());
+        let by = |n: &str| rows.iter().find(|r| r["id"] == n).unwrap().clone();
+        assert_eq!((by("hetzner")["keyed"].clone(), by("hetzner")["keys"].clone()), (json!(true), json!(["HCLOUD_TOKEN"])));
+        assert_eq!(by("gmail")["keyed"], false);
+        assert_eq!(by("gmail")["writes"], json!(["draft", "send"]));
+        assert_eq!(by("obsidian")["keyed"], true, "no HTTP, nothing to set");
+        assert_eq!(by("ddg")["keyed"], true, "no key");
+        assert_eq!(by("searxng")["keyed"], true);
+        assert_eq!(by("searxng")["keys"], json!(["SEARXNG_URL"]));
+        assert_eq!(by("brave")["keyed"], false);
+        assert!(by("gmail")["license"]["api_terms"].as_str().unwrap().starts_with("https://"));
+    }
+}
