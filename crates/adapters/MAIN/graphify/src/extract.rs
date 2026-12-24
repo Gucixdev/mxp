@@ -70,6 +70,12 @@ pub enum Lang {
     Verilog,
     Vhdl,
     Yaml,
+    Xml,
+    Ejs,
+    Vb,
+    Razor,
+    Astro,
+    Dm,
 }
 
 impl Lang {
@@ -147,6 +153,19 @@ impl Lang {
             "v" | "vh" => Lang::Verilog,
             "vhd" | "vhdl" => Lang::Vhdl,
             "yml" | "yaml" => Lang::Yaml,
+            "xml" | "csproj" | "fsproj" | "vbproj" | "xaml" | "axaml" | "slnx" | "props" | "targets" | "xsd" => Lang::Xml,
+            "ejs" => Lang::Ejs,
+            "vb" => Lang::Vb,
+            "razor" | "cshtml" => Lang::Razor,
+            "astro" => Lang::Astro,
+            "dm" | "dme" => Lang::Dm,
+            // Arduino and Metal sketches are C++, Objective-C++ is read as Objective-C, ArkTS as TypeScript
+            "ino" | "metal" => Lang::Cpp,
+            "mm" => Lang::Objc,
+            "ets" => Lang::Ts,
+            "escript" => Lang::Erlang,
+            "psd1" => Lang::Powershell,
+            "mdx" | "qmd" => Lang::Markdown,
             _ => return None,
         })
     }
@@ -217,6 +236,12 @@ impl Lang {
             Lang::Verilog => "verilog",
             Lang::Vhdl => "vhdl",
             Lang::Yaml => "yaml",
+            Lang::Xml => "xml",
+            Lang::Ejs => "ejs",
+            Lang::Vb => "vb",
+            Lang::Razor => "razor",
+            Lang::Astro => "astro",
+            Lang::Dm => "dm",
         }
     }
     fn ts(self) -> Option<tree_sitter::Language> {
@@ -284,6 +309,12 @@ impl Lang {
             Lang::Verilog => tree_sitter_verilog::LANGUAGE.into(),
             Lang::Vhdl => tree_sitter_vhdl::LANGUAGE.into(),
             Lang::Yaml => tree_sitter_yaml::LANGUAGE.into(),
+            Lang::Xml => tree_sitter_xml::LANGUAGE_XML.into(),
+            Lang::Ejs => tree_sitter_embedded_template::LANGUAGE.into(),
+            Lang::Vb => tree_sitter_vb_dotnet::LANGUAGE.into(),
+            Lang::Razor => tree_sitter_razor::LANGUAGE.into(),
+            Lang::Astro => tree_sitter_astro_next::LANGUAGE.into(),
+            Lang::Dm => tree_sitter_dm::LANGUAGE.into(),
             Lang::Sql | Lang::Markdown => return None,
         })
     }
@@ -446,6 +477,14 @@ fn spec(l: Lang) -> Option<&'static Spec> {
         Lang::Verilog => s!(&[("module_declaration", "struct"), ("function_body_declaration", "fn"), ("task_body_declaration", "fn")], &["tf_call", "module_instantiation", "checker_instantiation"], &["include_compiler_directive"], &[], &[]),
         Lang::Vhdl => s!(&[("entity_declaration", "struct"), ("architecture_definition", "impl"), ("package_declaration", "mod"), ("function_specification", "fn"), ("procedure_specification", "fn")], &["procedure_call_statement", "component_instantiation_statement"], &["use_clause", "library_clause"], &[], &[]),
         Lang::Yaml => s!(&[], &[], &[], &[], &[]),
+        // `xml_pass()` reads elements and attributes; `ejs_pass()` parses the code between the tags as JS
+        Lang::Xml | Lang::Ejs => s!(&[], &[], &[], &[], &[]),
+        // `Inherits` / `Implements` parse as fields in this grammar, they are read from the source lines in `parse`
+        Lang::Vb => s!(&[("class_block", "class"), ("module_block", "mod"), ("structure_block", "struct"), ("interface_block", "interface"), ("enum_block", "enum"), ("namespace_block", "mod"), ("method_declaration", "fn"), ("constructor_declaration", "fn"), ("delegate_declaration", "type")], &["invocation"], &["imports_statement"], &[], &[]),
+        Lang::Razor => s!(&[("class_declaration", "class"), ("interface_declaration", "interface"), ("struct_declaration", "struct"), ("enum_declaration", "enum"), ("method_declaration", "fn"), ("local_function_statement", "fn")], &["invocation_expression"], &["razor_using_directive", "using_directive"], &[("base_list", "extends")], &["identifier_type"]),
+        Lang::Astro => s!(&[], &[], &[], &[], &[]),
+        // `/mob/player` is a subtype of `/mob`; the nesting of the path is the inheritance
+        Lang::Dm => s!(&[("type_definition", "class"), ("subtype_definition", "class"), ("proc_definition", "fn"), ("proc_override", "fn"), ("verb_definition", "fn")], &["call_expression"], &["preproc_include"], &[], &[]),
         Lang::Proto => s!(&[("message", "struct"), ("enum", "enum"), ("service", "trait"), ("rpc", "fn")], &[], &["import"], &[], &["message_or_enum_type"]),
         _ => return None,
     })
@@ -487,6 +526,11 @@ pub fn dump(lang: Lang, src: &[u8], max_depth: usize) -> String {
             }
         }
     }
+}
+
+/// 1-based line of a byte offset
+fn tag_line(src: &[u8], at: usize) -> u32 {
+    src[..at.min(src.len())].iter().filter(|&&b| b == b'\n').count() as u32 + 1
 }
 
 pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
@@ -535,8 +579,12 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
         w.visit(root, Some(0), Some(0), 0);
         return out;
     }
-    if matches!(lang, Lang::Html | Lang::Svelte) {
+    if matches!(lang, Lang::Html | Lang::Svelte | Lang::Astro) {
         w.markup(root, 0);
+    } else if lang == Lang::Xml {
+        w.xml(root, None, 0);
+    } else if lang == Lang::Ejs {
+        w.ejs(root);
     } else {
         w.visit(root, None, None, 0);
     }
@@ -556,6 +604,29 @@ pub fn parse(lang: Lang, src: &[u8], path: &str) -> Parsed {
             // the head of a declaration parses as a call too: `def f(x)`, `include Mod(T)`, `template t(x) = x`
             let decl: Vec<(String, u32)> = out.syms.iter().map(|s| (s.name.clone(), s.line)).chain(out.refs.iter().filter(|r| r.kind != "calls").map(|r| (r.name.clone(), r.line))).collect();
             out.refs.retain(|r| r.kind != "calls" || !decl.iter().any(|d| d.0 == r.name && d.1 == r.line));
+        }
+        Lang::Vb => {
+            let text = String::from_utf8_lossy(src);
+            let lines: Vec<&str> = text.lines().collect();
+            let heads: Vec<(usize, u32, &'static str)> = out.syms.iter().enumerate().filter(|(_, s)| matches!(s.kind, "class" | "struct" | "interface")).map(|(i, s)| (i, s.line, s.kind)).collect();
+            for (me, line, _) in heads {
+                // the lines right after the header, before the first member
+                for (j, raw) in lines.iter().enumerate().skip(line as usize) {
+                    let t = raw.trim();
+                    if t.is_empty() || t.starts_with('\'') {
+                        continue;
+                    }
+                    let low = t.to_lowercase();
+                    let (kind, rest) = if low.starts_with("inherits ") { ("extends", &t[9..]) } else if low.starts_with("implements ") { ("implements", &t[11..]) } else { break };
+                    for b in rest.split(',') {
+                        let b = b.trim().split('(').next().unwrap_or("").trim();
+                        let b = b.rsplit('.').next().unwrap_or("");
+                        if !b.is_empty() {
+                            out.refs.push(Ref { src: Some(me), name: b.to_string(), kind, line: j as u32 + 1, method: false });
+                        }
+                    }
+                }
+            }
         }
         // Fortran ignores case: `CALL Greet` must find `subroutine greet`
         Lang::Fortran => {
@@ -842,7 +913,7 @@ impl Walk<'_> {
             return None;
         }
         let k = n.kind();
-        if k.ends_with("identifier") || k == "property_identifier" || k == "field_identifier" || (k == "name" && self.lang == Lang::Php) {
+        if k.ends_with("identifier") || k == "property_identifier" || k == "field_identifier" || (k == "name" && self.lang == Lang::Php) || (k == "constant" && self.lang == Lang::Ruby) {
             return Some(self.text(n).to_string());
         }
         let spec_lang = spec(self.lang).is_some();
@@ -1199,6 +1270,8 @@ impl Walk<'_> {
         match n.kind() {
             "comment" => self.note(n, None),
             "start_tag" | "self_closing_tag" => self.tag(n),
+            // Astro: the code between the `---` fences
+            "frontmatter_js_block" => self.embed(n, Lang::Ts),
             _ => {}
         }
         if matches!(n.kind(), "script_element" | "style_element") {
@@ -1263,13 +1336,124 @@ impl Walk<'_> {
         }
     }
 
+    /// XML, MSBuild projects (`.csproj`) and XAML: `x:Class` is a class, named elements are sections, event
+    /// attributes call the handler, `Include` / `Source` / `Project` point at other files or packages.
+    fn xml(&mut self, n: Node, cls: Option<usize>, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        let mut cls = cls;
+        match n.kind() {
+            "Comment" => self.note(n, None),
+            "element" => {
+                let mut c = n.walk();
+                if let Some(tag) = n.named_children(&mut c).find(|x| matches!(x.kind(), "STag" | "EmptyElemTag")) {
+                    cls = self.xml_tag(tag, cls);
+                }
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        for ch in n.named_children(&mut c) {
+            self.xml(ch, cls, depth + 1);
+        }
+    }
+
+    /// the class this element opens, if it has `x:Class`; otherwise the class it is inside
+    fn xml_tag(&mut self, tag: Node, cls: Option<usize>) -> Option<usize> {
+        const HANDLERS: &[&str] = &["Click", "DoubleClick", "Loaded", "Unloaded", "Closed", "Closing", "Checked", "Unchecked", "TextChanged", "SelectionChanged", "MouseDown", "MouseUp", "MouseEnter", "MouseLeave", "KeyDown", "KeyUp", "Tapped", "PointerPressed", "ValueChanged", "Activated", "Initialized", "Opened"];
+        let line = tag.start_position().row as u32 + 1;
+        let mut c = tag.walk();
+        let name = tag.named_children(&mut c).find(|x| x.kind() == "Name").map(|x| self.text(x).to_string()).unwrap_or_default();
+        let mut c = tag.walk();
+        let attrs: Vec<(String, String)> = tag
+            .named_children(&mut c)
+            .filter(|a| a.kind() == "Attribute")
+            .filter_map(|a| {
+                let mut c2 = a.walk();
+                let k = a.named_children(&mut c2).find(|x| x.kind() == "Name").map(|x| self.text(x).to_string())?;
+                let v = a.named_children(&mut c2).find(|x| x.kind() == "AttValue").map(|x| self.text(x).trim_matches(['"', '\'']).to_string())?;
+                Some((k, v))
+            })
+            .collect();
+        let mut cls = cls;
+        for (k, v) in &attrs {
+            if v.is_empty() || v.len() > 200 {
+                continue;
+            }
+            if matches!(k.as_str(), "x:Class" | "Class") && cls.is_none() {
+                self.out.syms.push(Sym { kind: "class", name: v.clone(), line, end: line, sig: clip(&format!("<{name} {k}=\"{v}\">"), 200), parent: None, doc: String::new() });
+                cls = Some(self.out.syms.len() - 1);
+            }
+        }
+        for (k, v) in attrs {
+            if v.is_empty() || v.len() > 200 {
+                continue;
+            }
+            let plain = !v.contains(['{', '*', '\n']);
+            if matches!(k.as_str(), "x:Name" | "Name" | "x:Key" | "id" | "android:id") && plain && v.len() < 80 && self.out.syms.len() < 400 {
+                self.out.syms.push(Sym { kind: "section", name: v.clone(), line, end: line, sig: clip(&format!("<{name} {k}=\"{v}\">"), 200), parent: cls, doc: String::new() });
+            } else if matches!(k.as_str(), "Include" | "Update" | "Source" | "Project" | "Sdk" | "href" | "src") && plain && !matches!(name.as_str(), "Compile" | "Content" | "None" | "EmbeddedResource") {
+                self.out.imports.push((v.split(',').next().unwrap_or(&v).trim().to_string(), line));
+            } else if HANDLERS.contains(&k.as_str()) && plain && v.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                self.out.refs.push(Ref { src: cls, name: v, kind: "calls", line, method: false });
+            }
+        }
+        // `<local:Gauge/>`: a control of the project, not of the framework
+        if let Some((pre, local)) = name.split_once(':')
+            && !matches!(pre, "x" | "d" | "mc" | "sys")
+        {
+            self.out.refs.push(Ref { src: cls, name: local.to_string(), kind: "calls", line, method: false });
+        }
+        cls
+    }
+
+    /// EJS: the text between the tags is blanked (newlines kept, so lines stay right), what is left is JS
+    fn ejs(&mut self, root: Node) {
+        let mut codes = Vec::new();
+        let mut stack = vec![root];
+        while let Some(x) = stack.pop() {
+            if x.kind() == "code" {
+                codes.push((x.start_byte(), x.end_byte()));
+                continue;
+            }
+            let mut c = x.walk();
+            let kids: Vec<Node> = x.named_children(&mut c).collect();
+            stack.extend(kids.into_iter().rev());
+        }
+        let mut buf: Vec<u8> = self.src.iter().map(|&b| if b == b'\n' { b } else { b' ' }).collect();
+        let mut prev_end = None;
+        for (a, b) in codes {
+            // `<%= a %><%= b %>` must not run together
+            if let Some(e) = prev_end.filter(|e| *e < buf.len() && buf[*e] != b'\n') {
+                buf[e] = b';';
+            }
+            buf[a..b].copy_from_slice(&self.src[a..b]);
+            prev_end = Some(b);
+            let code = String::from_utf8_lossy(&self.src[a..b]).into_owned();
+            if let Some(i) = code.find("include(") {
+                let rest = &code[i + 8..];
+                if let Some(q) = rest.chars().next().filter(|q| matches!(q, '\'' | '"')) {
+                    if let Some(end) = rest[1..].find(q) {
+                        self.out.imports.push((rest[1..1 + end].to_string(), tag_line(self.src, a)));
+                    }
+                }
+            }
+        }
+        self.embed_bytes(&buf, 0, Lang::Js);
+        self.out.refs.retain(|r| r.name != "include");
+    }
+
     /// parse the text of `raw` as `sub` and merge the result, moving its lines to where the text sits in the file
     fn embed(&mut self, raw: Node, sub: Lang) {
         let body = &self.src[raw.start_byte()..raw.end_byte()];
+        self.embed_bytes(body, raw.start_position().row as u32, sub);
+    }
+
+    fn embed_bytes(&mut self, body: &[u8], base: u32, sub: Lang) {
         if body.iter().all(|b| b.is_ascii_whitespace()) {
             return;
         }
-        let base = raw.start_position().row as u32;
         let p = parse(sub, body, "");
         let off = self.out.syms.len();
         for mut s in p.syms {
@@ -1699,6 +1883,15 @@ impl Walk<'_> {
                     }
                 }
             }
+            Lang::Dm if k == "subtype_definition" => {
+                if let Some(me) = nc
+                    && let Some(par) = self.out.syms[me].parent
+                    && self.out.syms[par].kind == "class"
+                {
+                    let name = self.out.syms[par].name.clone();
+                    self.out.refs.push(Ref { src: Some(me), name, kind: "extends", line, method: false });
+                }
+            }
             Lang::Erlang if k == "behaviour_attribute" => {
                 let me = self.out.syms.iter().rposition(|s| s.kind == "mod");
                 if let (Some(b), Some(me)) = (n.child_by_field_name("name"), me) {
@@ -1801,7 +1994,7 @@ impl Walk<'_> {
             _ => {}
         }
         if sp.calls.contains(&k) {
-            let skip = (lang == Lang::Haskell && n.child_by_field_name("function").is_none()) || lang == Lang::Julia && n.parent().is_some_and(|p| p.kind() == "signature" || (p.kind() == "assignment" && p.named_child(0).is_some_and(|c| c.id() == n.id())));
+            let skip = (lang == Lang::Dm && n.child_by_field_name("function").is_some_and(|f| f.kind() == "parent_proc")) || (lang == Lang::Haskell && n.child_by_field_name("function").is_none()) || lang == Lang::Julia && n.parent().is_some_and(|p| p.kind() == "signature" || (p.kind() == "assignment" && p.named_child(0).is_some_and(|c| c.id() == n.id())));
             let callee = ["function", "callee", "expr", "method"].iter().find_map(|f| n.child_by_field_name(f)).or_else(|| n.named_child(0));
             if let Some(c) = callee.filter(|_| !skip) {
                 let ck = c.kind();
@@ -1827,7 +2020,7 @@ impl Walk<'_> {
             let word = raw
                 .split_whitespace()
                 .map(|w| w.trim_matches(['"', '\'', ';', '<', '>', ',', '(', ')', '-', '@', '`']))
-                .find(|w| !w.is_empty() && !matches!(*w, "import" | "using" | "open" | "include" | "include_lib" | "use" | "qualified" | "static" | "type" | "safe" | "module" | "with" | "uses" | "library" | "include"));
+                .find(|w| !w.is_empty() && !matches!(*w, "import" | "Imports" | "using" | "open" | "include" | "include_lib" | "use" | "qualified" | "static" | "type" | "safe" | "module" | "with" | "uses" | "library" | "include"));
             if let Some(w) = word {
                 self.out.imports.push((w.trim_end_matches(':').to_string(), line));
             }
@@ -2185,7 +2378,7 @@ impl Walk<'_> {
         let first = n.start_position().row as u32 + 1;
         for (i, l) in t.lines().enumerate() {
             let line = first + i as u32;
-            let body = l.trim().trim_start_matches(['/', '*', '#', ';', '-', '%', '!', '(', ' ']).trim().trim_end_matches(['*', '/', ')']).trim();
+            let body = l.trim().trim_start_matches(['/', '*', '#', ';', '-', '%', '!', '(', '<', ' ']).trim().trim_end_matches(['*', '/', ')', '-', '>']).trim();
             if PREFIXES.iter().any(|p| body.starts_with(p)) {
                 self.out.syms.push(Sym { kind: "note", name: clip(body, 80), line, end: line, sig: clip(body, 200), parent, doc: String::new() });
             }
@@ -3119,12 +3312,12 @@ mod tests {
     /// Every language, once. `index` is an exhaustive match, so a new `Lang` variant does not compile until it is
     /// added there, and `all_list_is_complete` then fails until it is added to `ALL` and given a case.
     const ALL: &[Lang] = &[
-        Lang::Rust, Lang::Python, Lang::Js, Lang::Ts, Lang::Tsx, Lang::Go, Lang::C, Lang::Cpp, Lang::Java, Lang::Bash, Lang::Cs, Lang::Ruby, Lang::Php, Lang::Kotlin, Lang::Lua, Lang::Gd, Lang::Swift, Lang::Scala, Lang::Zig, Lang::Elixir, Lang::Dart, Lang::Haskell, Lang::Ocaml, Lang::Julia, Lang::R, Lang::Hcl, Lang::Nix, Lang::Erlang, Lang::Powershell, Lang::Objc, Lang::Proto, Lang::Sql, Lang::Markdown, Lang::Ada, Lang::Cmake, Lang::Lisp, Lang::Crystal, Lang::Css, Lang::Cuda, Lang::D, Lang::Elisp, Lang::Elm, Lang::Fish, Lang::Fortran, Lang::Fsharp, Lang::Gleam, Lang::Glsl, Lang::Graphql, Lang::Groovy, Lang::Html, Lang::Json, Lang::Luau, Lang::Make, Lang::Nim, Lang::Odin, Lang::Pascal, Lang::Racket, Lang::Scheme, Lang::Solidity, Lang::Svelte, Lang::Sv, Lang::Toml, Lang::Verilog, Lang::Vhdl, Lang::Yaml,
+        Lang::Rust, Lang::Python, Lang::Js, Lang::Ts, Lang::Tsx, Lang::Go, Lang::C, Lang::Cpp, Lang::Java, Lang::Bash, Lang::Cs, Lang::Ruby, Lang::Php, Lang::Kotlin, Lang::Lua, Lang::Gd, Lang::Swift, Lang::Scala, Lang::Zig, Lang::Elixir, Lang::Dart, Lang::Haskell, Lang::Ocaml, Lang::Julia, Lang::R, Lang::Hcl, Lang::Nix, Lang::Erlang, Lang::Powershell, Lang::Objc, Lang::Proto, Lang::Sql, Lang::Markdown, Lang::Ada, Lang::Cmake, Lang::Lisp, Lang::Crystal, Lang::Css, Lang::Cuda, Lang::D, Lang::Elisp, Lang::Elm, Lang::Fish, Lang::Fortran, Lang::Fsharp, Lang::Gleam, Lang::Glsl, Lang::Graphql, Lang::Groovy, Lang::Html, Lang::Json, Lang::Luau, Lang::Make, Lang::Nim, Lang::Odin, Lang::Pascal, Lang::Racket, Lang::Scheme, Lang::Solidity, Lang::Svelte, Lang::Sv, Lang::Toml, Lang::Verilog, Lang::Vhdl, Lang::Yaml, Lang::Xml, Lang::Ejs, Lang::Vb, Lang::Razor, Lang::Astro, Lang::Dm,
     ];
 
     fn index(l: Lang) -> usize {
         match l {
-            Lang::Rust => 0, Lang::Python => 1, Lang::Js => 2, Lang::Ts => 3, Lang::Tsx => 4, Lang::Go => 5, Lang::C => 6, Lang::Cpp => 7, Lang::Java => 8, Lang::Bash => 9, Lang::Cs => 10, Lang::Ruby => 11, Lang::Php => 12, Lang::Kotlin => 13, Lang::Lua => 14, Lang::Gd => 15, Lang::Swift => 16, Lang::Scala => 17, Lang::Zig => 18, Lang::Elixir => 19, Lang::Dart => 20, Lang::Haskell => 21, Lang::Ocaml => 22, Lang::Julia => 23, Lang::R => 24, Lang::Hcl => 25, Lang::Nix => 26, Lang::Erlang => 27, Lang::Powershell => 28, Lang::Objc => 29, Lang::Proto => 30, Lang::Sql => 31, Lang::Markdown => 32, Lang::Ada => 33, Lang::Cmake => 34, Lang::Lisp => 35, Lang::Crystal => 36, Lang::Css => 37, Lang::Cuda => 38, Lang::D => 39, Lang::Elisp => 40, Lang::Elm => 41, Lang::Fish => 42, Lang::Fortran => 43, Lang::Fsharp => 44, Lang::Gleam => 45, Lang::Glsl => 46, Lang::Graphql => 47, Lang::Groovy => 48, Lang::Html => 49, Lang::Json => 50, Lang::Luau => 51, Lang::Make => 52, Lang::Nim => 53, Lang::Odin => 54, Lang::Pascal => 55, Lang::Racket => 56, Lang::Scheme => 57, Lang::Solidity => 58, Lang::Svelte => 59, Lang::Sv => 60, Lang::Toml => 61, Lang::Verilog => 62, Lang::Vhdl => 63, Lang::Yaml => 64,
+            Lang::Rust => 0, Lang::Python => 1, Lang::Js => 2, Lang::Ts => 3, Lang::Tsx => 4, Lang::Go => 5, Lang::C => 6, Lang::Cpp => 7, Lang::Java => 8, Lang::Bash => 9, Lang::Cs => 10, Lang::Ruby => 11, Lang::Php => 12, Lang::Kotlin => 13, Lang::Lua => 14, Lang::Gd => 15, Lang::Swift => 16, Lang::Scala => 17, Lang::Zig => 18, Lang::Elixir => 19, Lang::Dart => 20, Lang::Haskell => 21, Lang::Ocaml => 22, Lang::Julia => 23, Lang::R => 24, Lang::Hcl => 25, Lang::Nix => 26, Lang::Erlang => 27, Lang::Powershell => 28, Lang::Objc => 29, Lang::Proto => 30, Lang::Sql => 31, Lang::Markdown => 32, Lang::Ada => 33, Lang::Cmake => 34, Lang::Lisp => 35, Lang::Crystal => 36, Lang::Css => 37, Lang::Cuda => 38, Lang::D => 39, Lang::Elisp => 40, Lang::Elm => 41, Lang::Fish => 42, Lang::Fortran => 43, Lang::Fsharp => 44, Lang::Gleam => 45, Lang::Glsl => 46, Lang::Graphql => 47, Lang::Groovy => 48, Lang::Html => 49, Lang::Json => 50, Lang::Luau => 51, Lang::Make => 52, Lang::Nim => 53, Lang::Odin => 54, Lang::Pascal => 55, Lang::Racket => 56, Lang::Scheme => 57, Lang::Solidity => 58, Lang::Svelte => 59, Lang::Sv => 60, Lang::Toml => 61, Lang::Verilog => 62, Lang::Vhdl => 63, Lang::Yaml => 64, Lang::Xml => 65, Lang::Ejs => 66, Lang::Vb => 67, Lang::Razor => 68, Lang::Astro => 69, Lang::Dm => 70,
         }
     }
 
@@ -3201,6 +3394,13 @@ mod tests {
         (Lang::Pascal, "program Demo;\nuses SysUtils, Classes;\ntype\n  IFoo = interface\n    procedure Do1;\n  end;\n  TBar = class(TObject, IFoo)\n    constructor Create;\n  end;\n  TRec = record a: Integer; end;\nconstructor TBar.Create;\nbegin Helper(2); end;\nprocedure Helper(x: Integer);\nbegin Writeln(x); end;\nbegin Helper(1); end.\n", &["interface IFoo", "method Do1", "class TBar", "method Create", "struct TRec", "fn Helper"], &["Helper", "Writeln"], &["SysUtils", "Classes"], &["extends TObject", "implements IFoo"]),
         (Lang::Sv, "`include \"a.svh\"\npackage pk;\n  function int helper(int s); return s; endfunction\nendpackage\nmodule m(input clk);\n  import pk::*;\n  sub u1 (.a(clk));\n  initial begin $display(\"x\"); helper(1); end\nendmodule\nclass B; endclass\nclass C extends B; function void run(); helper(1); endfunction endclass\ninterface ifc; endinterface\n", &["mod pk", "fn helper", "struct m", "class B", "class C", "method run", "interface ifc"], &["sub", "helper"], &["a.svh", "pk"], &["extends B"]),
         (Lang::Verilog, "`include \"a.vh\"\nmodule m(input clk, output reg q);\n  sub u1 (.a(clk));\n  function integer helper(input integer s); helper = s; endfunction\n  task t; begin end endtask\n  always @(posedge clk) q <= helper(1);\nendmodule\n", &["struct m", "method helper", "method t"], &["sub", "helper"], &["a.vh"], &[]),
+        // grammars added for the languages the original covers and we did not
+        (Lang::Xml, "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <!-- NOTE: demo -->\n  <ItemGroup>\n    <PackageReference Include=\"Newtonsoft.Json\" Version=\"13.0\" />\n    <ProjectReference Include=\"..\\Lib\\Lib.csproj\" />\n  </ItemGroup>\n</Project>\n", &["note NOTE: demo"], &[], &["Microsoft.NET.Sdk", "Newtonsoft.Json", "..\\Lib\\Lib.csproj"], &[]),
+        (Lang::Ejs, "<h1><%= title %></h1>\n<% function fmt(x) { return x; } %>\n<% items.forEach(function(i) { helper(fmt(i)); }) %>\n<%- include('partials/head') %>\n", &["fn fmt"], &["helper", "fmt"], &["partials/head"], &[]),
+        (Lang::Vb, "Imports System.IO\nNamespace Demo\n  Public Class P\n    Inherits B\n    Implements IFoo, IBar\n    Public Sub Greet()\n      Helper(1)\n    End Sub\n    Public Function Helper(x As Integer) As Integer\n      Return x\n    End Function\n  End Class\n  Module M\n  End Module\nEnd Namespace\n", &["mod Demo", "class P", "method Greet", "method Helper", "mod M"], &["Helper"], &["System.IO"], &["extends B", "implements IFoo", "implements IBar"]),
+        (Lang::Razor, "@using System.Linq\n@model Foo\n@functions {\n  string Helper(string s) { return s; }\n}\n<div>@Helper(\"a\")</div>\n@{ var x = Other(1); }\n", &["fn Helper"], &["Helper", "Other"], &["System.Linq"], &[]),
+        (Lang::Astro, "---\nimport Layout from '../layouts/Layout.astro';\nconst x = helper(1);\nfunction helper(n) { return n; }\n---\n<Layout title=\"x\"><h1>{x}</h1></Layout>\n", &["fn helper"], &["helper", "Layout"], &["../layouts/Layout.astro"], &[]),
+        (Lang::Dm, "#include \"other.dm\"\n/mob/player\n\tproc/Greet()\n\t\thelper(1)\n/proc/helper(n)\n\treturn n\n/datum/thing/New()\n\t..()\n", &["class mob", "class player", "method Greet", "fn helper", "method New"], &["helper"], &["other.dm"], &["extends mob", "extends datum"]),
     ];
 
     #[test]
@@ -3235,6 +3435,87 @@ mod tests {
             for want in *bases {
                 assert!(b.iter().any(|x| x == want), "{l:?}: ref {want} not in {b:?}");
             }
+        }
+    }
+
+    /// "kind name" of every ref that is not a plain call, "note" / "cite" symbols, and calls, for one source
+    fn edges(l: Lang, src: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let p = parse(l, src.as_bytes(), "t");
+        (
+            p.refs.iter().filter(|r| r.kind != "calls").map(|r| format!("{} {}", r.kind, r.name)).collect(),
+            p.syms.iter().filter(|s| matches!(s.kind, "note" | "cite")).map(|s| format!("{} {}", s.kind, s.name)).collect(),
+            p.refs.iter().filter(|r| r.kind == "calls").map(|r| r.name.clone()).collect(),
+        )
+    }
+
+    #[test]
+    fn inheritance_in_the_thin_languages() {
+        let cases: &[(Lang, &str, &[&str])] = &[
+            (Lang::Objc, "@interface P : B <Proto1>\n@end\n", &["extends B", "implements Proto1"]),
+            (Lang::Julia, "abstract type Shape end\nstruct Circle{T} <: Shape\n  r::T\nend\n", &["extends Shape"]),
+            (Lang::Haskell, "class Shape a where\n  area :: a -> Double\ndata P = P Int deriving (Show, Eq)\ninstance Shape P where\n  area _ = 1\n", &["implements Shape", "implements Show", "implements Eq"]),
+            (Lang::Erlang, "-module(p).\n-behaviour(gen_server).\n", &["implements gen_server"]),
+            (Lang::Elixir, "defmodule P do\n  @behaviour Foo\n  use GenServer\nend\ndefimpl Proto, for: P do\nend\n", &["implements Foo", "implements GenServer", "implements Proto"]),
+            (Lang::Powershell, "class P : Base, IFoo { }\n", &["extends Base", "implements IFoo"]),
+            (Lang::Scala, "class P extends B with G with H { }\n", &["extends B", "implements G", "implements H"]),
+            (Lang::Groovy, "class P extends B implements I, J { }\ninterface K extends L {}\n", &["extends B", "implements I", "implements J", "extends L"]),
+            (Lang::Fortran, "module m\n  type, extends(base) :: pt\n  end type\nend module\n", &["extends base"]),
+            (Lang::Pascal, "unit u;\ninterface\ntype\n  TBar = class(TObject, IFoo)\n  end;\nimplementation\nend.\n", &["extends TObject", "implements IFoo"]),
+            (Lang::Graphql, "type User implements Node & Other { id: ID }\n", &["implements Node", "implements Other"]),
+            (Lang::Sv, "class B; endclass\nclass C extends B; endclass\n", &["extends B"]),
+            (Lang::Fsharp, "type Dog() =\n  inherit Animal()\n  interface IDisposable with\n    member this.Dispose() = ()\n", &["extends Animal", "implements IDisposable"]),
+            (Lang::Go, "package p\ntype A struct { B; *pkg.C }\ntype I interface { J }\n", &["extends B", "extends C", "extends J"]),
+            (Lang::Nim, "type\n  P = object of Base\n", &["extends Base"]),
+            (Lang::Crystal, "class P < Base\n  include Comparable(P)\nend\n", &["extends Base", "implements Comparable"]),
+            (Lang::Racket, "(struct pt3 point (z))\n", &["extends point"]),
+            (Lang::Lisp, "(defclass child (base mixin) ())\n", &["extends base", "implements mixin"]),
+        ];
+        for (l, src, want) in cases {
+            let (e, _, _) = edges(*l, src);
+            for w in *want {
+                assert!(e.iter().any(|x| x == w), "{l:?}: {w} not in {e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rationale_comments_and_citations_become_symbols() {
+        let (_, notes, _) = edges(Lang::Python, "# NOTE: keep the order\n# see ADR 11 and rfc-793\ndef f():\n    # HACK: wait for the lock\n    pass\n");
+        assert!(notes.contains(&"note NOTE: keep the order".to_string()), "{notes:?}");
+        assert!(notes.contains(&"note HACK: wait for the lock".to_string()), "{notes:?}");
+        assert!(notes.contains(&"cite ADR-0011".to_string()), "{notes:?}");
+        assert!(notes.contains(&"cite RFC-793".to_string()), "{notes:?}");
+        // an ordinary comment is not a note, and a word that merely contains `adr` is not a citation
+        let (_, notes, _) = edges(Lang::Rust, "// just a comment about the address\nfn f() {}\n");
+        assert!(notes.is_empty(), "{notes:?}");
+        let (_, notes, _) = edges(Lang::Js, "/* WHY: the API is flaky */\nfunction f() {}\n");
+        assert_eq!(notes, vec!["note WHY: the API is flaky".to_string()]);
+    }
+
+    #[test]
+    fn a_function_used_as_a_value_is_called_through_its_name() {
+        let (_, _, calls) = edges(Lang::Python, "def helper(x):\n    return x\nHANDLERS = {'a': helper}\ndef run(f):\n    return f\ndef main():\n    run(helper)\n");
+        assert_eq!(calls.iter().filter(|c| *c == "helper").count(), 2, "{calls:?}");
+        // an argument that names nothing defined in the file stays out
+        let (_, _, calls) = edges(Lang::Js, "function main(a) { go(a, unknown); }\n");
+        assert!(!calls.iter().any(|c| c == "unknown" || c == "a"), "{calls:?}");
+    }
+
+    #[test]
+    fn xaml_classes_names_and_handlers() {
+        let src = "<Window x:Class=\"App.MainWindow\" xmlns:x=\"x\" xmlns:local=\"l\">\n  <Button x:Name=\"Go\" Click=\"OnGo\" />\n  <local:Gauge />\n  <ResourceDictionary Source=\"Styles.xaml\" />\n</Window>\n";
+        let p = parse(Lang::Xml, src.as_bytes(), "t");
+        let s: Vec<String> = p.syms.iter().map(|s| format!("{} {}", s.kind, s.name)).collect();
+        assert!(s.contains(&"class App.MainWindow".to_string()) && s.contains(&"section Go".to_string()), "{s:?}");
+        let c: Vec<&str> = p.refs.iter().filter(|r| r.kind == "calls").map(|r| r.name.as_str()).collect();
+        assert!(c.contains(&"OnGo") && c.contains(&"Gauge"), "{c:?}");
+        assert!(p.imports.iter().any(|i| i.0 == "Styles.xaml"), "{:?}", p.imports);
+    }
+
+    #[test]
+    fn extensions_map_to_a_language() {
+        for (f, l) in [("a.csproj", Lang::Xml), ("a.xaml", Lang::Xml), ("a.ejs", Lang::Ejs), ("a.vb", Lang::Vb), ("a.cshtml", Lang::Razor), ("a.astro", Lang::Astro), ("a.dm", Lang::Dm), ("a.ino", Lang::Cpp), ("a.metal", Lang::Cpp), ("a.mm", Lang::Objc), ("a.ets", Lang::Ts), ("a.escript", Lang::Erlang), ("a.psd1", Lang::Powershell), ("a.mdx", Lang::Markdown)] {
+            assert_eq!(Lang::from_path(f), Some(l), "{f}");
         }
     }
 
