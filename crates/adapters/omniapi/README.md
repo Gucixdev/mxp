@@ -20,5 +20,11 @@ manifest = "/path/to/mxp/crates/adapters/omniapi/tools.json"
 crates/adapters/omniapi/tools.json`. With it the gateway can search the tools without starting the server; the
 server starts on the first call. Write it again after the server's tools change.
 
+`tools.models.json` is the same list without the service tools that are codemode adapters now (Obsidian, Notion, Gmail,
+Outlook, hosting, CodeRabbit, jev): 18 tools, 18 KB against 35 KB. It is what the `openapi` entry should point at
+once the services are used through `adapters.*`; the Python server still answers the old names if something calls
+them. What stays here for now: the LLM providers (`ask`, `research`, `council`, `best`, `budget`, `list_models`, `image`,
+`video`, `speak`, `transcribe`, `api`, `stats`, `status`, `services`) and the DCC tools (`blender`, `gimp`, `krita`, `godot`).
+
 Prompts sent through `ask` and `council` leave the machine for the provider that answers; the keys live in the
 openapi repository's own key file, not here.
