@@ -103,24 +103,31 @@ fn blocks(n: i64, max: i64) -> char {
 /// Automatic score of a snippet, 0 to 100, from how it is used. None while it has never run.
 /// Parts: use (runs, saturating, 35), reliability (share of runs that worked, smoothed so one run is not proof, 0 while the last 3 failed, 30),
 /// spread (distinct days it ran on, up to 7, 15), recency (halves about every 3 weeks, 20).
+/// Evidence: the sum is scaled by 0.4 + 0.6 * min(days, 3) / 3, so a burst of runs on one day (the author testing it)
+/// reaches at most 60% of the sum; three separate days count in full. Use saturates at about 15 runs, not 5.
 pub fn code_score(runs: i64, fails: i64, streak: i64, last_run: Option<i64>, days: i64, now: i64) -> Option<(f64, [f64; 4])> {
     if runs <= 0 {
         return None;
     }
-    let use_ = 1.0 - (-(runs as f64) / 5.0).exp();
+    let use_ = 1.0 - (-(runs as f64) / 15.0).exp();
     let rel = if streak >= 3 { 0.0 } else { ((runs - fails).max(0) + 1) as f64 / (runs + 2) as f64 };
     let spread = days.clamp(0, 7) as f64 / 7.0;
     let age = last_run.map(|t| ((now - t).max(0) as f64) / 86400.0).unwrap_or(365.0);
     let rec = (-age / 30.0).exp();
-    Some((100.0 * (0.35 * use_ + 0.30 * rel + 0.15 * spread + 0.20 * rec), [use_, rel, spread, rec]))
+    let evidence = 0.4 + 0.6 * days.clamp(1, 3) as f64 / 3.0;
+    Some((100.0 * evidence * (0.35 * use_ + 0.30 * rel + 0.15 * spread + 0.20 * rec), [use_, rel, spread, rec]))
 }
+
+/// A score from the code alone (nobody rated the snippet) is capped here: exit codes show it runs, not that it is good.
+const AUTO_ONLY_CAP: f64 = 60.0;
 
 /// One number to sort by: the user's rating weighs most, then the code's own score, then the model's.
 /// Only the parts that exist count (a snippet with no ratings and no runs has none).
 pub fn combined(user: Option<i64>, model: Option<i64>, code: Option<f64>) -> Option<f64> {
     let parts = [(user.map(|x| x as f64 * 20.0), 0.5), (code, 0.3), (model.map(|x| x as f64 * 20.0), 0.2)];
     let (sum, w) = parts.iter().filter_map(|(v, w)| v.map(|v| (v * w, *w))).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
-    (w > 0.0).then(|| sum / w)
+    let v = sum / w;
+    (w > 0.0).then(|| if user.is_none() && model.is_none() { v.min(AUTO_ONLY_CAP) } else { v })
 }
 
 impl Db {
@@ -218,7 +225,7 @@ impl Db {
             None => s += "code  none yet (never run)\n",
         }
         match combined(user, model, code.map(|c| c.0)) {
-            Some(v) => s += &format!("combined {v:.0}/100 (user 50%, code 30%, model 20%, only what exists)"),
+            Some(v) => s += &format!("combined {v:.0}/100 (user 50%, code 30%, model 20%, only what exists; capped at 60 while nobody rated it)"),
             None => s += "combined none",
         }
         Ok(s)
@@ -420,6 +427,10 @@ mod tests {
         let rare = code_score(1, 0, 0, Some(t - 86400 * 90), 1, t).unwrap().0;
         let broken = code_score(20, 12, 3, Some(t - 86400), 7, t).unwrap().0;
         assert!(used > 85.0 && rare < 35.0 && broken < used - 25.0, "{used} {rare} {broken}");
+        let burst = code_score(16, 0, 0, Some(t - 3600), 1, t).unwrap().0;
+        assert!(burst < 50.0 && burst < used - 35.0, "16 clean runs on one day must not look proven: {burst}");
+        assert_eq!(combined(None, None, Some(88.0)), Some(60.0), "code alone is capped");
+        assert_eq!(combined(None, Some(5), Some(88.0)), Some((100.0 * 0.2 + 88.0 * 0.3) / 0.5), "a rating lifts the cap");
         assert_eq!(combined(None, None, None), None);
         assert_eq!(combined(Some(5), None, None), Some(100.0));
         let c = combined(Some(5), Some(1), Some(50.0)).unwrap();
