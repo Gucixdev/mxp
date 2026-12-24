@@ -18,7 +18,7 @@ export function useFake(fake: { url: string }, keys: Record<string, string>, env
   const val = (k: string) => keys[k] || env[k];
   const keyNames = (r: Row): string[] => Object.entries(r.auth ?? {}).filter(([k]) => k.endsWith("env")).map(([, v]) => String(v));
   const have = (r: Row) => !r.auth || r.auth.t === "none" ? !r.base_env || !!val(r.base_env)
-    : (r.auth.t === "oauth" ? !!(keys[r.auth.access_env] || (keys[r.auth.refresh_env] && keys[r.auth.client_id_env])) : !!keys[r.auth.env]);
+    : (r.auth.t === "oauth" ? !!(keys[r.auth.access_env] || (keys[r.auth.refresh_env] && keys[r.auth.client_id_env])) : !!keys[r.auth.env] || r.auth.optional === true);
   const scrub = (s: string) => Object.values(keys).reduce((a, k) => (k && k.length >= 8 ? a.split(k).join("[key]") : a), s);
   const tokens: Record<string, string> = {};
   async function bearer(r: Row): Promise<string> {
@@ -55,9 +55,9 @@ export function useFake(fake: { url: string }, keys: Record<string, string>, env
         h.set(k, String(v));
       }
       const a = r.auth ?? { t: "none" };
-      if (a.t === "bearer") h.set("authorization", `Bearer ${keys[a.env]}`);
-      else if (a.t === "header") h.set(a.name, keys[a.env]);
-      else if (a.t === "query") u.searchParams.set(a.name, keys[a.env]);
+      if (a.t === "bearer") { if (keys[a.env]) h.set("authorization", `Bearer ${keys[a.env]}`); }
+      else if (a.t === "header") { if (keys[a.env]) h.set(a.name, keys[a.env]); }
+      else if (a.t === "query") { if (keys[a.env]) u.searchParams.set(a.name, keys[a.env]); }
       else if (a.t === "oauth") h.set("authorization", `Bearer ${await bearer(r)}`);
       let body: BodyInit | undefined;
       if (q.form) {

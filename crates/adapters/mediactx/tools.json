@@ -29,35 +29,6 @@
       }
     },
     {
-      "name": "docs",
-      "description": "Current docs of a library from Context7 (your question leaves the machine). lib is a name (react) or an id (/vercel/next.js).",
-      "inputSchema": {
-        "type": "object",
-        "properties": {
-          "lib": {
-            "type": "string",
-            "description": "library name or Context7 id"
-          },
-          "q": {
-            "type": "string",
-            "description": "one question, e.g. how to set up auth with JWT"
-          },
-          "version": {
-            "type": "string",
-            "description": "only if not the latest"
-          },
-          "max": {
-            "type": "integer",
-            "description": "reply limit in characters, default 10000"
-          }
-        },
-        "required": [
-          "lib",
-          "q"
-        ]
-      }
-    },
-    {
       "name": "probe",
       "description": "Facts about a local file in one line: image size (also svg heic avif psd exr), audio/video streams and duration, 3D mesh bounds and volume, font family and licence. Use before edit.",
       "inputSchema": {

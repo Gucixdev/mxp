@@ -1,16 +1,13 @@
 """Tests for mediactx. Run: ./check   (uv run --no-project --with pytest pytest tests)
 
 The server is driven over stdio with tests/mcpclient.py against a private media dir and a private HOME: the live gateway,
-the live daemon and ~/.local/share are never touched. Context7 is a local fake server, yt-dlp a fake script, so no test
-needs the network (set MXP_LIVE=1 to also run the live Context7 call)."""
+the live daemon and ~/.local/share are never touched. yt-dlp is a fake script, so no test
+needs the network."""
 import ast
 import json
-import os
 import shutil
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -35,12 +32,12 @@ def test_no_heavy_import_at_module_level():
 
 
 def test_tools_list_and_fonts_load_no_heavy_library(tmp_path):
-    """Run the server with plain python3 and python -X importtime: tools/list, an error of `docs` (no network is used) and a `fonts` search
+    """Run the server with plain python3 and python -X importtime: tools/list, the answer for the moved `docs` tool and a `fonts` search
     (fontconfig plus the name table read with struct) must work and no heavy module may appear in the import log."""
-    c = Client([sys.executable, "-X", "importtime", str(ROOT / "mediactx.py")], env(tmp_path, CONTEXT7_API_URL="http://127.0.0.1:9"))
-    assert len(c.tools()) == 6
+    c = Client([sys.executable, "-X", "importtime", str(ROOT / "mediactx.py")], env(tmp_path))
+    assert len(c.tools()) == 5
     text, err = c.call("docs", {})
-    assert err and "pass `lib`" in text
+    assert err and "adapters.context7" in text
     if have("fc-list"):
         text, err = c.call("fonts", {"q": "sans", "limit": 3})
         assert not err and "|" in text, text
@@ -56,7 +53,7 @@ def srv(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("srv")
     if not UV:
         pytest.skip("uv is not installed")
-    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, CONTEXT7_API_URL="http://127.0.0.1:9", MXP_YTDLP="false"))
+    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, MXP_YTDLP="false"))
     c.tmp = tmp
     yield c
     c.close()
@@ -64,11 +61,11 @@ def srv(tmp_path_factory):
 
 def test_tool_surface(srv):
     tools = srv.tools()
-    assert [t["name"] for t in tools] == ["read", "docs", "probe", "edit", "make", "fonts"]
+    assert [t["name"] for t in tools] == ["read", "probe", "edit", "make", "fonts"]
     for t in tools:
         assert "\n" not in t["description"] and len(t["description"]) < 700, t["name"]
         assert t["inputSchema"]["required"] or t["name"] == "fonts", t["name"]  # fonts lists everything when called without arguments
-    assert sum(len(json.dumps(t, separators=(",", ":"))) for t in tools) < 3700  # was 3544 with license, about 920 tokens
+    assert sum(len(json.dumps(t, separators=(",", ":"))) for t in tools) < 3300  # was 3654 with docs, 3544 with license and without ImageMagick and fonts
     assert json.loads((ROOT / "tools.json").read_text())["tools"] == tools, "tools.json is stale: python3 mediactx.py --manifest > tools.json"
 
 
@@ -80,13 +77,21 @@ def test_license_moved_to_codemode(srv):
     assert (ROOT / "moved-out/license/mx/license.py").exists() and not (ROOT / "mx/license.py").exists()
 
 
+def test_docs_moved_to_codemode(srv):
+    """The docs tool is gone like license; asking for it names the adapter and a call that works."""
+    assert "docs" not in [t["name"] for t in srv.tools()]
+    t, err = srv.call("docs", {"lib": "tokio", "q": "spawn a task"})
+    assert err and "adapters.context7" in t and "codemode" in t and "adapters.context7.docs(" in t
+    assert (ROOT / "moved-out/docs/mx/docs.py").exists() and not (ROOT / "mx/docs.py").exists()
+
+
 def test_errors_say_the_fix(srv):
     t, err = srv.call("read", {})
     assert err and "pass `source`" in t and "{" in t
     t, err = srv.call("probe", {"source": "/nope/x.png"})
     assert err and "no file /nope/x.png" in t
     t, err = srv.call("nothing", {})
-    assert err and "tools: read, docs" in t
+    assert err and "tools: read, probe" in t
     t, err = srv.call("edit", {"source": "/nope/x.png", "do": "gray"})
     assert err and "no file /nope/x.png" in t
 
@@ -181,48 +186,6 @@ def test_vtt_parser():
     assert read.parse_vtt(v) == [(1.0, "hello and welcome"), (3.0, "to the & show"), (70.5, "second part")]
     m = read.markdown({"title": "T"}, read.parse_vtt(v), "")
     assert "**[0:01]** hello and welcome to the & show" in m and "**[1:10]** second part" in m
-
-
-# ---- docs (fake Context7) --------------------------------------------------------------------
-
-class Fake(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path.startswith("/v2/libs/search"):
-            body = json.dumps({"results": [{"id": "/websites/rs_tokio", "title": "Tokio docs", "totalSnippets": 9919}, {"id": "/tokio-rs/tokio", "title": "Tokio", "totalSnippets": 3110}]})
-        elif self.path.startswith("/v2/context"):
-            body = f"DOCS for {self.path}"
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(body.encode())
-
-    def log_message(self, *a):
-        pass
-
-
-def test_docs_resolves_a_name_then_fetches(tmp_path):
-    s = HTTPServer(("127.0.0.1", 0), Fake)
-    threading.Thread(target=s.serve_forever, daemon=True).start()
-    c = Client([sys.executable, str(ROOT / "mediactx.py")], env(tmp_path, CONTEXT7_API_URL=f"http://127.0.0.1:{s.server_port}"))
-    t, err = c.call("docs", {"lib": "tokio", "q": "spawn a task"})
-    assert not err and t.startswith("lib=/tokio-rs/tokio (Tokio, 3110 snippets); others: /websites/rs_tokio (9919)")  # exact title wins
-    assert "libraryId=%2Ftokio-rs%2Ftokio" in t and "query=spawn+a+task" in t
-    t, err = c.call("docs", {"lib": "/vercel/next.js", "q": "auth", "version": "v14"})
-    assert not err and "libraryId=%2Fvercel%2Fnext.js" in t and "version=v14" in t and not t.startswith("lib=")
-    t, err = c.call("docs", {"lib": "tokio"})
-    assert not err and "pass `q`" in t
-    c.close()
-    s.shutdown()
-
-
-@pytest.mark.skipif(not os.environ.get("MXP_LIVE"), reason="live Context7 call: set MXP_LIVE=1")
-def test_docs_live(tmp_path):
-    c = Client([sys.executable, str(ROOT / "mediactx.py")], env(tmp_path))
-    t, err = c.call("docs", {"lib": "tokio", "q": "spawn a task"})
-    c.close()
-    assert not err and t.startswith("lib=/")
 
 
 # ---- media -----------------------------------------------------------------------------------

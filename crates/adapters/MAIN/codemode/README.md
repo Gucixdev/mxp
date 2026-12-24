@@ -80,7 +80,7 @@ for the Python server. See [omniapi/README.md](omniapi/README.md).
 
 A script that mentions `adapters` gets the adapter library in `adapters/`, one folder per service, loaded only for the
 adapters the script names: `adapters.gmail`, `outlook`, `obsidian`, `notion`, `hetzner`, `digitalocean`, `vultr`,
-`linode`, `hosting`, `coderabbit`, `jev`, `deepwiki` (the public DeepWiki MCP server, text only, capped), `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
+`linode`, `hosting`, `coderabbit`, `jev`, `deepwiki` (the public DeepWiki MCP server, text only, capped), `context7` (library docs, free, a key is optional), `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
 (hosts it may reach, key variable names, which operations write, SPDX licence and API terms link) and its own tests;
 writes are plans until `confirm: true`. A call took 25 to 32 ms through `codemode.run` (median of 7, local fake).
 Table of adapters, web search costs and the files: [adapters/README.md](adapters/README.md).

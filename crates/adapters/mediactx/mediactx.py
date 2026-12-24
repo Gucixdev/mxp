@@ -2,9 +2,9 @@
 # requires-python = "==3.11.*"
 # dependencies = ["pillow", "av", "trimesh", "fonttools", "brotli", "markitdown[pdf,docx,pptx,xlsx,xls,outlook]"]
 # ///
-"""mediactx: one MCP server for documents, library docs, images (Pillow and ImageMagick), video, meshes, fonts, OpenSCAD and Blender.
+"""mediactx: one MCP server for documents, images (Pillow and ImageMagick), video, meshes, fonts, OpenSCAD and Blender.
 
-Six tools: read, docs, probe, edit, make, fonts. (Licences moved to codemode as adapters.license.) Run: uv run --script mediactx.py (MXP starts it that way).
+Five tools: read, probe, edit, make, fonts. (Licences and library docs moved to codemode as adapters.license and adapters.context7.) Run: uv run --script mediactx.py (MXP starts it that way).
 This file is only the protocol loop and the tool list; it imports nothing but json, os and sys. Each tool lives in
 mx/<name>.py and is imported on its first call, so tools/list never loads pillow, av, trimesh or markitdown.
 `python3 mediactx.py --manifest` prints the tool list as tools.json.
@@ -24,8 +24,6 @@ _OUT = ("string", "write the result to this file")
 TOOLS = [
     _tool("read", "Document, web page or video link to Markdown: pdf docx pptx xlsx html csv json epub zip; YouTube and other video sites give title, chapters, transcript. Long text is cut and the whole saved to a file.",
           {"source": ("string", "file path or http(s) URL"), "max": _MAX, "out": ("string", "write the whole Markdown here, the reply is only its start"), "lang": ("string", "video subtitle languages, default en,pl")}, ["source"]),
-    _tool("docs", "Current docs of a library from Context7 (your question leaves the machine). lib is a name (react) or an id (/vercel/next.js).",
-          {"lib": ("string", "library name or Context7 id"), "q": ("string", "one question, e.g. how to set up auth with JWT"), "version": ("string", "only if not the latest"), "max": _MAX}, ["lib", "q"]),
     _tool("probe", "Facts about a local file in one line: image size (also svg heic avif psd exr), audio/video streams and duration, 3D mesh bounds and volume, font family and licence. Use before edit.",
           {"source": ("string", "file path")}, ["source"]),
     _tool("edit", "Change an image, video/audio, 3D mesh or font; the kind comes from the extension, the format of out. do = steps joined by `;`. image: resize 800x|x600|800x600|50%, fit WxH, crop L,T,R,B, rotate DEG, flip h|v, gray, blur R, sharpen, bright F, contrast F, quality N, trim [5%], pad WxH [COLOR], tint COLOR [PCT], sheet COLS [CELL] (contact sheet of frames), density DPI. svg heic avif jxl psd pdf exr tga jp2 use ImageMagick. video: cut 10-30, scale 640, fps N, speed F, mute, audio, frames 5 (a still every 5 s). mesh: scale F, center, rotate x|y|z DEG, flip_normals, fill_holes. font: subset TEXT. convert: change nothing, only the format.",
@@ -39,7 +37,6 @@ TOOLS = [
 # first guess of a weak model -> the real name
 ALIAS = {
     "source": ("path", "url", "file", "input", "src", "uri", "filepath", "code", "text"),
-    "lib": ("library", "name", "library_id", "id", "package"),
     "q": ("query", "question", "topic", "name", "family"),
     "do": ("steps", "ops", "op", "action", "operation", "commands"),
     "out": ("output", "dest", "to", "out_path", "output_path"),
@@ -48,9 +45,16 @@ GROUP = {t["name"]: t["name"] for t in TOOLS}
 _mods = {}
 
 
+MOVED = {  # tool -> (adapter, an example call)
+    "license": ("license", 'adapters.license.ask("MIT")'),
+    "docs": ("context7", 'adapters.context7.docs("tokio", "spawn a task")'),
+}
+
+
 def call(name, args):
-    if name == "license":
-        raise ValueError("license is no longer a mediactx tool: it is the codemode adapter `adapters.license`. Call codemode.run with ts code such as `adapters.license.ask(\"MIT\")`")
+    if name in MOVED:
+        adapter, example = MOVED[name]
+        raise ValueError(f"{name} is no longer a mediactx tool: it is the codemode adapter `adapters.{adapter}`. Call codemode.run with ts code such as `{example}`")
     if name not in GROUP:
         raise ValueError(f"no tool {name!r}; tools: {', '.join(GROUP)}")
     props = next(t for t in TOOLS if t["name"] == name)["inputSchema"]["properties"]
@@ -72,7 +76,7 @@ def handle(msg):
     m, i = msg.get("method"), msg.get("id")
     if m == "initialize":
         v = (msg.get("params") or {}).get("protocolVersion") or "2025-06-18"
-        return {"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "mediactx", "version": "0.1.0"}, "instructions": "read: documents, pages, videos to Markdown. docs: library docs. probe/edit/make: media and 3D. fonts: find installed fonts by licence. Every tool takes `source` (or lib/q/do), no flags needed."}
+        return {"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "mediactx", "version": "0.1.0"}, "instructions": "read: documents, pages, videos to Markdown. probe/edit/make: media and 3D. fonts: find installed fonts by licence. Every tool takes `source` (or q/do), no flags needed."}
     if m == "tools/list":
         return {"tools": TOOLS}
     if m == "ping":

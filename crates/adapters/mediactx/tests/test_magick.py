@@ -35,7 +35,7 @@ def magick(out: Path, *args):
 @pytest.fixture(scope="module")
 def srv(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("im")
-    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, CONTEXT7_API_URL="http://127.0.0.1:9", MXP_YTDLP="false"))
+    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, MXP_YTDLP="false"))
     c.tmp = tmp
     yield c
     c.close()
@@ -197,7 +197,7 @@ def fk(tmp_path_factory):
     fake.chmod(0o755)
     log = tmp / "calls.log"
     log.write_text("")
-    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, MXP_MAGICK=str(fake), FAKE_LOG=str(log), CONTEXT7_API_URL="http://127.0.0.1:9"))
+    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, MXP_MAGICK=str(fake), FAKE_LOG=str(log)))
     c.tmp, c.log = tmp, log
     c.calls = lambda: [json.loads(l) for l in log.read_text().splitlines()]
     yield c

@@ -66,7 +66,7 @@ def fx(tmp_path_factory):
     make_font(d / "AcmePolish.ttf", "Acme Polish", "Regular", chars="A\u017b\u017c", license=OFL)
     make_font(d / "AcmeClosed.ttf", "Acme Closed", "Regular", license="All rights reserved.")
     make_font(d / "AcmeMono.ttf", "Acme Mono", "Regular")
-    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, FONTCONFIG_FILE=str(fonts_conf(tmp, d)), CONTEXT7_API_URL="http://127.0.0.1:9"))
+    c = Client([UV, "run", "-q", "--script", str(ROOT / "mediactx.py")], env(tmp, FONTCONFIG_FILE=str(fonts_conf(tmp, d))))
     c.tmp, c.dir = tmp, d
     yield c
     c.close()

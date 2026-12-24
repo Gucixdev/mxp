@@ -2,6 +2,7 @@
 // mentions (src/adapters.rs filters these lines), so a run that names one adapter loads one adapter.
 export * as brave from "./brave/adapter.ts";
 export * as coderabbit from "./coderabbit/adapter.ts";
+export * as context7 from "./context7/adapter.ts";
 export * as ddg from "./ddg/adapter.ts";
 export * as deepwiki from "./deepwiki/adapter.ts";
 export * as digitalocean from "./digitalocean/adapter.ts";

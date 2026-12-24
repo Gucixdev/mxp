@@ -23,6 +23,7 @@ const f = startFake({
     return m.method === "initialize" ? sse({ protocolVersion: "2025-11-25", capabilities: {}, serverInfo: { name: "Fake", version: "1" } })
       : m.method === "tools/call" ? sse({ content: [{ type: "text", text: "answer about " + m.params.arguments.repoName }] }) : { status: 202, text: "" };
   },
+  context7: (h) => h.path === "/v2/libs/search" ? { json: { results: [{ id: "/tokio-rs/tokio", title: "Tokio", totalSnippets: 3110 }] } } : { text: "DOCS " + h.query.get("libraryId") + " " + h.query.get("query") },
   license: (h) => h.path === "/text/MIT.txt" ? { text: "MIT License\n\nCopyright (c) <year> <copyright holders>\n" } : { status: 404, text: "no" },
 });
 
@@ -121,7 +122,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:22") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:23") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -131,7 +132,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":17') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":18') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -179,6 +180,19 @@ await t("deepwiki: MCP over the host (initialize, initialized, tools/call with t
   ok(x.text.includes("refused: deepwiki: POST /other changes something") && !x.text.includes("WENT-OUT"), x.text);
 });
 
+await t("context7: name to id to docs over the host with no key (optional key unset: no Authorization header); a leaking question sends nothing", async () => {
+  const before = f.sent("context7").length;
+  const r = await run(`console.log(await adapters.context7.docs("tokio", "spawn a task"));
+    try { await adapters.context7.docs("tokio", "see /home/someone/x.rs"); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); } // publish-check: ok`);
+  ok(r.text.includes("lib=/tokio-rs/tokio (Tokio, 3110 snippets)") && r.text.includes("DOCS /tokio-rs/tokio spawn a task") && r.text.includes("refused: context7: the question looks like it holds a local path") && !r.text.includes("WENT-OUT"), r.text);
+  const hits = f.sent("context7").slice(before);
+  eq(hits.map((h) => h.path), ["/v2/libs/search", "/v2/context"]);
+  eq(hits.map((h) => h.headers.get("authorization")), [null, null]);
+  eq(hits[0].headers.get("x-context7-source"), "mxp");
+  const x = await run(`try { await __mx({ op: "omni.http", req: { adapter: "context7", method: "POST", path: "/v2/context", json: {} } }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }`);
+  ok(x.text.includes("refused: context7: POST /v2/context changes something") && !x.text.includes("WENT-OUT"), x.text);
+});
+
 // own-tool wrappers: saved into a temporary store (MXP_TOOLS_DIR), never the live one; save runs a test first
 const lib = new URL("..", import.meta.url).pathname;
 async function tool(args: Record<string, unknown>): Promise<string> {
@@ -214,6 +228,7 @@ await cold("one omniapi call", `await omni.llm.ask({ prompt: "ping", model: "gro
 await cold("one adapter call (hetzner, HTTP through the host)", `await adapters.hetzner.servers();`);
 await cold("one adapter call (license, offline, 740-row table)", `await adapters.license.ask("GPL-3.0-only -> MIT");`);
 await cold("one adapter call (websearch, ddg page parsed)", `await adapters.websearch.search({ query: "x" });`);
+await cold("one adapter call (context7 docs: 2 GETs)", `await adapters.context7.docs("tokio", "spawn a task");`);
 await cold("one adapter call (deepwiki ask: 3 POSTs, SSE reply)", `await adapters.deepwiki.ask("denoland/deno", "what is it?");`);
 
 await w.close();

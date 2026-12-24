@@ -33,7 +33,7 @@ macro_rules! ad {
 
 type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 const RAW: &[Raw] = &[
-    ad!("brave"), ad!("coderabbit"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
+    ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
     ad!("license", "spdx.json"), ad!("linode"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
 ];
 
@@ -241,6 +241,9 @@ pub fn validate(list: &[Adapter], providers: &[String]) -> Vec<String> {
                 bad(format!("{n} is not a variable name"));
             }
         }
+        if m["auth"].get("optional").is_some() && (m["auth"]["optional"] != json!(true) || !matches!(s(&m["auth"], "t"), "bearer" | "header" | "query" | "basic")) {
+            bad("auth.optional is true, and only for bearer, header, query or basic".into());
+        }
         let writes = m["writes"].as_array().is_some_and(|w| !w.is_empty());
         if (writes && http || m["guard"] == json!(true)) && !(http && m["guard"] == json!(true)) {
             bad("a base with writes needs guard: true, and guard needs a base".into());
@@ -348,6 +351,16 @@ mod tests {
         let mut m = good.clone();
         m["base_env"] = json!("X_URL");
         assert!(bad(m).contains("base_env"));
+        // `optional` is a bool on a key that is sent (bearer, header, query, basic): not on `none` or `oauth`
+        let mut m = good.clone();
+        m["auth"]["optional"] = json!(true);
+        assert_eq!(bad(m), "");
+        let mut m = good.clone();
+        m["auth"]["optional"] = json!("yes");
+        assert!(bad(m).contains("optional"));
+        let mut m = good.clone();
+        m["auth"] = json!({"t": "none", "optional": true});
+        assert!(bad(m).contains("optional"));
         let a = Adapter { id: "groq", manifest: json!({"id": "groq"}), ts: "", files: &[] };
         assert!(validate(&[a], &["groq".to_string()]).join("|").contains("also a name in providers.json"));
     }
@@ -390,6 +403,15 @@ mod tests {
         let mut got: Vec<String> = walk(&d3).iter().map(|e| e.strip_prefix(&d3).unwrap().to_string_lossy().into_owned()).collect();
         got.sort();
         assert_eq!(got, ["core.ts", "deepwiki/adapter.ts", "list.ts", "mod.ts", "privacy.ts"]);
+        // context7 too, and its key is optional: the list says keyed with no key set
+        let d4 = std::env::temp_dir().join(format!("adapters-lib4-{}", std::process::id()));
+        write_lib(&d4, "await adapters.context7.docs('tokio', 'q')", false).unwrap();
+        let mut got: Vec<String> = walk(&d4).iter().map(|e| e.strip_prefix(&d4).unwrap().to_string_lossy().into_owned()).collect();
+        got.sort();
+        assert_eq!(got, ["context7/adapter.ts", "core.ts", "list.ts", "mod.ts", "privacy.ts"]);
+        let none = Cfg { fake: None, key: Box::new(|_| None) };
+        let row = info(&none).as_array().unwrap().iter().find(|r| r["id"] == "context7").unwrap().clone();
+        assert_eq!((row["keyed"].clone(), row["keys"].clone(), row["hosts"].clone()), (json!(true), json!(["CONTEXT7_API_KEY"]), json!(["context7.com"])));
     }
 
     fn walk(d: &Path) -> Vec<std::path::PathBuf> {

@@ -1,0 +1,28 @@
+{
+  "id": "context7",
+  "about": "Current library docs from Context7 (Upstash), free: a name or id plus a question gives docs text. The library name and the question leave the machine. Read only.",
+  "kind": "docs",
+  "base": "https://context7.com/api",
+  "auth": {
+    "t": "bearer",
+    "env": "CONTEXT7_API_KEY",
+    "optional": true
+  },
+  "headers": {
+    "User-Agent": "mxp-codemode/0.1 (+https://github.com/Gucixdev/mxp)",
+    "X-Context7-Source": "mxp"
+  },
+  "guard": true,
+  "hosts": [
+    "context7.com"
+  ],
+  "shared": [
+    "privacy.ts"
+  ],
+  "writes": [],
+  "notes": "Privacy: the library name and the question are sent to context7.com (Upstash); a question that looks like a secret, a local path or an e-mail address is refused before anything is sent. Two GET endpoints, /v2/libs/search (name to ids) and /v2/context (id and question to docs text); nothing else is reachable. No key is needed: anonymous calls were seen with a limit of 500 requests (2026-12-24, header RateLimit-Limit); CONTEXT7_API_KEY (environment or ~/.secrets, starts with ctx7sk) raises it and is added by the host, never visible to a script. HTTP 429 is reported with the Retry-After seconds.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "https://context7.com/terms"
+  }
+}

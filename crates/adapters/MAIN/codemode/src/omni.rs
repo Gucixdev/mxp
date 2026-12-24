@@ -170,7 +170,8 @@ pub fn keyed(cfg: &Cfg, row: &Value) -> bool {
     match s(a, "t") {
         "none" => true,
         "oauth" => has("access_env") || (has("refresh_env") && has("client_id_env")),
-        _ => has("env"),
+        // `optional`: the key raises a limit but is not needed (the adapter works anonymously); sent only when set
+        _ => has("env") || a["optional"] == json!(true),
     }
 }
 
@@ -440,9 +441,9 @@ pub async fn http(cfg: &Cfg, req: &Value) -> Result<Value, String> {
     }
     let key = |k: &str| a[k].as_str().and_then(|e| (cfg.key)(e));
     match s(a, "t") {
-        "bearer" => { let k = key("env").unwrap(); heads.push(("Authorization".into(), format!("Bearer {k}"))); secrets.push(k); }
-        "header" => { let k = key("env").unwrap(); heads.push((s(a, "name").into(), k.clone())); secrets.push(k); }
-        "query" => { let k = key("env").unwrap(); query.push((s(a, "name").into(), k.clone())); secrets.push(k); }
+        "bearer" => { if let Some(k) = key("env") { heads.push(("Authorization".into(), format!("Bearer {k}"))); secrets.push(k); } }
+        "header" => { if let Some(k) = key("env") { heads.push((s(a, "name").into(), k.clone())); secrets.push(k); } }
+        "query" => { if let Some(k) = key("env") { query.push((s(a, "name").into(), k.clone())); secrets.push(k); } }
         "basic" => { let k = key("env").unwrap(); heads.push(("Authorization".into(), format!("Basic {}", b64e(k.as_bytes())))); secrets.push(b64e(k.as_bytes())); secrets.push(k); }
         "oauth" => { let t = bearer(cfg, row, &mut secrets).await?; heads.push(("Authorization".into(), format!("Bearer {t}"))); }
         _ => {}
@@ -729,6 +730,29 @@ fn csec() -> String {
         let e = http(&c, &json!({"adapter": "deepwiki", "method": "POST", "path": "/mcp", "json": {}, "headers": {"mcp-session-id": "a\nb"}})).await.unwrap_err();
         assert!(e.contains("header"), "{e}");
         assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_optional_key_is_sent_when_set_and_not_needed_when_not() {
+        let (url, log) = fake(|_, _| (200, "text/plain".into(), b"echo".to_vec())).await;
+        // context7: no key set, the call goes out anonymously (no Authorization header at all)
+        let anon = cfg(&url, &[]);
+        assert!(keyed(&anon, crate::adapters::rows().iter().find(|r| r["name"] == "context7").unwrap()));
+        http(&anon, &json!({"adapter": "context7", "path": "/v2/libs/search", "query": {"libraryName": "ms", "query": "x"}})).await.unwrap();
+        let sent = log.lock().unwrap()[0].to_lowercase();
+        assert!(sent.starts_with("get /context7/v2/libs/search?") && !sent.contains("authorization") && sent.contains("x-context7-source: mxp"), "{sent}");
+        // with a key: Bearer, and the answer is scrubbed
+        let c = cfg(&url, &[("CONTEXT7_API_KEY", &k())]);
+        let r = http(&c, &json!({"adapter": "context7", "path": "/v2/context", "query": {"libraryId": "/a/b", "query": "x"}})).await.unwrap();
+        assert!(log.lock().unwrap()[1].to_lowercase().contains(&format!("authorization: bearer {}", k())), "{}", log.lock().unwrap()[1]);
+        assert!(!r.to_string().contains(&k()));
+        // only GET: the adapter is guarded, a POST needs confirm; a host other than context7.com is not reachable
+        let e = http(&anon, &json!({"adapter": "context7", "method": "POST", "path": "/v2/context", "json": {}})).await.unwrap_err();
+        assert!(e.contains("confirm"), "{e}");
+        // a provider or adapter that is NOT optional still needs its key
+        let e = http(&anon, &json!({"adapter": "coderabbit", "path": "/v1/users"})).await.unwrap_err();
+        assert!(e.contains("no key"), "{e}");
+        assert_eq!(log.lock().unwrap().len(), 2);
     }
 
     #[test]

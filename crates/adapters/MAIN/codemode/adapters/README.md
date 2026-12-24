@@ -10,6 +10,7 @@ const hits = await adapters.websearch.search({ query: "tokio tutorial", n: 5 });
 await adapters.hetzner.create({ name: "n", plan: "cx22", region: "fsn1", image: "debian-12" });  // dry-run plan
 await adapters.hetzner.create({ ..., confirm: true });                                           // created
 console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
+console.log(await adapters.context7.docs("tokio", "spawn a task"));                              // library docs, free
 ```
 
 ## How it works
@@ -31,7 +32,8 @@ console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
   host refuses a write without `confirm` again. `confirm` protects against a model's mistake, not against a hostile
   script: such a script can set it itself (the key still never reaches it).
 
-`adapter.json` fields: `id`, `about`, `kind`, `base` or `base_env`, `auth` (`t` and the variable names), `headers`,
+`adapter.json` fields: `id`, `about`, `kind`, `base` or `base_env`, `auth` (`t` and the variable names; `optional: true` on a
+bearer, header, query or basic key means the adapter works without it and the host adds the key only when it has one), `headers`,
 `guard`, `read_post` (POST paths that only read), `hosts`, `uses`, `shared`, `files`, `writes`, `notes`,
 `license` (`spdx` of the code, `api_terms` URL of the service).
 
@@ -49,11 +51,12 @@ console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
 | `coderabbit` | `get` under `/v1/`, read only | api.coderabbit.ai | CODERABBIT_API_KEY | none | 2 |
 | `jev` | `ask({state, questions})` | api.typesafe.ai | TYPESAFE_API_KEY | none | 2 |
 | `deepwiki` | `structure(repo)`, `contents(repo, topic?)`, `ask(repo, question)` over the public DeepWiki MCP server; `repo` is `owner/name`; text capped at 12,000 bytes | mcp.deepwiki.com | none | none | 9 |
+| `context7` | `docs(lib, q, {version?, max?})` (a name or an id such as `/vercel/next.js`; a name resolves to the best id, the reply starts with `lib=<id>` and the other candidates), `resolve(name, q?)`; text capped at 10,000 bytes (`max` 500 to 100,000) | context7.com | CONTEXT7_API_KEY, optional | none | 9 |
 | `license` | lookup by id or text, permissive or copyleft, what may be combined, compatibility with MIT, Apache-2.0, GPL; licence text | raw.githubusercontent.com (text only; all else is offline) | none | none | 10 |
 | `websearch` | `search({query, n?, backend?, site?, recency?})` with failover ddg, searxng, brave; `backends()` | none itself | none | none | 5 |
 | `ddg`, `searxng`, `brave` | one backend each | html.duckduckgo.com, `$SEARXNG_URL`, api.search.brave.com | none, SEARXNG_URL, BRAVE_API_KEY | none | 5, 3, 3 |
 
-`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 67 Deno tests in the folder in total.
+`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 76 Deno tests in the folder, plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
 
 ### deepwiki: what it is and what was checked (2026-12-24)
 
@@ -85,6 +88,30 @@ console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
   one real `ask` took 10.1 s for the three requests, so pass `timeout_s` of 120 or more to `codemode.run`.
 - The MCP client (under 90 lines) lives in `deepwiki/adapter.ts`; it moves to a shared `mcp.ts` when a second adapter needs MCP over HTTP.
 
+### context7: what it is and what was checked (2026-12-24)
+
+- Service: Context7 by Upstash, up-to-date library docs for coding assistants. This adapter is the old `docs` tool of mediactx
+  (Python, `crates/adapters/mediactx/moved-out/docs`) as TypeScript. It uses the REST API, not the MCP server, so no MCP client is needed.
+- Endpoints (from the [API guide](https://github.com/upstash/context7/blob/master/docs/api-guide.mdx) and seen live): `GET https://context7.com/api/v2/libs/search?libraryName&query`
+  gives `{"results":[{id,title,description,totalSnippets,versions,...}]}`; `GET /api/v2/context?libraryId&query[&version]` gives markdown text
+  (`text/plain`). Errors are JSON `{"error","message"}`: `library_not_found` (404), `no_libraries_found` (404), `invalid_api_key` (401),
+  `validation_error` (400, an unknown `version`), and 429 with `Retry-After`. `version` as a query parameter was accepted by the real API
+  (a version of tokio gave 1,405 bytes against 3,657 without; `nonsense` gave 400); a version in the id (`/tokio-rs/tokio/tokio-1.0.0`) gave the same text.
+- Key: none needed. Anonymous calls answered 200 with the headers `Context7-Quota-Tier: anonymous`, `RateLimit-Limit: 500`. A key
+  (`CONTEXT7_API_KEY`, `ctx7sk...`, made at context7.com/dashboard) raises the limit; a wrong key is answered 401 even on a call that needs none. The manifest says
+  `optional: true`: the host adds `Authorization: Bearer <key>` only when the key is in the environment or `~/.secrets`, and scrubs it from every answer.
+  The size of the quota of a keyed account and the terms for heavy use were not checked.
+- Privacy: the library name, the question and the version go to `context7.com`. A name or question that looks like a secret, a local path or an
+  e-mail address is refused before anything is sent (`privacy.ts`; a filter against accidents, not a guarantee). The question is at most 2,000 characters.
+- Size: the docs text is capped at 10,000 bytes by default (the old tool: 10,000 characters), cut at a line, with a last line
+  `[cut: N of M bytes shown; pass {max: M} (at most 100000) or ask a narrower question]`. The old tool kept head and tail and saved the whole
+  text to a file; a sandboxed run cannot write outside its folder, so this one keeps the head and says how to get more.
+- Differences to the old tool: `owner/name` without the slash is taken as an id; a `max` outside 500 to 100,000 is an error instead of being clamped;
+  `resolve` is a call of its own; the error for an unknown id says to pass the name.
+- Real run, 2026-12-24: `docs("ms", "convert a duration string to milliseconds")` took 1.8 s for two GETs and returned 6,476 bytes (first line
+  `lib=/vercel/ms (ms, 154 snippets); others: /websites/deepwiki_vercel_ms (306)`); through the built `codemode` binary and the real sandbox the same call plus
+  `resolve("tokio")` and an unknown id took 3.9 s wall for four GETs.
+
 Web search backends and what they cost:
 
 | Backend | Cost | State |
@@ -103,7 +130,7 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 |---|---|
 | `core.ts` | Shared transport: `Transport` (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `OmniError`, `plan()` for dry-runs; every adapter imports it. |
 | `web.ts` | Helpers of the web backends (query checks, tracking-parameter scrubbing, text decoding); written only when a search adapter is in the run. |
-| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`) is in the run. |
+| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`) is in the run. |
 | `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, writes, licence line of every adapter. |
 | `mod.ts` | `export * as <id>` per adapter; the host filters its lines per run, so it is also the list that `src/adapters.rs` must match (a cargo test compares them). |
 | `<id>/adapter.ts` | The adapter code. |
@@ -125,11 +152,11 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 ```
 $ cd crates/adapters/MAIN/codemode
 $ deno test --no-lock --allow-net=127.0.0.1 --allow-read --allow-write --allow-run=python3 adapters/ omniapi/
-ok | 82 passed | 0 failed
+ok | 91 passed | 0 failed | 1 ignored
 $ CARGO_TARGET_DIR=target-omni cargo test --offline -p codemode
-test result: ok. 26 passed; 0 failed
+test result: ok. 27 passed; 0 failed
 $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemode
-16/16 e2e checks passed
+17/17 e2e checks passed
 ```
 
 ## Add an adapter
@@ -142,6 +169,7 @@ $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemod
 
 - Field names of Gmail, Outlook, Notion, Hetzner, DigitalOcean, Vultr, Linode, CodeRabbit and jev come from their
   documentation and the Python code and are tested against the fake only, never against a live account.
+- `context7`: tested on a fake server plus real calls (`docs` for `ms`, `resolve` for `tokio` and `react`, an unknown id; 2026-12-24). Calls with a key and a 429 answer were not made against the real service; the key path is tested on the fake only.
 - `deepwiki`: tested on a fake MCP server plus one real `ask` (denoland/deno, 2026-12-24). The real `structure` and `contents`
   were not called, so the section split behind `contents(repo, topic)` (headings of the highest level) is checked against a
   guessed page format only.
