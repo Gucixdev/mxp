@@ -36,6 +36,27 @@ bubblewrap	2	The sandbox that [[codemode]] runs code in: disk read-only, no netw
 | `search` | Pages ranked by word counts, titles count more. Use it before writing, to extend a page instead of duplicating it. |
 | `lint` | Links to missing pages, orphan pages, pages without sources, sources no page cites. |
 
+## Dashboard widget
+
+`widget.js` is the llmwiki tab of the MXP dashboard, read only (it calls `read`, `search` and `lint`, never `write` or
+`ingest`). Turn it on with `widget = "/path/to/mxp/crates/adapters/MAIN/llmwiki/widget.js"` in the `[[server]]` entry named
+`llmwiki`. Open it at `#w-llmwiki/overview`, `#w-llmwiki/overview|WIKI`, `#w-llmwiki/pages|WORDS` or
+`#w-llmwiki/lint|WIKI`.
+
+- **Wiki.** The server has no tool that lists wikis, so a box at the top takes the wiki name (default `default`).
+- **overview.** Page count, link count, orphan pages and lint findings as tiles, findings by kind as bars, the 5 newest
+  edits from `log`; a click opens the page.
+- **pages.** Newest edit first, 30 rows at a time; a row shows title, size, links in and out and the date of the last
+  edit. The search box calls `search` (limit 30). A click shows the page text, its sources, the pages it links to and the
+  pages that link to it, as text.
+- **lint.** The findings of `lint` by kind (broken link, orphan, no source, uncited source), each with its page; a click
+  opens it.
+- **Counted by the widget.** The server has no tool for link counts, sizes or backlinks, so the widget reads the newest 60
+  pages and counts them itself; above 60 pages the counts say so and are a lower bound. The date is the last `log` line
+  that names the page (the log has dates, no times).
+- Every text is masked for token-like strings and key=value secrets, and drawn as text, never as markup.
+- `deno test --no-check --allow-all widget.test.ts` runs 9 tests against a fake DOM and a fake wiki server.
+
 ## Good to know
 
 - A wiki name is a plain name (`notes`), not a path.
