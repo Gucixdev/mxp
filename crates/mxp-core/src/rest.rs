@@ -53,7 +53,7 @@ async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     if req.uri().path().starts_with("/v1") {
         let q_token = req.uri().query().and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
         let h_token = h.get("x-mxp-token").and_then(|v| v.to_str().ok());
-        if h_token.or(q_token) != Some(app.token.as_str()) {
+        if h_token.or(q_token).and_then(|p| presented(p, &app.token)).is_none() {
             return (StatusCode::UNAUTHORIZED, "token needed (see rest.json in the state dir)").into_response();
         }
     }
@@ -76,6 +76,16 @@ struct CallBody {
     #[serde(default)]
     args: Value,
     timeout_s: Option<u64>,
+}
+
+/// `Some(None)`: the token itself (dashboard, client gateway); `Some(Some(server))`: `token.server`, a trusted child
+/// speaking for itself; `None`: not ours.
+fn presented<'a>(given: &'a str, token: &str) -> Option<Option<&'a str>> {
+    if given == token {
+        return Some(None);
+    }
+    let name = given.strip_prefix(token)?.strip_prefix('.')?;
+    (!name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')).then_some(Some(name))
 }
 
 fn err(code: StatusCode, m: String) -> Response {
@@ -112,7 +122,8 @@ fn who(h: &HeaderMap) -> Option<Who> {
 
 async fn call(State(a): State<App>, h: HeaderMap, Json(b): Json<CallBody>) -> Response {
     let args = if b.args.is_null() { json!({}) } else { b.args };
-    match a.hub.call_as(who(&h).as_ref(), &b.tool, args, b.timeout_s).await {
+    let via = h.get("x-mxp-token").and_then(|v| v.to_str().ok()).and_then(|p| presented(p, &a.token)).flatten();
+    match a.hub.call_via(via, who(&h).as_ref(), &b.tool, args, b.timeout_s).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
     }
@@ -260,3 +271,19 @@ pub async fn serve(hub: Arc<Hub>) -> Option<u16> {
 }
 
 const DASH: &str = include_str!("dashboard.html");
+
+#[cfg(test)]
+mod tests {
+    use super::presented;
+
+    #[test]
+    fn a_token_alone_a_named_child_and_a_stranger() {
+        assert_eq!(presented("abc", "abc"), Some(None));
+        assert_eq!(presented("abc.codemode", "abc"), Some(Some("codemode")));
+        assert_eq!(presented("abc.", "abc"), None);
+        assert_eq!(presented("abcd", "abc"), None);
+        assert_eq!(presented("abc.a b", "abc"), None);
+        assert_eq!(presented("xyz.codemode", "abc"), None);
+        assert_eq!(presented("", "abc"), None);
+    }
+}

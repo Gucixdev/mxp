@@ -43,6 +43,7 @@ pub struct Hub {
     sessions: Mutex<crate::activity::Sessions>,
     audit: crate::audit::Audit,
     req_seq: AtomicU64,
+    chain: crate::chain::Chain,
     started: Instant,
 }
 
@@ -78,7 +79,7 @@ impl Hub {
         let catalog = Catalog::load(&dir.join("catalog.json"), &cfg.server);
         let stats = Stats::open(&dir.join("calls.db"));
         let audit = crate::audit::Audit::new(&dir);
-        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), sessions: Mutex::new(Default::default()), audit, req_seq: AtomicU64::new(1), started: Instant::now() })
+        Arc::new(Self { cfg: RwLock::new(Arc::new(cfg)), children: RwLock::new(children), source: Mutex::new(Source::default()), sigs: Mutex::new(sigs), disk: Mutex::new((0, 0)), catalog: RwLock::new(catalog), events, stats, dir, rest_port: Mutex::new(None), recent: Mutex::new(VecDeque::new()), sessions: Mutex::new(Default::default()), audit, req_seq: AtomicU64::new(1), chain: Default::default(), started: Instant::now() })
     }
 
     pub fn cfg(&self) -> Arc<Config> {
@@ -324,18 +325,32 @@ impl Hub {
         self.call_as(None, qualified, args, timeout_s).await
     }
 
-    /// `call`, noted under the client session that made it.
+    /// `call`, made by a client session.
     pub async fn call_as(self: &Arc<Self>, who: Option<&Who>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
+        self.call_via(None, who, qualified, args, timeout_s).await
+    }
+
+    /// `call`, noted under the client session that made it, or under the server `via` that made it for a script.
+    /// A call from a server is refused when it would loop or nest too deep (see `chain`).
+    pub async fn call_via(self: &Arc<Self>, via: Option<&str>, who: Option<&Who>, qualified: &str, args: Value, timeout_s: Option<u64>) -> Result<Value, String> {
         let (s, t) = split(qualified).ok_or("tool must be written server.tool")?;
         let c = self.child(s).ok_or_else(|| format!("no server {s:?}"))?.clone();
         let id = self.req_seq.fetch_add(1, Ordering::Relaxed);
         let what = brief_args(&args);
+        let _edge = match via.map(|v| self.chain.enter(v, s)) {
+            Some(Err(e)) => {
+                self.note_call(id, who, via, s, t, &what, 0, false, 0, Some(&e), &brief_err(&e));
+                return Err(format!("{e} [req {id}]"));
+            }
+            Some(Ok(edge)) => Some(edge),
+            None => None,
+        };
         {
             let cat = self.catalog.read().unwrap();
             if cat.servers.get(s).is_some_and(|x| x.indexed) && cat.find(s, t).is_none() {
                 let e = self.unknown_tool(&cat, s, t);
                 drop(cat);
-                self.note_call(id, who, s, t, &what, 0, false, 0, Some(&e), &brief_err(&e));
+                self.note_call(id, who, via, s, t, &what, 0, false, 0, Some(&e), &brief_err(&e));
                 return Err(format!("{e} [req {id}]"));
             }
         }
@@ -358,7 +373,7 @@ impl Hub {
             Ok(v) => brief_out(v),
             Err(e) => brief_err(e),
         };
-        self.note_call(id, who, s, t, &what, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()), &shown);
+        self.note_call(id, who, via, s, t, &what, ms, ok, bytes, out.as_ref().err().map(|e| e.as_str()), &shown);
         self.stats.record(Row { ts: now(), server: s.into(), tool: t.into(), ms, ok, bytes });
         if ok {
             return out.map(|mut v| {
@@ -385,12 +400,18 @@ impl Hub {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn note_call(&self, id: u64, who: Option<&Who>, server: &str, tool: &str, what: &str, ms: u64, ok: bool, bytes: usize, error: Option<&str>, out: &str) {
+    fn note_call(&self, id: u64, who: Option<&Who>, via: Option<&str>, server: &str, tool: &str, what: &str, ms: u64, ok: bool, bytes: usize, error: Option<&str>, out: &str) {
         let ts = now();
         if let Some(w) = who {
             self.sessions.lock().unwrap().note(w, ts, &format!("{server}.{tool}"), what, ok);
         }
         let (sid, client, project) = who.map(|w| (w.id.as_str(), w.client.as_str(), w.project.as_str())).unwrap_or(("", "", ""));
+        let client = match via {
+            Some(v) if client.is_empty() => format!("via {v}"),
+            Some(v) => format!("{client} via {v}"),
+            None => client.to_string(),
+        };
+        let client = client.as_str();
         let entry = json!({"t": now_ms(), "id": id, "ts": ts, "server": server, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "error": error, "session": sid, "client": client, "project": project, "args": what, "out": out});
         self.audit.add(&entry, ts);
         let mut r = self.recent.lock().unwrap();

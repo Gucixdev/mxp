@@ -7,6 +7,7 @@
 pub mod activity;
 pub mod audit;
 pub mod catalog;
+pub mod chain;
 pub mod child;
 pub mod config;
 pub mod daemon;

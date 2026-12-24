@@ -20,6 +20,7 @@ use crate::config::{ServerCfg, Tier};
 
 /// Port and token of this gateway's REST API. A trusted child gets them as MXP_REST and MXP_TOKEN,
 /// so that codemode can reach the other servers' tools for the code it runs. Untrusted children get nothing.
+/// The token a child gets is `token.name`: the gateway knows which server a call comes from (see `chain`).
 pub static REST: Mutex<Option<(u16, String)>> = Mutex::new(None);
 
 pub const MODERN: &str = "2026-07-28";
@@ -238,7 +239,7 @@ impl Child {
             cmd = Command::new(&c.command);
             cmd.args(&c.args).envs(&c.env);
             if let Some((port, token)) = REST.lock().unwrap().as_ref() {
-                cmd.env("MXP_REST", format!("127.0.0.1:{port}")).env("MXP_TOKEN", token);
+                cmd.env("MXP_REST", format!("127.0.0.1:{port}")).env("MXP_TOKEN", format!("{token}.{}", self.cfg.name));
             }
             if let Some(d) = &c.cwd {
                 cmd.current_dir(d);
