@@ -13,6 +13,8 @@ mod lower_rust;
 
 #[cfg(test)]
 pub mod corpus;
+#[cfg(test)]
+mod precision;
 
 use std::time::{Duration, Instant};
 
@@ -61,10 +63,6 @@ pub const RULES: &[FlowRule] = &[
     FlowRule { id: "taint-eval", sev: Sev::Error, fam: "taint", msg: "text from outside is evaluated as code", refs: "CWE-95", langs: CGR },
 ];
 
-pub fn rule_index(id: &str) -> Option<usize> {
-    RULES.iter().position(|r| r.id == id)
-}
-
 pub fn supports(lang: Lang) -> bool {
     matches!(lang, Lang::C | Lang::Cpp | Lang::Rust)
 }
@@ -97,6 +95,31 @@ fn functions<'t>(lang: Lang, root: Node<'t>) -> Vec<Node<'t>> {
     out
 }
 
+/// a Rust function that is a test or sits in a `#[cfg(test)]` module: test code reads environment variables and
+/// writes files on purpose, the pattern rules skip it too
+fn in_test_code(f: Node, src: &str) -> bool {
+    let mut cur = Some(f);
+    while let Some(n) = cur {
+        let mut p = n.prev_named_sibling();
+        while let Some(a) = p {
+            match a.kind() {
+                "attribute_item" => {
+                    let t: String = lower::text(src, a).chars().filter(|c| !c.is_whitespace()).collect();
+                    let inner = t.trim_start_matches("#[").trim_end_matches(']');
+                    if inner == "test" || inner.ends_with("::test") || (inner.starts_with("cfg(") && inner.contains("test") && !inner.contains("not(")) {
+                        return true;
+                    }
+                }
+                "line_comment" | "block_comment" => {}
+                _ => break,
+            }
+            p = a.prev_named_sibling();
+        }
+        cur = n.parent();
+    }
+    false
+}
+
 fn lower_fn(lang: Lang, n: Node, src: &str, facts: &ir::FileFacts) -> Result<ir::Cfg, String> {
     if n.has_error() {
         return Err("syntax error inside the function".into());
@@ -114,7 +137,7 @@ fn lower_fn(lang: Lang, n: Node, src: &str, facts: &ir::FileFacts) -> Result<ir:
 fn lower_rust_fn(n: Node, src: &str, facts: &ir::FileFacts) -> Result<ir::Cfg, String> {
     let name = n.child_by_field_name("name").map(|x| lower::text(src, x).to_string()).unwrap_or_default();
     let body = n.child_by_field_name("body").ok_or("no body")?;
-    let b = ir::B::new(&name, lower::line(n), ir::Fam::Rust, "rust", src, facts, lower_c::MAX_BLOCKS);
+    let b = ir::B::new(&name, lower::line(n), ir::Fam::Rust, src, facts, lower_c::MAX_BLOCKS);
     let mut rl = lower_rust::RL::new(b);
     let mut up = n.parent();
     while let Some(p) = up {
@@ -125,6 +148,10 @@ fn lower_rust_fn(n: Node, src: &str, facts: &ir::FileFacts) -> Result<ir::Cfg, S
         up = p.parent();
     }
     rl.b.cfg.ret = n.child_by_field_name("return_type").map(|t| lower_rust::ret_type(src, t)).unwrap_or(ir::Ty::UNK);
+    rl.b.cfg.tuple_ret = n.child_by_field_name("return_type").is_some_and(|t| {
+        let x = lower::text(src, t);
+        x.contains('(') && !x.contains("fn(")
+    });
     rl.params(n);
     // the tail expression of the body is the return value
     let t = rl.b.tmp(ir::Ty::UNK, lower::line(n));
@@ -154,7 +181,7 @@ fn lower_c_fn(lang: Lang, n: Node, src: &str, facts: &ir::FileFacts) -> Result<i
             _ => break lower::text(src, inner).to_string(),
         }
     };
-    let b = ir::B::new(&name, lower::line(n), ir::Fam::C, lang.name(), src, facts, lower_c::MAX_BLOCKS);
+    let b = ir::B::new(&name, lower::line(n), ir::Fam::C, src, facts, lower_c::MAX_BLOCKS);
     let mut cl = lower_c::CL::new(b, lang == Lang::Cpp);
     let rt = n.child_by_field_name("type").map(|t| lower_c::c_type(lower::text(src, t))).unwrap_or(ir::Ty::UNK);
     cl.b.cfg.ret = rt;
@@ -190,6 +217,9 @@ pub fn analyze_file(lang: Lang, path: &str, src: &str, tree: &Tree, sums: &Sums)
     let facts = facts_of(lang, root, src);
     let mut cfgs = Vec::new();
     for f in functions(lang, root) {
+        if lang == Lang::Rust && in_test_code(f, src) {
+            continue;
+        }
         match lower_fn(lang, f, src, &facts) {
             Ok(c) => cfgs.push(c),
             Err(e) => res.warns.push(format!("flow: skipped {path}:{} ({e})", lower::line(f))),
@@ -205,6 +235,7 @@ pub fn analyze_file(lang: Lang, path: &str, src: &str, tree: &Tree, sums: &Sums)
                     if !cfg.name.is_empty() {
                         let mut sum = sum;
                         sum.qual = cfg.qual.clone();
+                        sum.tuple = cfg.tuple_ret;
                         out.push((cfg.name.clone(), sum));
                     }
                 }
@@ -214,15 +245,25 @@ pub fn analyze_file(lang: Lang, path: &str, src: &str, tree: &Tree, sums: &Sums)
         (hits, out, warns)
     };
     let (hits, local, warns) = pass(sums);
-    if sums.by_name.is_empty() && local.iter().any(|(_, s)| *s != Summary { qual: s.qual.clone(), ..Summary::default() }) {
-        let mut own = Sums::default();
-        for (n, s) in &local {
-            own.by_name.entry(n.clone()).or_default().push((path.to_string(), s.clone()));
+    if sums.by_name.is_empty() && local.iter().any(|(_, s)| *s != Summary { qual: s.qual.clone(), tuple: s.tuple, ..Summary::default() }) {
+        // a function that calls another of this file sees that one's summary; a summary that changed is fed back
+        // until none changes (the depth of the call chain, at most four rounds)
+        let (mut h, mut l, mut w) = (hits, local, warns);
+        for _ in 0..4 {
+            let mut own = Sums::default();
+            for (n, s) in &l {
+                own.by_name.entry(n.clone()).or_default().push((path.to_string(), s.clone()));
+            }
+            let (h2, l2, w2) = pass(&own);
+            let same = l2 == l;
+            (h, l, w) = (h2, l2, w2);
+            if same {
+                break;
+            }
         }
-        let (h2, l2, w2) = pass(&own);
-        res.hits = h2;
-        res.sums = l2;
-        res.warns.extend(w2);
+        res.hits = h;
+        res.sums = l;
+        res.warns.extend(w);
     } else {
         res.hits = hits;
         res.sums = local;

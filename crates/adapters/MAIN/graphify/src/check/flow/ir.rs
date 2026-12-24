@@ -87,26 +87,6 @@ impl Op {
     pub fn cmp(self) -> bool {
         matches!(self, Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne)
     }
-    pub fn sym(self) -> &'static str {
-        match self {
-            Op::Add => "+",
-            Op::Sub => "-",
-            Op::Mul => "*",
-            Op::Div => "/",
-            Op::Rem => "%",
-            Op::Shl => "<<",
-            Op::Shr => ">>",
-            Op::And => "&",
-            Op::Or => "|",
-            Op::Xor => "^",
-            Op::Lt => "<",
-            Op::Le => "<=",
-            Op::Gt => ">",
-            Op::Ge => ">=",
-            Op::Eq => "==",
-            Op::Ne => "!=",
-        }
-    }
     /// the comparison seen from the other operand
     pub fn swap(self) -> Op {
         match self {
@@ -188,14 +168,19 @@ pub enum I {
 pub struct Blk {
     pub ins: Vec<I>,
     pub out: Vec<(usize, Option<(Ex, bool)>)>,
+    /// head of a loop that counts from one constant to another: it runs a known number of times
+    pub counted: bool,
 }
+
+/// `VarInfo::arr` of an array whose size the analysis cannot compute
+pub const ARR_UNKNOWN: i64 = -2;
 
 #[derive(Clone, Debug)]
 pub struct VarInfo {
     pub name: String,
     pub ty: Ty,
     pub param: Option<u8>,
-    /// size in bytes of a local array or buffer, -1 when not an array
+    /// size in bytes of a local array or buffer, -1 when not an array, `ARR_UNKNOWN` for an array of unknown size
     pub arr: i64,
     pub global: bool,
     pub temp: bool,
@@ -204,6 +189,8 @@ pub struct VarInfo {
     pub line: u32,
     /// the parameter holds data from outside (argv, an HTTP request)
     pub ext: bool,
+    /// a parameter declared as a number or a flag: what it taints is not text from outside
+    pub plain: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,7 +198,6 @@ pub enum Fam {
     C,
     Rust,
     Go,
-    Other,
 }
 
 #[derive(Debug)]
@@ -225,8 +211,9 @@ pub struct Cfg {
     pub nsites: usize,
     pub nodes: usize,
     pub ret: Ty,
+    /// the declared result holds a tuple: the analysis tracks it as one value
+    pub tuple_ret: bool,
     pub nparams: usize,
-    pub lang: &'static str,
     /// type of the enclosing `impl`, empty for a free function
     pub qual: String,
 }
@@ -256,8 +243,8 @@ pub struct B<'a> {
 }
 
 impl<'a> B<'a> {
-    pub fn new(name: &str, line: u32, fam: Fam, lang: &'static str, src: &'a str, facts: &'a FileFacts, limit: usize) -> B<'a> {
-        let cfg = Cfg { name: name.to_string(), line, end: line, fam, vars: Vec::new(), blks: vec![Blk::default()], nsites: 0, nodes: 0, ret: Ty::UNK, nparams: 0, lang, qual: String::new() };
+    pub fn new(name: &str, line: u32, fam: Fam, src: &'a str, facts: &'a FileFacts, limit: usize) -> B<'a> {
+        let cfg = Cfg { name: name.to_string(), line, end: line, fam, vars: Vec::new(), blks: vec![Blk::default()], nsites: 0, nodes: 0, ret: Ty::UNK, tuple_ret: false, nparams: 0, qual: String::new() };
         B { cfg, cur: 0, src, facts, scopes: vec![HashMap::new()], loops: Vec::new(), labels: HashMap::new(), gotos: Vec::new(), fields: HashMap::new(), limit, over: false }
     }
     pub fn blk(&mut self) -> usize {
@@ -291,12 +278,9 @@ impl<'a> B<'a> {
         let b = self.blk();
         self.cur = b;
     }
-    pub fn at(&self, line: u32, s: usize, e: usize) -> At {
-        At { line, s: s as u32, e: e as u32 }
-    }
     pub fn declare(&mut self, name: &str, ty: Ty, arr: i64, line: u32) -> V {
         let v = self.cfg.vars.len();
-        self.cfg.vars.push(VarInfo { name: name.to_string(), ty, param: None, arr, global: false, temp: false, base: None, line, ext: false });
+        self.cfg.vars.push(VarInfo { name: name.to_string(), ty, param: None, arr, global: false, temp: false, base: None, line, ext: false, plain: false });
         if let Some(s) = self.scopes.last_mut() {
             s.insert(name.to_string(), v);
         }
@@ -304,7 +288,7 @@ impl<'a> B<'a> {
     }
     pub fn tmp(&mut self, ty: Ty, line: u32) -> V {
         let v = self.cfg.vars.len();
-        self.cfg.vars.push(VarInfo { name: format!("t{v}"), ty, param: None, arr: -1, global: false, temp: true, base: None, line, ext: false });
+        self.cfg.vars.push(VarInfo { name: format!("t{v}"), ty, param: None, arr: -1, global: false, temp: true, base: None, line, ext: false, plain: false });
         v
     }
     pub fn lookup(&self, name: &str) -> Option<V> {
@@ -317,7 +301,7 @@ impl<'a> B<'a> {
         }
         let ty = self.facts.globals.get(name).copied().unwrap_or(Ty::UNK);
         let v = self.cfg.vars.len();
-        self.cfg.vars.push(VarInfo { name: name.to_string(), ty, param: None, arr: -1, global: true, temp: false, base: None, line, ext: false });
+        self.cfg.vars.push(VarInfo { name: name.to_string(), ty, param: None, arr: -1, global: true, temp: false, base: None, line, ext: false, plain: false });
         self.scopes[0].insert(name.to_string(), v);
         v
     }
@@ -328,7 +312,7 @@ impl<'a> B<'a> {
         }
         let ty = self.facts.fields.get(field).copied().unwrap_or(Ty::UNK);
         let v = self.cfg.vars.len();
-        self.cfg.vars.push(VarInfo { name: path.to_string(), ty, param: None, arr: -1, global: false, temp: false, base, line, ext: false });
+        self.cfg.vars.push(VarInfo { name: path.to_string(), ty, param: None, arr: -1, global: false, temp: false, base, line, ext: false, plain: false });
         self.fields.insert(path.to_string(), v);
         v
     }

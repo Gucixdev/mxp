@@ -32,7 +32,7 @@ pub fn parse_int(t: &str) -> Option<(i128, String)> {
         (r.to_string(), 2)
     } else if let Some(r) = t.strip_prefix("0o") {
         (r.to_string(), 8)
-    } else if t.len() > 1 && t.starts_with('0') && t.chars().all(|c| c.is_ascii_digit() || matches!(c, 'u' | 'U' | 'l' | 'L')) {
+    } else if t.len() > 1 && t.starts_with('0') && t[1..].starts_with(|c: char| c.is_ascii_digit()) && t.chars().all(|c| c.is_ascii_digit() || matches!(c, 'u' | 'U' | 'l' | 'L')) {
         (t[1..].to_string(), 8)
     } else {
         (t.clone(), 10)

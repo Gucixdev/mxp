@@ -117,9 +117,9 @@ fn corpus_recall_and_false_positives() {
     let found = bad.iter().filter(|r| r.expect.iter().any(|x| r.fired.contains(x))).count();
     let fp = good.iter().filter(|r| !r.fired.is_empty()).count();
     println!("recall {found}/{}  false positives {fp}/{}", bad.len(), good.len());
-    // the two known misses are listed in the README; a third one is a regression
-    assert!(found + 1 >= bad.len(), "recall fell to {found}/{}", bad.len());
-    assert!(fp <= 1, "false positives rose to {fp}/{}", good.len());
+    // every flawed file is found and no fixed twin fires; a regression in either is a failure
+    assert!(found == bad.len(), "recall fell to {found}/{}", bad.len());
+    assert!(fp == 0, "false positives rose to {fp}/{}", good.len());
 }
 
 /// `FLOW_FILE=path cargo test show_flow -- --ignored --nocapture`: every flow finding of one file with its trace

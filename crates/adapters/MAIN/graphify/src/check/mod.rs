@@ -205,6 +205,7 @@ pub fn build_in(root: &Path, global: bool) -> RuleSet {
 
 /// Parse `text` and run every plan of its language. Hits inside a node with a parse error are dropped, and a line
 /// that carries `graphify-ignore: rule-id` (or sits under such a line) is skipped.
+#[cfg(test)]
 pub fn scan_text(rs: &RuleSet, lang: Lang, path: &str, text: &str) -> (Vec<(usize, Raw)>, bool) {
     let (hits, err, _) = scan_text_with(rs, lang, path, text, Some(&flow::Sums::default()));
     (hits, err)
@@ -212,7 +213,8 @@ pub fn scan_text(rs: &RuleSet, lang: Lang, path: &str, text: &str) -> (Vec<(usiz
 
 /// `sums` are the function summaries of the whole project; `None` leaves the flow analyses out
 pub fn scan_text_with(rs: &RuleSet, lang: Lang, path: &str, text: &str, sums: Option<&flow::Sums>) -> (Vec<(usize, Raw)>, bool, Vec<String>) {
-    let run_flow = sums.is_some() && flow::supports(lang) && rs.metas.iter().any(|m| m.origin == "flow");
+    // test files are left out of the flow analyses as they are of the pattern rules: they read the environment and write files on purpose
+    let run_flow = sums.is_some() && flow::supports(lang) && !is_test_path(path) && rs.metas.iter().any(|m| m.origin == "flow");
     let none: Vec<Plan> = Vec::new();
     let plans = match rs.plans.get(lang.name()) {
         Some(p) => p,
@@ -328,7 +330,7 @@ fn ignored(lines: &[&str], line: u32, id: &str, refs: &str) -> bool {
 pub(crate) fn is_test_path(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     let base = p.rsplit('/').next().unwrap_or(&p);
-    p.contains("/test/") || p.contains("/tests/") || p.starts_with("test/") || p.starts_with("tests/") || p.contains("/spec/") || p.contains("__tests__") || base.starts_with("test_") || base.contains("_test.") || base.contains(".test.") || base.contains(".spec.") || base == "tests.rs" || base == "conftest.py"
+    p.contains("/test/") || p.contains("/tests/") || p.starts_with("test/") || p.starts_with("tests/") || p.contains("/spec/") || p.contains("__tests__") || base.starts_with("test_") || base.contains("_test.") || base.contains("_tests.") || base.contains(".test.") || base.contains(".spec.") || base == "tests.rs" || base == "conftest.py"
 }
 
 /// 8 hex digits from the rule, the file, the text of the hit and how many identical hits came before it in the file:

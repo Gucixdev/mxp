@@ -142,9 +142,9 @@ value of unknown origin); these are hidden in the default view and shown with `f
 `focus=#id` prints the short trace, for example:
 
 ```
-#a8123935 int-overflow crates/adapters/MAIN/external/src/sys/mod.rs:60  exp + 1
+#f17fe0e8 int-overflow cwe190_size_alloc_mul_bad.c:11  n * 4000000000u
 confidence: likely
-53: exp in [-2147483648,2147483647]  60: exp + 1 in [-2147483647,2147483648] > i32 max
+10: n in [0,4294967295]  11: n * 4000000000u in [0,inf] > u32 max
 ```
 
 **Sources** are `getenv`, `gets`/`fgets`/`getline`/`fread`, `read`/`recv`/`recvfrom`/`readlink`, `scanf`, `getchar`; Rust
@@ -172,7 +172,7 @@ in the warnings; the run goes on.
   closure parameter or a destructured tuple has no known width. Ownership and borrowing are not modelled, so `mem`
   rules say nothing about safe Rust.
 - Environment variables and command-line arguments count as outside input, so `taint-path` reports tools that open a path
-  given on their own command line. On this repository 36 of the 37 real taint findings are of this kind.
+  given on their own command line. On this repository 33 of the 35 `likely` taint findings are of this kind.
 - Name-based summaries in C: two functions of one name in different files are told apart by file, then by call edge, then
   by line; a function pointer call has no summary.
 - Loops are widened after a few rounds, not unrolled; arrays of structs and 2-D arrays are treated as one buffer size.
@@ -371,10 +371,10 @@ that a macro (`S(name) { ... }`) defines, `rs-let-underscore-result` reported do
 
 ### Flow analyses measured
 
-**Corpus.** `src/check/corpus/` holds 184 small fixtures in Juliet style, written for this crate: 138 C files (64 bad, 74
-good) and 46 Rust files (23 bad, 23 good). A bad file carries `// expect: rule-id`; its good twin has the check, the
-bound or the fix. The test `corpus_recall_and_false_positives` runs the engine on each file alone and fails if recall
-drops by more than one file or false positives rise above one. A file counts as found when the expected rule fires with
+**Corpus.** `src/check/corpus/` holds 189 small fixtures in Juliet style, written for this crate: 140 C files (64 bad, 76
+good) and 49 Rust files (24 bad, 25 good). A bad file carries `// expect: rule-id`; its good twin has the check, the
+bound or the fix. The test `corpus_recall_and_false_positives` runs the engine on each file alone and fails if any
+bad file is missed or any good file is flagged (it allowed one of each before the precision pass below). A file counts as found when the expected rule fires with
 confidence `likely` or `certain`; a `maybe` finding does not count. Before the engine existed the same test found 0 of 65
 bad fixtures (the count of the first corpus version), the red state that came first.
 
@@ -384,29 +384,30 @@ bad fixtures (the count of the first corpus version), the red state that came fi
 | 121, 122, 125 | stack and heap buffer, read after end | 8 | 8 | 8 | 0 |
 | 129 | index from outside | 3 | 3 | 3 | 0 |
 | 134 | format string | 3 | 3 | 3 | 0 |
-| 190 | overflow | 10 | 9 | 10 | 0 |
-| 191 | underflow | 5 | 5 | 5 | 1 |
-| 195, 197 | sign, truncation | 10 | 10 | 10 | 0 |
+| 190 | overflow | 10 | 10 | 10 | 0 |
+| 191 | underflow | 6 | 6 | 6 | 0 |
+| 195, 197 | sign, truncation | 10 | 10 | 11 | 0 |
 | 22 | path | 3 | 3 | 3 | 0 |
 | 369 | divide by zero | 6 | 6 | 6 | 0 |
 | 401 | leak | 5 | 5 | 5 | 0 |
 | 415 | double free | 4 | 4 | 4 | 0 |
 | 416 | use after free | 5 | 5 | 5 | 0 |
-| 457 | uninitialised | 3 | 3 | 3 | 0 |
-| 476 | null dereference | 6 | 6 | 6 | 0 |
+| 457 | uninitialised | 3 | 3 | 4 | 0 |
+| 476 | null dereference | 6 | 6 | 7 | 0 |
 | 562, 590 | return of stack address, free of non-heap | 3 | 3 | 3 | 0 |
 | 78 | command injection | 4 | 4 | 4 | 0 |
 | 787, 789 | out-of-bounds write, size from outside | 3 | 3 | 3 | 0 |
 | 89 | SQL injection | 3 | 3 | 3 | 0 |
-| total | | 87 | 86 | 97 | 1 |
+| total | | 88 | 88 | 101 | 0 |
 
-By language: C 64 of 64 found, 0 of 74 good flagged; Rust 22 of 23 found, 1 of 23 good flagged. The Rust fixtures cover
+By language: C 64 of 64 found, 0 of 76 good flagged; Rust 24 of 24 found, 0 of 25 good flagged. Before the precision pass: Rust 22 of 23 found, 1 of 23 good flagged, 86 of 87 and 1 of 97 over both. The Rust fixtures cover
 `+ - *` on parsed values, loop accumulators, `as` truncation and sign change (with `try_from` as the good twin), index
 from outside and out of constant bounds, division and `%` by a parsed value, `from_raw_parts` with an outside length,
 `libc::malloc`/`free` use after free, double free, leak and null, `Command::new("sh")` with a formatted string, SQL by
-`format!`, a path from `env::args`, and `Vec::with_capacity` from an outside number. The one missed bad fixture is
-`cwe190_loop_acc_bad.rs` (`s += i` on a `u8` in a loop: reported as `maybe`); the one false positive is
-`cwe191_sub_len_good.rs` (the check `k > buf.len()` relates two variables). These fixtures were written together with
+`format!`, a path from `env::args`, and `Vec::with_capacity` from an outside number. The bad fixture that was missed before the precision pass,
+`cwe190_loop_acc_bad.rs` (`s += i` on a `u8` in a loop, then only `maybe`), is found since counted loops are iterated
+late with exact values; the false positive, `cwe191_sub_len_good.rs` (the check `k > buf.len()` relates two variables),
+is gone since the engine keeps `a <= b` relations between two variables. These fixtures were written together with
 the engine, so the numbers say that the cases it was built for work, not what recall is on code it has not seen.
 
 **On this repository** (408 files in the index, 2026-12-24, `--release` with fat LTO, index built, the CLI process, not the
@@ -415,9 +416,9 @@ counts below leave `/corpus/` out.
 
 | Focus | Findings in the repository code | Of which likely or certain |
 |---|---|---|
-| int | 87 (int-overflow 45, int-underflow 24, int-trunc 11, idx-oob 3, int-sign 3, int-shift 1) | 3 |
+| int | 87 (int-overflow 45, int-underflow 24, int-trunc 11, idx-oob 3, int-sign 3, int-shift 1) | 0 (3 before the precision pass) |
 | mem | 0 | 0 |
-| taint | 37 (taint-path 36, taint-sql 1) | 37 |
+| taint | 35 (taint-path 33, taint-command 2) | 35 (37 before) |
 
 Time and memory of `graphify check -p . [focus] 400`, five runs: 1.2 to 1.5 s wall (2.8 s once after the index
 changed), 140 to 160 MB peak resident, 5.6 to 6.4 s of CPU on several cores, with `maybe` findings included. Indexing the 34 files
@@ -435,9 +436,10 @@ Examples with traces (`focus=#id`):
 10: malloc() allocates  13: returns without freeing
 #64cbd3d6 mem-overflow  cwe120_memcpy_tainted_len_bad.c:12  memcpy(dst, src, n)  likely
 11: n in [0,4294967295]  12: memcpy() copies up to 4294967295 bytes into a buffer of 16 bytes
-#a8123935 int-overflow  crates/adapters/MAIN/external/src/sys/mod.rs:60  exp + 1  likely
-53: exp in [-2147483648,2147483647]  60: exp + 1 in [-2147483647,2147483648] > i32 max
 ```
+
+The `exp + 1` finding in `external/src/sys/mod.rs` that this README showed here before the precision pass is a
+`maybe` now: the exponent comes from a parsed string and nothing bounds it, so it was never a `likely` case.
 
 **Hand check of 30 findings** on the repository code (4 `likely` int, the 2 non-path `taint` findings, 6 random
 `taint-path`, 18 random `maybe` int, fixed seed). 8 true, 8 false, 14 unclear. "True" means the finding describes real
@@ -454,8 +456,88 @@ overflow only with more than 4 Gi lines or items. The 8 false ones:
   negative half of the interval came from a lost type) and `Vec::with_capacity(p.syms.len())` (a length is bounded by the
   memory that holds it).
 
-So the `likely` tier on real Rust code is not precise: of its 4 int findings 3 were false. The `maybe` tier is a list of
+So, at the time of that reading, the `likely` tier on real Rust code was not precise: of its 4 int findings 3 were false (the precision pass below followed). The `maybe` tier is a list of
 places where an unconstrained value feeds arithmetic, and is useful as a review list, not as a defect list.
+
+**Precision pass** (2026-12-24, `likely` and `certain` hits on three real projects, before and after; tests written red
+first, then fixed at the cause, no suppression list). Projects: this repository (Rust, all crates, 408 files), finedesktop
+(Rust, 464 files) and the NetworkManager `libnm-core-impl` directory (C, 72 files, plus its `tests/`). Each run is
+`graphify check -p DIR int|mem|taint 20000`, release build, index built; "before" is the binary built before the pass.
+
+| Project | likely+certain before | after | removed after reading the code | moved or new |
+|---|---|---|---|---|
+| this repository | 42 (0 certain) | 35 (0 certain) | 4 false (`exp + 1`, two `h -= 1`, one `taint-sql`), 4 in test code | 1 moved line (the file changed), 1 new `taint-command` (not traced) |
+| finedesktop | 42 (2 certain) | 31 (0 certain) | 4 false (2 leaks, 2 truncations), 11 in test code (7 read, 4 not), 1 `HashMap::remove` taken for `fs::remove_file` | 5 new `taint-path` lines (not traced) |
+| NetworkManager libnm-core-impl | 66 (35 certain) | 8 (0 certain) | 58, of them 15 in `tests/`; the others are the six classes below | none |
+
+Read by me, in the code: this repository 7 of the 35 remaining and the 8 removed; finedesktop 4 of the 31 remaining (the
+`int` and `int-size-wrap` ones) and 14 of the 17 removed lines; NetworkManager 8 of the 8 remaining and between 25 and 35
+of the 58 removed (two readings that overlap in a way I did not track), every one of them false. Not read: the other
+remaining `taint-path` lines of this repository (28) and finedesktop (27); they have the same shape in the trace (text
+from outside reaches a file call), but I did not check each source. Classification of what is left:
+
+| Project | true | false | unclear |
+|---|---|---|---|
+| this repository, 35 | 35 flows into a path or command; the 7 I read start at `env`, `args` or a home directory and none is a defect, that is what those tools do | 0 found | 0 |
+| finedesktop, 31 | 27 path flows of the same shape (unread), 3 `int-overflow` on `x * font.w` where the width comes from a font file (a corrupt font could overflow it) | 0 found | 1 `int-size-wrap` (`buf.len() - self.len` for `read`: the invariant `len <= buf.len()` is not visible) |
+| NetworkManager, 8 | 0 | 8: two loops over `priv->options_idx_cache` that the same function checked for NULL a few lines before, one `b ? b_priv->x : NULL` (a pointer and the flag it was made from), one `a_gendata ? a : b`, three counts taken through a helper call or inside a macro argument (`n = a ? a->len : 0` as `NM_CMP_DIRECT(n, ..)`), one `ranges_a` through `nm_g_ptr_array_len()` | 0 |
+
+No real defect was found by the three runs in the code I read; the true or unclear lines above are inputs reaching sinks,
+not bugs. So there is no true positive to count in the `likely` tier of these projects, and the table says how many of
+its hits were false, not how many true defects it finds. What it keeps is recall on the corpus (88 of 88).
+
+Root causes fixed (each has a test in `src/check/flow/precision.rs`, 36 tests, and two corpus fixtures where it fits):
+
+1. Test code is not analysed: paths with `test`, `tests`, `_test.`, `_tests.`, `.spec.` and Rust `#[cfg(test)]` modules.
+2. A relation between two variables is kept (`a <= b` from a guard, `k > buf.len()`), and for pointers a relation
+   "this count is not 0, so that pointer is not NULL" (`n = p ? p->len : 0; if (n > 0) p->..`), also through a copy of the count.
+3. Loop counters: an exact interval is used only outside loops or in a loop that counts from one constant to another
+   (`for i in 0..8`); such loops get a second, late-widened pass, which finds the `u8` accumulator that was only `maybe`.
+4. Out-parameters: a pointer given as `&x`, `(void *) &x` or through a callee of the same file that writes it is
+   initialised afterwards; `GError **` out-parameters and arrays whose size is a macro are not read as uninitialised.
+5. Assertion macros: `g_return_if_fail`, `g_return_val_if_fail`, `g_assert`, `assert` are guards, and
+   `g_return_*_reached`, `g_assert_not_reached` end the path. An upper-case call that takes a pointer (`NM_CMP_SELF(a, b)`)
+   may test it inside the macro, so a pointer that is NULL on some paths loses that state there; a pointer that is
+   NULL for certain keeps it.
+6. Rust: tuple results (`(String, Vec<String>)` where only one part was text from outside) carry a
+   `part` taint and are `maybe` at sinks; a closure or function pointer named like a sink (`let exec = |p| ..`) is not
+   the library call; `HashMap::remove`, `Vec::truncate` are not file calls; a sum that only may have wrapped does not
+   make the following `as u8` a `likely` truncation; `x.len()` is a variable that a guard and a later subtraction share;
+   element types of slices, arrays and `Vec<u8>` are known.
+
+Two things were demoted, not made exact. A tuple result of a project function keeps its outside taint only as `maybe`
+at the sink, so a real flow through a `(String, X)` return is now reported at a lower tier. The count that `read`
+returns is still an outside number, so `buf.len() - self.len` after `self.len += n` stays a `likely` finding in
+finedesktop (`qlogin.rs:864`).
+
+Tests: 119 passed, 0 failed, 2 ignored before; 158 passed, 0 failed, 2 ignored after (39 new, 36 of them in
+`precision.rs`; the corpus test now demands 88 of 88 and 0 of 101). Time for the three checks of the table, same machine, same build profile:
+this repository 5.4 s before and 5.0 s after, finedesktop 2.6 s and 2.4 s, NetworkManager 4.3 s and 4.1 s. The five dead-code
+warnings in `src/check/flow` are gone (`Op::sym`, `Fam::Other`, the `lang` field and parameter, `B::at`, `rule_index`). The
+tool-list size test is untouched (no tool field was added).
+
+**Compared with clippy on the same Rust code** (clippy 0.1.100, `cargo clippy --offline`, restriction lints
+`arithmetic_side_effects`, `indexing_slicing`, `cast_possible_truncation`, `cast_sign_loss`, `cast_possible_wrap`, counted
+per file and line; graphify at all tiers including `maybe`, and at `likely` or `certain` only):
+
+| Class | project | clippy lines | graphify all tiers | both | only graphify | only clippy | graphify likely+certain |
+|---|---|---|---|---|---|---|---|
+| arithmetic overflow or underflow | this repository | 682 | 69 | 69 | 0 | 613 | 0 |
+| arithmetic overflow or underflow | finedesktop | 1001 | 101 | 100 | 1 | 901 | 3 |
+| indexing | this repository | 723 | 3 | 3 | 0 | 720 | 0 |
+| indexing | finedesktop | 421 | 9 | 7 | 2 | 414 | 0 |
+| narrowing cast | this repository | 126 | 11 | 11 | 0 | 115 | 0 |
+| narrowing cast | finedesktop | 258 | 25 | 19 | 6 | 239 | 0 |
+| sign change | this repository | 47 | 3 | 3 | 0 | 44 | 0 |
+| sign change | finedesktop | 452 | 6 | 6 | 0 | 446 | 0 |
+
+The restriction lints fire on every operation of the class, so graphify's `maybe` list is almost a subset of clippy's
+and its `likely` list is a handful of lines out of hundreds; what the table shows is how selective each is, not which is
+right. The few "only graphify" lines are casts and indexes that clippy does not flag, such as a macro expansion or an
+`as` that clippy treats as lossless. clippy has no memory-state, use-after-free, leak, uninitialised or taint rules, so
+`mem` and `taint` have no counterpart. clippy's default lints found one thing in this crate: an `x & 0` term in
+`src/check/flow/eng.rs` (`erasing_op`, a deny-by-default error), which was dead code and is now removed. Not run: clippy on C
+(none exists), `cargo clippy --all-targets` for finedesktop (not needed for the comparison), and the daemon.
 
 **Compared with the tools on this machine** (clang 23.1.5, gcc 16.2.1, clang-tidy, clippy 0.1.100, go 1.27.4), on the same
 corpus files, counted per file (a tool "found" a bad file when it printed any warning from the checks named, not
@@ -509,6 +591,9 @@ It reads syntax and the graph. It does not have:
 - **Flow analysis outside C, C++ and Rust.** The flow analyses above cover those three languages only. Go, Java, C#,
   Kotlin, Python, JS/TS and the rest have pattern rules, no data flow. Shell rules cover the three fixed cases above,
   by name.
+- **Relations through a call or a macro argument.** `n = a ? a->len : 0` followed by `if (n > 0) a->x` is understood when
+  nothing unknown sits between the two; a helper call (`n = len_of(a)`), a function-like macro in between, or a pointer
+  made as `b_priv = b ? f(b) : NULL` is not, and the NULL dereference after it is reported `likely` although it is false.
 - **Macro expansion.** A call inside `println!(..)` or a C macro body is not parsed as a call; a macro that defines a
   function looks like a function with no return type.
 - **Cross-file inference** of the kind clangd does (headers, templates, compile flags). `unresolved-include` only checks

@@ -16,6 +16,15 @@ fn clamp(x: i128) -> i128 {
     x.clamp(-BIG, BIG)
 }
 
+/// `a / d` where a bound at +-BIG stands for infinity and stays infinite (its sign follows the divisor)
+fn qdiv(a: i128, d: i128) -> i128 {
+    if a.abs() >= BIG {
+        if (a > 0) == (d > 0) { BIG } else { -BIG }
+    } else {
+        a / d
+    }
+}
+
 impl Iv {
     pub const TOP: Iv = Iv { lo: -BIG, hi: BIG };
     pub const BOT: Iv = Iv { lo: 1, hi: 0 };
@@ -100,7 +109,7 @@ impl Iv {
             if d.empty() {
                 continue;
             }
-            let p = [self.lo / d.lo, self.lo / d.hi, self.hi / d.lo, self.hi / d.hi];
+            let p = [qdiv(self.lo, d.lo), qdiv(self.lo, d.hi), qdiv(self.hi, d.lo), qdiv(self.hi, d.hi)];
             r = r.join(Iv::new(*p.iter().min().unwrap_or(&0), *p.iter().max().unwrap_or(&0)));
         }
         if r.empty() { Iv::TOP } else { r }
@@ -131,8 +140,8 @@ impl Iv {
         if k.lo < 0 || k.hi > 62 {
             return if self.lo >= 0 { Iv { lo: 0, hi: self.hi } } else { Iv::TOP };
         }
-        let lo = if self.lo >= 0 { self.lo >> k.hi } else { self.lo >> k.lo };
-        let hi = if self.hi >= 0 { self.hi >> k.lo } else { self.hi >> k.hi };
+        let lo = if self.lo <= -BIG { -BIG } else if self.lo >= 0 { self.lo >> k.hi } else { self.lo >> k.lo };
+        let hi = if self.hi >= BIG { BIG } else if self.hi >= 0 { self.hi >> k.lo } else { self.hi >> k.hi };
         Iv::new(lo, hi)
     }
     pub fn and(self, o: Iv) -> Iv {
@@ -199,6 +208,8 @@ pub const GONE: u8 = 8;
 pub const T_DATA: u64 = 1 << 63;
 pub const T_NUM: u64 = 1 << 62;
 pub const T_EXT: u64 = T_DATA | T_NUM;
+/// the taint came through one element of a returned tuple, which the analysis cannot tell from the others
+pub const T_PART: u64 = 1 << 61;
 pub const T_PARAMS: u64 = (1 << 48) - 1;
 
 #[derive(Clone, PartialEq, Debug)]
@@ -223,11 +234,13 @@ pub struct Val {
     pub wconf: u8,
     /// known not to be 0, which an interval cannot say
     pub nz: bool,
+    /// computed from constants and loop counters alone: no input, parameter or call result went into it
+    pub det: bool,
 }
 
 impl Val {
     pub fn new(iv: Iv, ty: Ty, mem: u8) -> Val {
-        Val { iv, ty, mem, tok: 0, taint: 0, tl: 0, size: -1, def: 0, guard: 0, wrap: 0, wconf: 0, nz: false }
+        Val { iv, ty, mem, tok: 0, taint: 0, tl: 0, size: -1, def: 0, guard: 0, wrap: 0, wconf: 0, nz: false, det: false }
     }
     pub fn join(&mut self, o: &Val) {
         self.iv = self.iv.join(o.iv);
@@ -241,6 +254,7 @@ impl Val {
             self.tok = TOK_MANY;
         }
         self.nz &= o.nz;
+        self.det &= o.det;
         self.taint |= o.taint;
         if self.tl == 0 {
             self.tl = o.tl;
@@ -267,10 +281,41 @@ pub struct St {
     pub tok: Vec<u8>,
     /// line where each allocation was last freed
     pub tfl: Vec<u32>,
+    /// `(a, b)`: the value of variable a is at most the value of variable b, learned from a comparison
+    pub le: Vec<(usize, usize)>,
+    /// `(t, q)`: when integer t is not 0, pointer q is not NULL (`t = q ? q->len : 0`)
+    pub nn: Vec<(usize, usize)>,
 }
 
 impl St {
     pub fn join(&mut self, o: &St) {
+        // the zero branch of a conditional value says nothing about the pointer, so a relation of the other branch survives
+        let zero = |s: &St, t: usize| s.v[t].iv == Iv::c(0);
+        let mut nn: Vec<(usize, usize)> = Vec::new();
+        for &p in &self.nn {
+            if o.nn.contains(&p) || zero(o, p.0) {
+                nn.push(p);
+            }
+        }
+        for &p in &o.nn {
+            if !nn.contains(&p) && zero(self, p.0) {
+                nn.push(p);
+            }
+        }
+        // a new one: one side has the integer at 0 and the pointer NULL, the other side has the pointer set
+        let only_null = |s: &St| -> Vec<usize> { (0..s.v.len()).filter(|&q| s.v[q].mem == NUL).collect() };
+        for (a, b) in [(&*self, o), (o, &*self)] {
+            for q in only_null(a) {
+                if b.v[q].mem & NUL == 0 && b.v[q].mem != 0 {
+                    for t in 0..a.v.len() {
+                        if t != q && zero(a, t) && !zero(b, t) && nn.len() < 16 && !nn.contains(&(t, q)) {
+                            nn.push((t, q));
+                        }
+                    }
+                }
+            }
+        }
+        self.nn = nn;
         for (a, b) in self.v.iter_mut().zip(&o.v) {
             a.join(b);
         }
@@ -280,5 +325,6 @@ impl St {
         for (a, b) in self.tfl.iter_mut().zip(&o.tfl) {
             *a = (*a).max(*b);
         }
+        self.le.retain(|p| o.le.contains(p));
     }
 }

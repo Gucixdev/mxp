@@ -261,6 +261,9 @@ impl<'a> CL<'a> {
             }
             if esz > 0 && total >= 0 && total < (1 << 40) {
                 bytes = total as i64;
+            } else {
+                // an array whose size is a macro or an expression the analysis cannot fold: still an array
+                bytes = ARR_UNKNOWN;
             }
             ty = Ty::ptr_to(elem);
         }
@@ -415,9 +418,28 @@ impl<'a> CL<'a> {
             }
             "field_expression" => {
                 let (Some(a), Some(f)) = (n.child_by_field_name("argument"), n.child_by_field_name("field")) else { return Ex::Unk };
+                // `((T *) p)->f` is the field `p->f`: a cast to a pointer type does not change which pointer it is
+                let mut a = a;
+                loop {
+                    if a.kind() == "parenthesized_expression" && a.named_child_count() == 1 {
+                        if let Some(x) = a.named_child(0) {
+                            a = x;
+                            continue;
+                        }
+                    }
+                    if a.kind() == "cast_expression" && n.child_by_field_name("operator").is_some_and(|o| self.t(o) == "->") {
+                        if let (Some(t), Some(x)) = (a.child_by_field_name("type"), a.child_by_field_name("value")) {
+                            if self.t(t).contains('*') {
+                                a = x;
+                                continue;
+                            }
+                        }
+                    }
+                    break;
+                }
                 let base = self.expr(a);
                 let arrow = n.child_by_field_name("operator").map(|o| self.t(o) == "->").unwrap_or(false);
-                let path: String = self.t(n).chars().filter(|c| !c.is_whitespace()).collect();
+                let path: String = format!("{}{}{}", self.t(a), if arrow { "->" } else { "." }, self.t(f)).chars().filter(|c| !c.is_whitespace()).collect();
                 let pv = if simple_path(&path) {
                     let bv = if let Ex::Var(v) = &base { Some(*v) } else { None };
                     Some(self.b.field_var(&path, bv, self.t(f), line(n)))
@@ -476,6 +498,18 @@ impl<'a> CL<'a> {
 
     fn binary(&mut self, n: Node<'a>) -> Ex {
         let (Some(l), Some(r), Some(o)) = (n.child_by_field_name("left"), n.child_by_field_name("right"), n.child_by_field_name("operator")) else { return Ex::Unk };
+        // `(gpointer) &key` parses as a bitwise and when the parser does not know `gpointer` is a type: a lower case name
+        // that is no variable, constant or global of this file, followed by `&`, is a cast of an address
+        if self.t(o) == "&" && l.kind() == "parenthesized_expression" && r.kind() == "identifier" {
+            if let Some(i) = l.named_child(0).filter(|i| i.kind() == "identifier" && l.named_child_count() == 1) {
+                let name = self.t(i);
+                let known = self.b.lookup(name).is_some() || self.b.facts.globals.contains_key(name) || self.b.facts.consts.contains_key(name) || limit(name).is_some();
+                if !known && !name.bytes().any(|c| c.is_ascii_uppercase()) {
+                    let e = self.expr(r);
+                    return Ex::Addr(Box::new(e));
+                }
+            }
+        }
         let op = match self.t(o) {
             "+" => Op::Add,
             "-" => Op::Sub,
@@ -520,6 +554,24 @@ impl<'a> CL<'a> {
             }
             _ => "<indirect>".to_string(),
         };
+        // glib and C assertions: the condition holds after the call, or the function has returned
+        if recv.is_none() && matches!(name.as_str(), "g_return_if_fail" | "g_return_val_if_fail" | "g_assert" | "assert") {
+            if let Some(c) = n.child_by_field_name("arguments").and_then(|a| a.named_child(0)) {
+                let (ok, fail) = (self.b.blk(), self.b.blk());
+                self.cond(c, ok, fail);
+                self.b.cur = fail;
+                let rv = if name == "g_return_val_if_fail" { n.child_by_field_name("arguments").and_then(|a| a.named_child(1)).map(|v| self.expr(v)) } else { None };
+                self.b.emit(I::Ret(rv, at(n)));
+                self.b.cur = ok;
+                return Ex::Unk;
+            }
+        }
+        if recv.is_none() && matches!(name.as_str(), "g_return_if_reached" | "g_return_val_if_reached" | "g_assert_not_reached") {
+            let rv = if name == "g_return_val_if_reached" { n.child_by_field_name("arguments").and_then(|a| a.named_child(0)).map(|v| self.expr(v)) } else { None };
+            self.b.emit(I::Ret(rv, at(n)));
+            self.b.unreachable();
+            return Ex::Unk;
+        }
         let mut args = Vec::new();
         if let Some(a) = n.child_by_field_name("arguments") {
             let mut cur = a.walk();

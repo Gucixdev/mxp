@@ -20,6 +20,20 @@ fn rs_type(src: &str, n: Node) -> Ty {
         "primitive_type" | "type_identifier" => prim(text(src, n)).unwrap_or(Ty::UNK),
         // a raw pointer keeps its element type; references are never NULL and carry no memory state here
         "pointer_type" => n.child_by_field_name("type").map(|t| Ty::ptr_to(rs_type(src, t))).unwrap_or(Ty::UNK),
+        // `&[u8]`, `[u8; 4]`, `Vec<u8>`: what an index into it yields is known, the container is not tracked
+        "reference_type" => {
+            let inner = n.child_by_field_name("type").map(|t| rs_type(src, t)).unwrap_or(Ty::UNK);
+            if inner.k == K::Ptr { inner } else { Ty::UNK }
+        }
+        "slice_type" | "array_type" => {
+            let el = n.child_by_field_name("element").map(|t| rs_type(src, t)).unwrap_or(Ty::UNK);
+            if el.k == K::Int && el.bits > 0 { Ty::ptr_to(el) } else { Ty::UNK }
+        }
+        "generic_type" => {
+            let base = n.child_by_field_name("type").map(|t| text(src, t)).unwrap_or("");
+            let el = n.child_by_field_name("type_arguments").and_then(|a| a.named_child(0)).map(|t| rs_type(src, t)).unwrap_or(Ty::UNK);
+            if base == "Vec" && el.k == K::Int && el.bits > 0 { Ty::ptr_to(el) } else { Ty::UNK }
+        }
         _ => Ty::UNK,
     }
 }
@@ -116,6 +130,8 @@ impl<'a> RL<'a> {
             let name = if pat.kind() == "identifier" { self.t(pat).to_string() } else { format!("_p{i}") };
             let v = self.b.declare(&name, ty, -1, line(p));
             self.b.cfg.vars[v].param = Some(i.min(47) as u8);
+            let declared = p.child_by_field_name("type").map(|t| self.t(t)).unwrap_or("");
+            self.b.cfg.vars[v].plain = ty.k == K::Int || matches!(declared, "f32" | "f64" | "bool" | "char");
             self.b.cfg.nparams += 1;
         }
     }
@@ -253,6 +269,8 @@ impl<'a> RL<'a> {
         }
         let mut recv = None;
         let name = match f.kind() {
+            // a closure or function pointer held in a variable is not the library function of the same name
+            "identifier" if self.b.lookup(self.t(f)).is_some() => format!("${}", self.t(f)),
             "identifier" => self.t(f).to_string(),
             "scoped_identifier" => self.t(f).chars().filter(|c| !c.is_whitespace()).collect(),
             "field_expression" => {
@@ -263,6 +281,21 @@ impl<'a> RL<'a> {
             }
             _ => "<indirect>".to_string(),
         };
+        // `buf.len()` is the variable `buf.len`: a guard on it can be told to a later subtraction, and a call that changes
+        // `buf` resets it
+        if name == "len" && n.child_by_field_name("arguments").is_some_and(|a| a.named_child_count() == 0) {
+            let bv = match &recv {
+                Some(Ex::Var(v)) => Some(*v),
+                Some(Ex::Field(_, _, Some(p), _)) => Some(*p),
+                _ => None,
+            };
+            if let (Some(b), Some(r)) = (bv, recv.clone()) {
+                let path = format!("{}.len", self.b.cfg.vars[b].name);
+                let fv = self.b.field_var(&path, Some(b), "len", line(n));
+                self.b.cfg.vars[fv].ty = Ty::int(64, false);
+                return Ex::Field(Box::new(r), false, Some(fv), at(n));
+            }
+        }
         let mut args = Vec::new();
         if let Some(a) = n.child_by_field_name("arguments") {
             let mut cur = a.walk();
@@ -298,6 +331,12 @@ impl<'a> RL<'a> {
                     "string_literal" if first => {
                         first = false;
                         args.push(Ex::Str(self.t(k).len().saturating_sub(2) as u32));
+                        // `{name}` and `{name:?}` in the format string read the variable `name`
+                        for id in inline_names(self.t(k)) {
+                            if let Some(v) = self.b.lookup(&id) {
+                                args.push(Ex::Var(v));
+                            }
+                        }
                     }
                     "identifier" => {
                         if let Some(v) = self.b.lookup(self.t(k)) {
@@ -444,6 +483,26 @@ impl<'a> RL<'a> {
                         let cur = self.b.cur;
                         self.b.edge(cur, t, Some((e.clone(), false)));
                         self.b.edge(cur, f, Some((e, true)));
+                        return;
+                    }
+                }
+            }
+        }
+        // `s.is_char_boundary(i)` is true for 0, so a false answer means i > 0
+        if n.kind() == "call_expression" {
+            if let Some(func) = n.child_by_field_name("function") {
+                if func.kind() == "field_expression" && func.child_by_field_name("field").map(|x| self.t(x) == "is_char_boundary").unwrap_or(false) {
+                    let arg = n.child_by_field_name("arguments").and_then(|a| a.named_child(0));
+                    if let Some(a) = arg {
+                        let recv = func.child_by_field_name("value");
+                        if let Some(r) = recv {
+                            self.expr(r);
+                        }
+                        let i = self.expr(a);
+                        let cur = self.b.cur;
+                        let pos = Ex::Bin(Op::Gt, Box::new(i), Box::new(Ex::Num(0, Ty::LIT)), at(n));
+                        self.b.edge(cur, t, None);
+                        self.b.edge(cur, f, Some((pos, true)));
                         return;
                     }
                 }
@@ -728,6 +787,12 @@ impl<'a> RL<'a> {
         }
         self.b.jump(head);
         self.b.cur = head;
+        if let Some((_, h, _)) = &range {
+            let lo_const = n.child_by_field_name("value").and_then(|v| v.named_child(0)).is_some_and(|lo| parse_int(self.t(lo)).is_some());
+            if lo_const && matches!(h, Ex::Num(..)) {
+                self.b.cfg.blks[head].counted = true;
+            }
+        }
         match &range {
             Some((i, h, incl)) => {
                 let e = Ex::Bin(if *incl { Op::Le } else { Op::Lt }, Box::new(Ex::Var(*i)), Box::new(h.clone()), at(n));
@@ -804,4 +869,30 @@ impl<'a> RL<'a> {
         }
         self.b.cur = end;
     }
+}
+
+/// identifiers captured inside a format string: `{who}`, `{who:?}`, `{w:>width$}` (`{{` is a literal brace)
+fn inline_names(lit: &str) -> Vec<String> {
+    let b = lit.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'{' {
+            if b.get(i + 1) == Some(&b'{') {
+                i += 2;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                j += 1;
+            }
+            if j > i + 1 && (b[i + 1].is_ascii_alphabetic() || b[i + 1] == b'_') && matches!(b.get(j), Some(b'}') | Some(b':')) {
+                out.push(lit[i + 1..j].to_string());
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
 }

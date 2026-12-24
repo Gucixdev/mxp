@@ -41,6 +41,8 @@ pub struct Summary {
     pub ret_range: Option<(Ty, Iv)>,
     /// the type of the `impl` block the function sits in, empty for a free function
     pub qual: String,
+    /// the result is a tuple: a taint on it may belong to one element only
+    pub tuple: bool,
 }
 
 #[derive(Default)]
@@ -69,7 +71,7 @@ impl Sums {
         }
         let want = self.edges.get(&(file.to_string(), line));
         let qual = if two != last { two.split("::").next().unwrap_or("") } else { "" };
-        let ok = |s: &Summary| if !qual.is_empty() && qual != "Self" && qual != "self" { s.qual == qual } else if method { true } else { s.qual.is_empty() || qual == "Self" };
+        let ok = |s: &Summary| if !qual.is_empty() && qual != "Self" && qual != "self" { s.qual == qual } else if method { !s.qual.is_empty() } else { s.qual.is_empty() || qual == "Self" };
         let pick = v.iter().filter(|(_, s)| ok(s));
         let cands: Vec<&(String, Summary)> = pick.collect();
         if !method {
@@ -108,6 +110,12 @@ pub struct Eng<'a> {
     resettable: Vec<V>,
     is_main: bool,
     ptr_params: Vec<V>,
+    /// parameters that can hold text (all but the numbers and flags of a Rust signature)
+    text_params: u64,
+    /// every loop of the function is counted: values built from constants alone are exact enough to report
+    det_ok: bool,
+    /// evaluations spent on splitting a variable that occurs twice in one expression
+    splits: usize,
 }
 
 fn quote(src: &str, at: At) -> String {
@@ -134,7 +142,7 @@ fn constrained(v: &Val) -> bool {
 }
 
 fn sure(v: &Val) -> bool {
-    constrained(v) || v.taint & T_EXT != 0
+    constrained(v) || v.taint & T_EXT != 0 || v.det
 }
 
 fn num(iv: Iv, ty: Ty) -> Val {
@@ -161,7 +169,7 @@ impl<'a> Eng<'a> {
             }
         }
         let resettable = cfg.vars.iter().enumerate().filter(|(_, v)| v.global || v.base.is_some()).map(|(i, _)| i).collect();
-        Eng { cfg, src, file, sums, report: false, hits: Vec::new(), sum: Summary::default(), tops, site_line, site_name, resettable, is_main: cfg.name == "main", ptr_params: cfg.vars.iter().enumerate().filter(|(_, v)| v.param.is_some() && v.ty.k == K::Ptr).map(|(i, _)| i).collect() }
+        Eng { cfg, src, file, sums, report: false, hits: Vec::new(), sum: Summary::default(), tops, site_line, site_name, resettable, is_main: cfg.name == "main", ptr_params: cfg.vars.iter().enumerate().filter(|(_, v)| v.param.is_some() && v.ty.k == K::Ptr).map(|(i, _)| i).collect(), splits: 0, det_ok: false, text_params: cfg.vars.iter().filter(|v| !v.plain).filter_map(|v| v.param).fold(0u64, |m, p| m | 1u64 << p.min(47)) }
     }
 
     fn init(&self) -> St {
@@ -184,7 +192,7 @@ impl<'a> Eng<'a> {
             })
             .collect();
         let n = self.cfg.nsites.max(1) + self.ptr_params.len();
-        let mut st = St { v, tok: vec![0; n], tfl: vec![0; n] };
+        let mut st = St { v, tok: vec![0; n], tfl: vec![0; n], le: Vec::new(), nn: Vec::new() };
         // a pointer parameter gets a token of its own, so that `free(p); p->x` inside the function is seen
         for (k, &pv) in self.ptr_params.iter().enumerate() {
             let x = &mut st.v[pv];
@@ -288,7 +296,11 @@ impl<'a> Eng<'a> {
 
     fn eval(&mut self, st: &mut St, e: &Ex) -> Val {
         match e {
-            Ex::Num(n, ty) => num(Iv::c(*n), *ty),
+            Ex::Num(n, ty) => {
+                let mut r = num(Iv::c(*n), *ty);
+                r.det = self.det_ok;
+                r
+            }
             Ex::Str(n) => {
                 let mut v = Val::new(Iv::TOP, Ty::ptr_to(Ty::int(8, true)), STATIC);
                 v.size = *n as i64 + 1;
@@ -351,7 +363,10 @@ impl<'a> Eng<'a> {
                 match pv {
                     Some(p) => {
                         let mut r = st.v.get(*p).cloned().unwrap_or_else(|| num(Iv::TOP, Ty::UNK));
-                        r.taint |= base.taint & T_EXT;
+                        // the length of a value in memory is bounded by that memory, whoever chose its content
+                        if !self.cfg.vars[*p].name.ends_with(".len") {
+                            r.taint |= base.taint & T_EXT;
+                        }
                         if r.tl == 0 {
                             r.tl = base.tl;
                         }
@@ -418,12 +433,12 @@ impl<'a> Eng<'a> {
         let x = st.v[v].clone();
         let vi = &self.cfg.vars[v];
         let mut r = x.clone();
-        if vi.arr >= 0 {
+        if vi.arr != -1 {
             r.mem = if vi.global { STATIC } else { STACK };
-            r.size = vi.arr;
+            r.size = vi.arr.max(-1);
             r.ty = vi.ty;
         }
-        if x.mem & UNINIT != 0 && !vi.temp && vi.arr < 0 {
+        if x.mem & UNINIT != 0 && !vi.temp && vi.arr == -1 {
             let line = at.map(|a| a.line).unwrap_or(x.def);
             let conf = if x.mem == UNINIT { CERTAIN } else { LIKELY };
             let tr = format!("{}: {} declared without a value{}", vi.line, vi.name, if conf == LIKELY { "; some path assigns it, another does not" } else { "" });
@@ -528,7 +543,7 @@ impl<'a> Eng<'a> {
         };
         let known = ty.k == K::Int && ty.bits > 0 && !ty.lit;
         let rng = ty.range().map(|(l, h)| Iv { lo: l, hi: h });
-        let exact = match op {
+        let mut exact = match op {
             Op::Add => x.iv.add(y.iv),
             Op::Sub => x.iv.sub(y.iv),
             Op::Mul => x.iv.mul(y.iv),
@@ -540,9 +555,18 @@ impl<'a> Eng<'a> {
             Op::Or | Op::Xor => x.iv.orx(y.iv),
             _ => Iv::TOP,
         };
+        // `a - b` after a guard that told b <= a cannot go below 0
+        if op == Op::Sub && !exact.empty() {
+            if let (Some(a), Some(b)) = (self.lv_var(ea), self.lv_var(eb)) {
+                if st.le.contains(&(b, a)) {
+                    exact.lo = exact.lo.max(0);
+                }
+            }
+        }
         let mut r = num(exact, ty);
         r.taint = taint;
         r.tl = tl;
+        r.det = x.det && y.det && !matches!(op, Op::Div | Op::Rem | Op::Shl | Op::Shr | Op::And | Op::Or | Op::Xor);
         r.wrap = x.wrap.max(y.wrap);
         r.wconf = x.wconf.max(y.wconf);
         if matches!(op, Op::Div | Op::Rem) && ty.k != K::Unk && y.iv.has(0) && !y.nz && !(y.ty.k == K::Unk) {
@@ -564,6 +588,13 @@ impl<'a> Eng<'a> {
         if let (true, Some(rg)) = (known && matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Shl), rng) {
             let skip_unsigned_shl = op == Op::Shl && !ty.signed;
             if !exact.within(rg) && !skip_unsigned_shl && !exact.empty() {
+                let pair = Ex::Bin(op, Box::new(ea.clone()), Box::new(eb.clone()), at);
+                if let Some(iv) = self.split_eval(st, &pair) {
+                    if iv.within(rg) {
+                        r.iv = iv;
+                        return r;
+                    }
+                }
                 let all_out = exact.lo > rg.hi || exact.hi < rg.lo;
                 // an unsigned subtraction of a number from outside underflows whatever the left side is
                 let all_sure = ((sure(&x) || ty.lit) && (sure(&y) || ty.lit)) || (op == Op::Sub && !ty.signed && y.taint & T_EXT != 0);
@@ -599,6 +630,58 @@ impl<'a> Eng<'a> {
             }
         }
         r
+    }
+
+    fn occurrences(e: &Ex, out: &mut Vec<V>) {
+        match e {
+            Ex::Var(v) => out.push(*v),
+            Ex::Bin(_, a, b, _) | Ex::Index(a, b, _) => {
+                Self::occurrences(a, out);
+                Self::occurrences(b, out);
+            }
+            Ex::Neg(a) | Ex::Not(a) | Ex::Cast(_, a, _) | Ex::Deref(a, _) | Ex::Addr(a) => Self::occurrences(a, out),
+            Ex::Field(a, _, pv, _) => {
+                if let Some(p) = pv {
+                    out.push(*p);
+                }
+                Self::occurrences(a, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// The interval of `ex` when each variable that occurs twice in it is tried one value at a time. `c*a + p*(255-a)`
+    /// with `a` in 0..255 is at most 255*255, not 2*255*255: an interval treats the two `a` as unrelated. Sound for any
+    /// expression, because every value of the variable is covered; gives up on wide variables.
+    fn split_eval(&mut self, st: &St, ex: &Ex) -> Option<Iv> {
+        let mut occ = Vec::new();
+        Self::occurrences(ex, &mut occ);
+        let mut twice: Vec<V> = occ.iter().copied().filter(|v| occ.iter().filter(|w| *w == v).count() >= 2).collect();
+        twice.sort_unstable();
+        twice.dedup();
+        let mut result: Option<Iv> = None;
+        let old = std::mem::replace(&mut self.report, false);
+        for v in twice.into_iter().take(3) {
+            let x = &st.v[v];
+            let wide = x.iv.hi - x.iv.lo;
+            if x.ty.k != K::Int || x.iv.empty() || wide < 1 || wide > 300 || self.splits + wide as usize > 6000 {
+                continue;
+            }
+            self.splits += wide as usize + 1;
+            let mut acc = Iv::BOT;
+            for c in x.iv.lo..=x.iv.hi {
+                let mut s2 = st.clone();
+                s2.v[v].iv = Iv::c(c);
+                let r = self.eval(&mut s2, ex);
+                acc = acc.join(r.iv);
+            }
+            result = Some(match result {
+                Some(p) => p.meet(acc),
+                None => acc,
+            });
+        }
+        self.report = old;
+        result.filter(|r| !r.empty())
     }
 
     /// conversion to `to`; reports a value that does not fit. `explicit` is a cast in the source.
@@ -642,8 +725,16 @@ impl<'a> Eng<'a> {
         if x.iv.within(rg) {
             return r;
         }
+        if let Some(iv) = self.split_eval(st, ex) {
+            if iv.within(rg) {
+                r.iv = iv;
+                return r;
+            }
+        }
         let all_out = x.iv.disjoint(rg);
-        let conf = if all_out { CERTAIN } else if sure(&x) { LIKELY } else { MAYBE };
+        // a range that is the clamp left by an arithmetic step that only may have wrapped says nothing about the cast
+        let clamped = x.wrap != 0 && x.wconf < LIKELY;
+        let conf = if all_out { CERTAIN } else if sure(&x) && !clamped { LIKELY } else { MAYBE };
         let narrowing = to.bits < x.ty.bits;
         let (rule, why) = if narrowing { ("int-trunc", "narrowing") } else { ("int-sign", "sign change") };
         let last = format!("{}: {} from {} {} to {}: {} does not fit {}", at.line, quote(self.src, at), x.ty.name(), why, to.name(), x.iv.show(), Iv::of(to).show());
@@ -702,6 +793,23 @@ impl<'a> Eng<'a> {
 
     /// narrow the state along an edge taken when `c` evaluates to `pol`; false when no run can take that edge
     fn refine(&mut self, st: &mut St, c: &Ex, pol: bool) -> bool {
+        let ok = self.refine_in(st, c, pol);
+        if ok {
+            for (t, q) in st.nn.clone() {
+                // t is not 0 itself, or equal to a variable that is not 0
+                let nonzero = !st.v[t].iv.has(0) || st.le.iter().any(|&(x, u)| x == t && st.le.contains(&(u, t)) && !st.v[u].iv.has(0));
+                if nonzero && st.v[q].mem & NUL != 0 {
+                    st.v[q].mem &= !NUL;
+                    if st.v[q].mem == 0 {
+                        st.v[q].mem = OTHER;
+                    }
+                }
+            }
+        }
+        ok
+    }
+
+    fn refine_in(&mut self, st: &mut St, c: &Ex, pol: bool) -> bool {
         match c {
             Ex::Not(a) => self.refine(st, a, !pol),
             Ex::Num(n, _) => (*n != 0) == pol,
@@ -732,6 +840,24 @@ impl<'a> Eng<'a> {
                 if let Some(v) = self.lv_var(b) {
                     if !self.narrow(st, v, op.swap(), va.iv, line) {
                         return false;
+                    }
+                }
+                if let (Some(x), Some(y)) = (self.lv_var(a), self.lv_var(b)) {
+                    if x != y {
+                        let mut add = |lo: usize, hi: usize| {
+                            if !st.le.contains(&(lo, hi)) && st.le.len() < 16 {
+                                st.le.push((lo, hi));
+                            }
+                        };
+                        match op {
+                            Op::Lt | Op::Le => add(x, y),
+                            Op::Gt | Op::Ge => add(y, x),
+                            Op::Eq => {
+                                add(x, y);
+                                add(y, x);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 if va.iv.is_const() && vb.iv.is_const() {
@@ -814,9 +940,9 @@ impl<'a> Eng<'a> {
         } else if dty.k != K::Unk {
             r.ty = dty;
         }
-        if vi.arr >= 0 {
+        if vi.arr != -1 {
             r.mem = if vi.global { STATIC } else { STACK };
-            r.size = vi.arr;
+            r.size = vi.arr.max(-1);
         }
         if r.mem == 0 {
             r.mem = OTHER;
@@ -840,12 +966,31 @@ impl<'a> Eng<'a> {
             }
         }
         st.v[v] = r;
+        st.le.retain(|p| p.0 != v && p.1 != v);
+        let from: Vec<usize> = match ex {
+            Ex::Var(s) if *s != v => st.nn.iter().filter(|p| p.0 == *s).map(|p| p.1).collect(),
+            _ => Vec::new(),
+        };
+        st.nn.retain(|p| p.0 != v && p.1 != v);
+        for q in from {
+            if q != v {
+                st.nn.push((v, q));
+            }
+        }
     }
 
     fn escape_val(&mut self, st: &mut St, r: &Val) {
         if r.tok != 0 && r.tok != TOK_MANY {
             if let Some(t) = st.tok.get_mut((r.tok - 1) as usize) {
                 *t |= ESC;
+            }
+        }
+        // a value that joined several blocks (match arms, if branches) may be any of them: every live one is handed on
+        if r.tok == TOK_MANY && r.mem & HEAP != 0 {
+            for t in st.tok.iter_mut() {
+                if *t & LIVE != 0 {
+                    *t |= ESC;
+                }
             }
         }
         if r.ty.k == K::Ptr && self.report {
@@ -859,9 +1004,9 @@ impl<'a> Eng<'a> {
             I::Decl(v) => {
                 let vi = &self.cfg.vars[*v];
                 let mut x = Val::new(self.tops[*v], vi.ty, if vi.ty.k == K::Int || vi.ty.k == K::Ptr { UNINIT } else { OTHER });
-                if vi.arr >= 0 {
+                if vi.arr != -1 {
                     x.mem = if vi.global { STATIC } else { STACK };
-                    x.size = vi.arr;
+                    x.size = vi.arr.max(-1);
                 }
                 if self.cfg.fam != Fam::C {
                     x.mem = OTHER;
@@ -1031,11 +1176,16 @@ impl<'a> Eng<'a> {
         // numbers parsed from text, and sanitisers
         if facts::sanitizer(&c.name) {
             ext_args = 0;
-        } else if facts::num_parse(&c.name) {
+        } else if facts::num_parse(&c.name) && ext_args & (T_DATA | self.text_params) != 0 {
+            // a number parsed from text the program made itself is not a number from outside
             ext_args = (ext_args & !T_DATA) | T_NUM;
         }
         ret.taint = ext_args;
         ret.tl = tl;
+        // a project function that only ever returns a tuple, not resolved to one body: the taint may belong to one element
+        if sum.is_none() && self.cfg.fam == Fam::Rust && self.sums.by_name.get(last.as_str()).is_some_and(|v| !v.is_empty() && v.iter().all(|(_, s)| s.tuple)) && ret.taint & (T_EXT | T_PARAMS) != 0 {
+            ret.taint |= T_PART;
+        }
         // the length of a value that already sits in memory is bounded by that memory, whoever chose its content
         if c.recv.is_some() && matches!(last.as_str(), "len" | "count" | "capacity") {
             ret.taint &= !(T_DATA | T_NUM);
@@ -1089,6 +1239,18 @@ impl<'a> Eng<'a> {
             }
         }
 
+        // an upper-case call is a macro whose body is not in the file: it may test and return on a NULL argument
+        if self.cfg.fam == Fam::C && c.recv.is_none() && c.name.len() > 2 && c.name.chars().all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_') {
+            for e in &c.args {
+                if let Some(v) = self.lv_var(e) {
+                    let x = &mut st.v[v];
+                    if x.ty.k == K::Ptr && x.mem & NUL != 0 && x.mem != NUL {
+                        x.mem &= !NUL;
+                    }
+                }
+            }
+        }
+
         // sources
         if let Some((src, bits)) = facts::source(&c.name) {
             match src {
@@ -1137,6 +1299,11 @@ impl<'a> Eng<'a> {
             if self.cfg.fam == Fam::Rust && two == "Command::new" {
                 continue;
             }
+            // the file functions are named after libc; a Rust method of that name (`map.remove(k)`, `v.truncate(n)`) is a
+            // collection call, except `open` (`OpenOptions::new().open(path)`)
+            if self.cfg.fam == Fam::Rust && kind == facts::PATH && c.recv.is_some() && last != "open" {
+                continue;
+            }
             sink_hits.push((kind, ai, c.name.clone()));
         }
         if self.cfg.fam == Fam::Rust && (two == "Command::new" || last == "arg" || last == "args") && c.chain.contains("Command::new") {
@@ -1159,13 +1326,13 @@ impl<'a> Eng<'a> {
         }
         for (kind, ai, who) in sink_hits {
             let Some(a) = args.get(ai) else { continue };
-            if self.report {
+            if self.report && a.taint & T_PART == 0 {
                 self.sum.sinks[kind] |= a.taint & T_PARAMS;
             }
             let bad = if kind == facts::FMT && matches!(c.args.get(ai), Some(Ex::Str(_))) { false } else { a.taint & T_DATA != 0 };
             if bad {
                 let rule = ["taint-command", "taint-sql", "taint-path", "taint-format", "taint-size", "taint-eval"][kind];
-                let conf = if a.def != 0 { LIKELY } else { LIKELY };
+                let conf = if a.taint & T_PART != 0 { MAYBE } else { LIKELY };
                 let ex = c.args.get(ai).cloned().unwrap_or(Ex::Unk);
                 let tr = self.trace(st, &[&ex], &format!("{}: {}() receives it as {} argument", at.line, who, kind_word(kind)));
                 self.hit(rule, at, conf, format!("text from outside reaches {}() unchanged by any sanitiser the analysis knows", who), tr);
@@ -1176,14 +1343,15 @@ impl<'a> Eng<'a> {
             for kind in 0..NKIND {
                 for (j, a) in args.iter().enumerate() {
                     if s.sinks[kind] & (1 << j.min(47)) != 0 {
-                        if self.report {
+                        if self.report && a.taint & T_PART == 0 {
                             self.sum.sinks[kind] |= a.taint & T_PARAMS;
                         }
                         if a.taint & T_DATA != 0 {
                             let rule = ["taint-command", "taint-sql", "taint-path", "taint-format", "taint-size", "taint-eval"][kind];
                             let ex = c.args.get(j).cloned().unwrap_or(Ex::Unk);
                             let tr = self.trace(st, &[&ex], &format!("{}: {}() passes argument {} to a {} sink", at.line, c.name, j + 1, facts::kind_name(kind)));
-                            self.hit(rule, at, LIKELY, format!("{}() uses argument {} in a {} sink; the value comes from outside", c.name, j + 1, facts::kind_name(kind)), tr);
+                            let conf = if a.taint & T_PART != 0 { MAYBE } else { LIKELY };
+                            self.hit(rule, at, conf, format!("{}() uses argument {} in a {} sink; the value comes from outside", c.name, j + 1, facts::kind_name(kind)), tr);
                         }
                     }
                 }
@@ -1306,12 +1474,12 @@ impl<'a> Eng<'a> {
                 for (j, a) in args.iter().enumerate() {
                     if s.ret_taint & (1u64 << j.min(47)) != 0 {
                         t |= a.taint & T_EXT;
-                        if s.ret_taint & T_PARAMS != 0 {
-                            ret.taint |= a.taint & T_PARAMS;
-                        }
                     }
                 }
-                ret.taint = (ret.taint & T_PARAMS & 0) | t | (ret.taint & T_NUM & 0);
+                ret.taint = t;
+                if s.tuple && ret.taint & T_EXT != 0 {
+                    ret.taint |= T_PART;
+                }
                 if let Some(tt) = s.ret_range {
                     let _ = tt;
                 }
@@ -1321,14 +1489,20 @@ impl<'a> Eng<'a> {
             }
         }
         // anything else: pointer arguments may be kept or freed, `&x` arguments are written
-        if !handled || sum.is_none() && !known_lib {
+        // (a callee with a summary writes through `&x` too: the summary does not say what it stores there)
+        if !handled || sum.is_some() || !known_lib {
             for (j, a) in args.iter().enumerate() {
                 if a.tok != 0 && a.tok != TOK_MANY && !facts::nonescape(&c.name) && sum.is_none() && !(facts::alloc(&c.name).is_some() || facts::free_arg(&c.name).is_some()) {
                     if let Some(t) = st.tok.get_mut((a.tok - 1) as usize) {
                         *t |= ESC;
                     }
                 }
-                if let Some(Ex::Addr(inner)) = c.args.get(j) {
+                // `(gpointer *) &key` is an out parameter as well
+                let mut ae = c.args.get(j);
+                while let Some(Ex::Cast(_, b, _)) = ae {
+                    ae = Some(&**b);
+                }
+                if let Some(Ex::Addr(inner)) = ae {
                     if let Some(v) = self.lv_var(inner) {
                         let vi = &self.cfg.vars[v];
                         let x = &mut st.v[v];
@@ -1338,6 +1512,14 @@ impl<'a> Eng<'a> {
                         }
                         if vi.ty.k == K::Int {
                             x.iv = Iv::of(vi.ty);
+                        }
+                        st.le.retain(|p| p.0 != v && p.1 != v);
+                        st.nn.retain(|p| p.0 != v && p.1 != v);
+                        // `T *p = NULL; make(&p)`: the callee may have stored a pointer, NULL is no longer known
+                        if vi.ty.k == K::Ptr && vi.arr == -1 {
+                            x.mem = OTHER;
+                            x.tok = 0;
+                            x.size = -1;
                         }
                         x.taint |= ext_args & T_EXT;
                         x.def = at.line;
@@ -1366,6 +1548,8 @@ impl<'a> Eng<'a> {
                     let mut x = Val::new(self.tops[g], vi.ty, OTHER);
                     x.taint = keep;
                     st.v[g] = x;
+                    st.le.retain(|p| p.0 != g && p.1 != g);
+                    st.nn.retain(|p| p.0 != g && p.1 != g);
                 }
             }
         }
@@ -1431,7 +1615,7 @@ impl<'a> Eng<'a> {
             }
         }
         // taint flows into the destination
-        let all: u64 = args.iter().fold(0, |a, x| a | x.taint) & (T_EXT | T_PARAMS);
+        let all: u64 = args.iter().fold(0, |a, x| a | x.taint) & (T_EXT | T_PARAMS | T_PART);
         if let Some(v) = self.lv_var(&dex) {
             if cp.src.is_some() || cp.unbounded {
                 st.v[v].taint |= all;
@@ -1511,12 +1695,35 @@ fn order(cfg: &Cfg) -> (Vec<usize>, Vec<bool>) {
     (rank.iter().map(|r| *r).collect(), head)
 }
 
+/// A loop head widens its variables after this many visits. Counted loops that run a few hundred times are followed
+/// iteration by iteration in a second pass, so an accumulator that overflows after 20 additions is seen.
+const WIDEN_AT: u32 = 2;
+const WIDEN_LATE: u32 = 260;
+
 pub fn analyze(cfg: &Cfg, src: &str, file: &str, sums: &Sums, bud: &Budget) -> Result<(Vec<Hit>, Summary), String> {
+    let heads = order(cfg).1;
+    let looped = heads.iter().any(|h| *h);
+    // without loops a value built from constants is exact; a loop that is not counted joins its first round with later ones
+    let first = run(cfg, src, file, sums, bud, WIDEN_AT, None, !looped)?;
+    let counted = looped && heads.iter().enumerate().all(|(i, h)| !*h || cfg.blks[i].counted);
+    let int_maybe = first.0.iter().any(|h| h.conf < LIKELY && matches!(h.rule, "int-overflow" | "int-underflow" | "int-trunc" | "int-sign" | "int-size-wrap"));
+    if counted && int_maybe {
+        // the late pass has its own time budget and gives up silently: the first result stands
+        let late = Budget { deadline: Instant::now() + std::time::Duration::from_millis(250), cells: bud.cells };
+        if let Ok(second) = run(cfg, src, file, sums, &late, WIDEN_LATE, Some(cfg.blks.len() * 400 + 6000), true) {
+            return Ok(second);
+        }
+    }
+    Ok(first)
+}
+
+fn run(cfg: &Cfg, src: &str, file: &str, sums: &Sums, bud: &Budget, widen_at: u32, cap: Option<usize>, det_ok: bool) -> Result<(Vec<Hit>, Summary), String> {
     let n = cfg.blks.len();
     if n.saturating_mul(cfg.vars.len().max(1)) > bud.cells {
         return Err(format!("{} blocks x {} variables is over the size limit", n, cfg.vars.len()));
     }
     let mut eng = Eng::new(cfg, src, file, sums);
+    eng.det_ok = det_ok;
     let (rank, head) = order(cfg);
     let mut ins: Vec<Option<St>> = vec![None; n];
     ins[0] = Some(eng.init());
@@ -1526,7 +1733,7 @@ pub fn analyze(cfg: &Cfg, src: &str, file: &str, sums: &Sums, bud: &Budget) -> R
     queued[0] = true;
     let mut visits = vec![0u32; n];
     let mut steps = 0usize;
-    let cap = n * 60 + 2000;
+    let cap = cap.unwrap_or(n * 60 + 2000);
     while let Some(Reverse((_, b))) = work.pop() {
         queued[b] = false;
         steps += 1;
@@ -1559,9 +1766,13 @@ pub fn analyze(cfg: &Cfg, src: &str, file: &str, sums: &Sums, bud: &Budget) -> R
                 Some(old) => {
                     let mut j = old.clone();
                     j.join(&s);
-                    if head[to] && visits[to] >= 2 {
+                    if head[to] && visits[to] >= widen_at {
                         for (i, x) in j.v.iter_mut().enumerate() {
-                            x.iv = old.v[i].iv.widen(x.iv, eng.tops[i]);
+                            let w = old.v[i].iv.widen(x.iv, eng.tops[i]);
+                            if w != x.iv {
+                                x.det = false;
+                            }
+                            x.iv = w;
                         }
                     }
                     if j != *old {
