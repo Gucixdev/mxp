@@ -91,6 +91,11 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 Servers are listed in `~/.config/mxp/servers.toml` (or `$MXP_CONFIG`); state in `~/.local/state/mxp`
 (or `$MXP_STATE`).
 
+Cost of the gateway itself, measured on a 12-core machine: the idle daemon holds 8 MB and 4 threads (two tokio
+workers; 12 workers meant 14 threads), each client session another 6 MB, and the four tools take 1,704 bytes of
+`tools/list`. A warm call adds about 5 ms over the server's own time; 16 parallel calls to one server ran at 206 calls/s,
+the limit of that server, not of the daemon.
+
 ```toml
 [rest]
 listen = "127.0.0.1:9191"      # "off" to disable

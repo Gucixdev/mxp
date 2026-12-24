@@ -1,7 +1,9 @@
 use mxp_core::{config, daemon, gateway::{Backend, Gateway}, hub::Hub, rest};
 use rmcp::{ServiceExt, transport::stdio};
 
-#[tokio::main]
+// Two workers: the hub only waits on pipes, sockets and sqlite, and every extra worker is a thread and an allocator arena
+// in the daemon and in each client session (12 cores meant 12 of each).
+#[tokio::main(worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
     // `mxp manifest SERVER [FILE]`: start that server once, write its tool list as the adapter's manifest
     if std::env::args().nth(1).as_deref() == Some("manifest") {

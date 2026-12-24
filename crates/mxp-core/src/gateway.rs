@@ -54,6 +54,12 @@ struct CallArgs {
     timeout_s: Option<u64>,
 }
 
+/// A hand-written input schema: schemars adds `$schema`, `format: uint64`, `minimum` and a `null` type to every
+/// optional number, about a quarter of the four-tool list that every session pays for in tokens.
+fn sch(s: &str) -> Arc<serde_json::Map<String, Value>> {
+    Arc::new(serde_json::from_str(s).expect("static schema"))
+}
+
 fn text(s: String) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(s)])
 }
@@ -86,7 +92,7 @@ fn strings(v: &Value) -> Vec<String> {
 
 #[tool_router]
 impl Gateway {
-    #[tool(description = "Find tools of the servers behind this gateway by words. Returns `server.tool - about [state]`. Start here.")]
+    #[tool(description = "Find tools of the servers behind this gateway by words. Returns `server.tool - about [state]`. Start here.", input_schema = sch(r#"{"type":"object","properties":{"query":{"type":"string","description":"Words from the tool name or purpose, e.g. \"blender render\". Empty lists tools alphabetically."},"server":{"type":"string","description":"Only this server."},"limit":{"type":"integer","description":"Max results (default 8)."}},"required":["query"]}"#))]
     async fn search(&self, Parameters(a): Parameters<SearchArgs>) -> CallToolResult {
         let limit = a.limit.unwrap_or(8);
         match &self.backend {
@@ -113,7 +119,7 @@ impl Gateway {
         }
     }
 
-    #[tool(description = "Signature and JSON schema of one tool (`server.tool`). Read it before the first call.")]
+    #[tool(description = "Signature and JSON schema of one tool (`server.tool`). Read it before the first call.", input_schema = sch(r#"{"type":"object","properties":{"tool":{"type":"string","description":"Tool as `server.tool`, as returned by search."}},"required":["tool"]}"#))]
     async fn describe(&self, Parameters(a): Parameters<DescribeArgs>) -> CallToolResult {
         match &self.backend {
             Backend::Local(hub) => match hub.describe(&a.tool).await {
@@ -128,7 +134,7 @@ impl Gateway {
         }
     }
 
-    #[tool(description = "Call a tool `server.tool` with an args object. The server starts on first use and stops when idle. Long output is cut and saved to a file whose path is in the answer.")]
+    #[tool(description = "Call a tool `server.tool` with an args object. The server starts on first use and stops when idle. Long output is cut and saved to a file whose path is in the answer.", input_schema = sch(r#"{"type":"object","properties":{"tool":{"type":"string","description":"Tool as `server.tool`."},"args":{"type":"object","description":"Arguments object, as in describe's signature."},"timeout_s":{"type":"integer","description":"Deadline in seconds; a server that does not answer is killed."}},"required":["tool"]}"#))]
     async fn call(&self, Parameters(a): Parameters<CallArgs>) -> CallToolResult {
         let args = a.args.unwrap_or_else(|| Value::Object(Default::default()));
         let done = |v: Value| serde_json::from_value::<CallToolResult>(v.clone()).unwrap_or_else(|_| text(v.to_string()));
@@ -148,7 +154,7 @@ impl Gateway {
         }
     }
 
-    #[tool(description = "State of every server: cold, starting, ready, busy, hung, dead; pid, idle time, start time, calls, errors, running calls. With check=true also runs the config checks (commands exist, paths, state dir) without starting anything.")]
+    #[tool(description = "State of every server: cold, starting, ready, busy, hung, dead; pid, idle time, start time, calls, errors, running calls. With check=true also runs the config checks (commands exist, paths, state dir) without starting anything.", input_schema = sch(r#"{"type":"object","properties":{"check":{"type":"boolean","description":"Also run the config checks."}}}"#))]
     async fn status(&self, Parameters(a): Parameters<StatusArgs>) -> CallToolResult {
         let check = a.check.unwrap_or(false);
         match &self.backend {
