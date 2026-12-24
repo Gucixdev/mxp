@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""prefer-mxp - Claude Code PreToolUse hook: reminds the model, every time, to work through MXP instead of the
+raw Bash, Grep and Glob tools or an MCP server that MXP already fronts. It never blocks: exit 0 with
+additionalContext, so the call goes on and the model reads the reminder next to the result. Subagents run the same
+hook (their input carries agent_id), so each agent is reminded on its own.
+Quiet window: PREFER_MXP_QUIET_S seconds per (agent, text); default 0 = every call. The window used to be 90 s and
+global, which let one agent swallow the reminder of another. Every reminder is appended to
+~/.local/state/mxp/nudges.log (time, tool, class, agent id) so the count of broken habits can be read later.
+Counterpart of mxp-core src/nudge.rs, which does the same for codemode.run calls.
+Matcher in settings.json: Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*|mcp__context7__.*|mcp__deepwiki__.*"""
+import json
+import os
+import re
+import sys
+import time
+
+try:
+    QUIET_S = float(os.environ.get("PREFER_MXP_QUIET_S", "0"))
+except ValueError:
+    QUIET_S = 0.0
+SRC = (".rs", ".ts", ".tsx", ".js", ".py", ".c", ".h", ".cpp", ".go", ".java", ".rb", ".zig")
+EXEMPT_GIT = {"push", "clone", "fetch", "pull", "remote"}
+# MCP servers that MXP fronts: raw prefix -> the MXP tool family to use
+FRONTED = {
+    "mcp__openapi__": "openapi.<tool> (call it through mcp__mxp__call)",
+    "mcp__own-mcp__": "the same tools behind mcp__mxp__call (mcp__mxp__search first)",
+    "mcp__github__": "forge.* (repo, blame, find, forge, change) through mcp__mxp__call",
+    "mcp__context7__": "adapters.context7 (resolve, docs) inside codemode.run, called through mcp__mxp__call",
+    "mcp__deepwiki__": "adapters.deepwiki inside codemode.run, called through mcp__mxp__call",
+}
+
+MSG = {
+    "search": "grep/find on code: graphify.find name=... answers with file:line from the index; graphify.links shows users of a symbol. Run it as mcp__mxp__call tool=graphify.find, or grep inside codemode.run for logs.",
+    "read": "reading source: graphify.show returns one symbol or a range; outline before the body. Via mcp__mxp__call.",
+    "net": "curl/wget: a web page is mediactx.read, an API call is an own tool with a host list (codemode.tool). Via mcp__mxp__call.",
+    "git": "git: forge.repo, forge.blame, forge.find, forge.change do it with fixed arguments and a dry run for writes. Via mcp__mxp__call.",
+    "build": "build/test: codemode.run lang=bash cwd=... timeout_s=600 runs it in the sandbox with the call logged. Bash only when a long build needs a background log.",
+    "other": "Bash: codemode.run (bash or TypeScript, with cwd) does this inside MXP, sandboxed and logged. Bash stays for git push/clone, the mxp wrapper and what MXP cannot do.",
+    "grep": "Grep/Glob: graphify.find (symbols, files from the index) through mcp__mxp__call; codemode.run for plain text.",
+}
+
+
+def classify(cmd):
+    other = False
+    for seg in re.split(r"[\n;|&]+", cmd):
+        w = seg.split()
+        while w and re.match(r"^[A-Za-z_]+=", w[0]):
+            w = w[1:]
+        if not w:
+            continue
+        first = os.path.basename(w[0])
+        rest = [a.strip("\"'") for a in w[1:]]
+        if first in ("grep", "rg", "ack", "fd") or (first == "find" and any(a in ("-name", "-iname") for a in rest)):
+            return "search"
+        if first in ("cat", "head", "tail", "sed", "less") and any(a.endswith(SRC) for a in rest):
+            return "read"
+        if first in ("curl", "wget"):
+            return "net"
+        if first == "git":
+            if any(a in EXEMPT_GIT for a in rest):
+                continue
+            return "git"
+        if first in ("cargo", "make", "npm", "go", "pytest", "tsc") and rest:
+            return "build"
+        if first in ("mxp", "gh", "cd", "echo", "sleep", "export", "true", "false", "test", "["):
+            continue
+        other = True
+    return "other" if other else None
+
+
+def decide(d):
+    tool = d.get("tool_name", "")
+    inp = d.get("tool_input") or {}
+    if tool == "Bash":
+        if inp.get("run_in_background"):
+            return None
+        k = classify(inp.get("command", ""))
+        return (k, MSG[k]) if k else None
+    if tool in ("Grep", "Glob"):
+        return "grep", MSG["grep"]
+    for pre, use in FRONTED.items():
+        if tool.startswith(pre):
+            return "mcp", f"{tool} is fronted by MXP: use {use}."
+    return None
+
+
+def quiet(agent, text):
+    if QUIET_S <= 0:
+        return False
+    path = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "prefer-mxp.json")
+    key = agent + "|" + text
+    now = time.time()
+    try:
+        seen = json.load(open(path))
+    except Exception:
+        seen = {}
+    if now - seen.get(key, 0) < QUIET_S:
+        return True
+    seen = {k: t for k, t in seen.items() if now - t < QUIET_S}
+    seen[key] = now
+    try:
+        json.dump(seen, open(path, "w"))
+    except Exception:
+        pass
+    return False
+
+
+def main():
+    try:
+        d = json.load(sys.stdin)
+    except Exception:
+        return
+    r = decide(d)
+    agent = str(d.get("agent_id") or "main")
+    if not r or quiet(agent, r[1]):
+        return
+    kind, text = r
+    try:
+        log = os.path.expanduser("~/.local/state/mxp/nudges.log")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "a") as f:
+            f.write(f"{int(time.time())}\t{d.get('tool_name', '')}\t{kind}\t{agent}\n")
+    except Exception:
+        pass
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "prefer-mxp: " + text}}))
+
+
+main()

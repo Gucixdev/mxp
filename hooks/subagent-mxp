@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+"""subagent-mxp - Claude Code SessionStart and SubagentStart hook: puts the MXP working rules at the top of every
+session and every subagent, before its first prompt (stdout JSON additionalContext, documented for both events).
+It never blocks. The rules are short on purpose (under 1,500 bytes); prefer-mxp repeats the matching one on each raw
+call. The event name is read from the hook input so one script serves both."""
+import json
+import sys
+
+TEXT = (
+    "MXP is the default way to work here. One gateway tool, mcp__mxp__call (load it with ToolSearch "
+    "select:mcp__mxp__call when it is deferred); mcp__mxp__search finds a tool, mcp__mxp__describe shows its arguments.\n"
+    "- Shell, build, test: tool=codemode.run, args {lang:bash|ts, cwd, code|snippet}; sandboxed, logged, snippets "
+    "(codemode.snippet) for what repeats. Run builds with cwd = the repo; the disk is read-only outside it.\n"
+    "- Code search and reading: graphify.find, graphify.links, graphify.show before grep or cat.\n"
+    "- Git: forge.repo, forge.blame, forge.change (dry run first, confirm for the write).\n"
+    "- Memory: mem0.search at the start, mem0.add with agent_id=mxp-dev for lessons; docs and wiki: adapters.context7, adapters.deepwiki.\n"
+    "- Raw Bash, Grep and Glob still work and get a reminder each time; use them only for what MXP cannot do, "
+    "and say so. If an adapter or snippet is missing, build it instead of repeating the raw command.\n"
+    "- Never rm: mv to a new name or to target-dev/. Do not commit or push unless the brief says so."
+)
+
+try:
+    ev = json.load(sys.stdin).get("hook_event_name") or "SessionStart"
+except Exception:
+    ev = "SessionStart"
+if ev not in ("SessionStart", "SubagentStart"):
+    ev = "SessionStart"
+print(json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": TEXT}}))
