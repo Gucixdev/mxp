@@ -44,11 +44,12 @@ manifest = "/path/to/mxp/crates/adapters/MAIN/external/tools.json"
 [[server]]
 name = "mediactx"
 command = "uv"
-args = ["run", "--script", "/path/to/mxp/crates/adapters/mediactx/mediactx.py"]
-about = "documents, web pages and videos to Markdown (read), library docs (docs), SPDX licences (license), images, video, meshes, fonts (probe, edit), OpenSCAD and Blender (make)"
+args = ["run", "--script", "/path/to/mxp/crates/adapters/MAIN/mediactx/mediactx.py"]
+about = "documents, web pages and videos to Markdown (read), images, video, meshes, fonts (probe, edit), installed fonts by licence (fonts)"
 tier = "trusted"
 idle_s = 120
-manifest = "/path/to/mxp/crates/adapters/mediactx/tools.json"
+manifest = "/path/to/mxp/crates/adapters/MAIN/mediactx/tools.json"
+widget = "/path/to/mxp/crates/adapters/MAIN/mediactx/widget.js"
 
 [[server]]
 name = "llmwiki"
@@ -64,5 +65,5 @@ command = "/path/to/mxp/target/release/gitforge"
 about = "git, GitHub and GitLab: repo, blame, find, forge (stats, tree, log, issues, PRs, CI), change (writes need confirm=true, push runs publish-check), grab"
 tier = "trusted"
 idle_s = 120
-manifest = "/path/to/mxp/crates/adapters/gitlab/tools.json"
-widget = "/path/to/mxp/crates/adapters/gitlab/widget.js"
+manifest = "/path/to/mxp/crates/adapters/MAIN/gitforge/tools.json"
+widget = "/path/to/mxp/crates/adapters/MAIN/gitforge/widget.js"

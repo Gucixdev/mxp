@@ -11,7 +11,8 @@ const WIDGETS = [
   "crates/adapters/MAIN/codemode/widget.js",
   "crates/adapters/MAIN/mem0/widget.js",
   "crates/adapters/MAIN/llmwiki/widget.js",
-  "crates/adapters/gitlab/widget.js",
+  "crates/adapters/MAIN/gitforge/widget.js",
+  "crates/adapters/MAIN/mediactx/widget.js",
 ];
 
 function redeclared(src: string): string | null {
