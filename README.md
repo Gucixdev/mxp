@@ -392,4 +392,6 @@ Open work with priorities (P0 to P3), status and sources: [docs/ROADMAP.md](docs
 techniques and memory are kept once and exported to Claude Code, Codex, Kimi Code CLI and Qwen Code (a design, nothing
 in it is built): [docs/SHARED-SKILLS.md](docs/SHARED-SKILLS.md). The `vault` adapter for passwords, env sets, tokens and
 GPG and SSH keys that the model uses by handle and never reads (a design, nothing in it is built):
-[docs/SECRETS.md](docs/SECRETS.md).
+[docs/SECRETS.md](docs/SECRETS.md). The next 38 services for codemode (Shopify first), which of them are adapters and which
+are official MCP servers, and the host changes they need (a design, nothing in it is built):
+[docs/CONNECTORS.md](docs/CONNECTORS.md).
