@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """prefer-mxp - Claude Code PreToolUse hook: reminds the model, every time, to work through MXP instead of the
-raw Bash, Grep and Glob tools or an MCP server that MXP already fronts. It never blocks: exit 0 with
+raw Bash, Grep, Glob, Read, Write, Edit, WebFetch and WebSearch tools or an MCP server that MXP already fronts. It never blocks: exit 0 with
 additionalContext, so the call goes on and the model reads the reminder next to the result. Subagents run the same
 hook (their input carries agent_id), so each agent is reminded on its own.
 Quiet window: PREFER_MXP_QUIET_S seconds per (agent, text); default 0 = every call. The window used to be 90 s and
 global, which let one agent swallow the reminder of another. Every reminder is appended to
 ~/.local/state/mxp/nudges.log (time, tool, class, agent id) so the count of broken habits can be read later.
 Counterpart of mxp-core src/nudge.rs, which does the same for codemode.run calls.
-Matcher in settings.json: Bash|Grep|Glob|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*|mcp__context7__.*|mcp__deepwiki__.*"""
+Matcher in settings.json: Bash|Grep|Glob|Read|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|mcp__openapi__.*|mcp__own-mcp__.*|mcp__github__.*|mcp__context7__.*|mcp__deepwiki__.*"""
 import json
 import os
 import re
@@ -36,6 +36,9 @@ MSG = {
     "git": "git: forge.repo, forge.blame, forge.find, forge.change do it with fixed arguments and a dry run for writes. Via mcp__mxp__call.",
     "build": "build/test: codemode.run lang=bash cwd=... timeout_s=600 runs it in the sandbox with the call logged. Bash only when a long build needs a background log.",
     "other": "Bash: codemode.run (bash or TypeScript, with cwd) does this inside MXP, sandboxed and logged. Bash stays for git push/clone, the mxp wrapper and what MXP cannot do.",
+    "fileread": "Read: source goes through graphify.show (a symbol or a range) or graphify.find; any other text file through codemode.run (rg -n, sed -n with cwd, or a ts script), docs through bstruct.find or llmwiki. Read stays for images, PDFs and files outside the sandbox.",
+    "filewrite": "Write/Edit: change files through codemode.run (bash or ts with cwd = the repo; heredoc, sd, ast-grep rewrite, or a generator script saved as a snippet) so the change is logged and repeatable; repeated boilerplate is generated, not typed. Edit/Write stay for files outside the cwd, where the sandbox disk is read-only.",
+    "web": "WebFetch/WebSearch: page text through codemode.run with net:true (adapters web, websearch, ddg, searxng); a repo on GitHub or GitLab through forge.forge and forge.grab; library docs through adapters.context7 and adapters.deepwiki. Search only to find a name you do not know.",
     "grep": "Grep/Glob: graphify.find (symbols, files from the index) through mcp__mxp__call; codemode.run for plain text.",
 }
 
@@ -78,6 +81,12 @@ def decide(d):
         return (k, MSG[k]) if k else None
     if tool in ("Grep", "Glob"):
         return "grep", MSG["grep"]
+    if tool == "Read":
+        return "fileread", MSG["fileread"]
+    if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+        return "filewrite", MSG["filewrite"]
+    if tool in ("WebFetch", "WebSearch"):
+        return "web", MSG["web"]
     for pre, use in FRONTED.items():
         if tool.startswith(pre):
             return "mcp", f"{tool} is fronted by MXP: use {use}."

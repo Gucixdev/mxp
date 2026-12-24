@@ -56,4 +56,11 @@ else
   bad "hooks/subagent-mxp missing"
 fi
 
+# 12. Read, Write, Edit, WebFetch and WebSearch are reminded too, each with its own text
+for pair in "Read:graphify.show" "Write:codemode.run" "Edit:codemode.run" "MultiEdit:codemode.run" "WebFetch:net:true" "WebSearch:forge.grab"; do
+  t=${pair%%:*}; w=${pair#*:}
+  o=$(run "$hook" "{\"tool_name\":\"$t\",\"tool_input\":{\"file_path\":\"x.rs\"},\"agent_id\":\"agent-f\"}")
+  case "$o" in *"$w"*) ok "$t: reminded ($w)";; *) bad "$t: no reminder with $w: '${o:0:40}'";; esac
+done
+
 [ $fail = 0 ] && echo "all passed" || { echo "failures"; exit 1; }

@@ -105,6 +105,31 @@ listing 4 ms, a query with no hit 3 ms; adding 3000 through MCP took 12.4 s (4 m
 | `history` | Every change of one memory, also deleted ones: ADD, UPDATE (old and new text), DELETE. |
 | `delete_all` | Forget everything of one user, agent or run. Irreversible except through history. |
 
+## Dashboard widget
+
+`widget.js` is the mem0 tab of the MXP dashboard, read only (it calls `get_all`, `search` and `history`, never `add`,
+`update` or `delete`). Turn it on with `widget = "/path/to/mxp/crates/adapters/MAIN/mem0/widget.js"` in the `[[server]]`
+entry named `mem0`. Open it at `#w-mem0/overview`, `#w-mem0/overview|AGENT1,AGENT2`, `#w-mem0/browse|WORDS` or
+`#w-mem0/recent`.
+
+- **Ids.** The server has no tool that lists agent ids, and `get_all` needs one, so two boxes at the top take
+  `agent_id` values (default `mxp-dev`) and `user_id` values (default `me`), up to 8 in all.
+- **overview.** One card per id: memories per kind (fact, experience, note) as bars, the 5 newest, the 5 most repeated
+  experiences (`order: seen`).
+- **browse.** Rows with kind, name, `seen`, last update and trigger; filter by kind and by id; a search box that calls
+  `search`; 15 rows, "show more" up to 90. A click shows the whole text, its metadata and its `history`.
+- **recent.** The `history` of the 10 newest memories as one feed (ADD, UPDATE with the old text). Deletes are not listed.
+- **Limits.** One answer is cut at 24 KiB by the gateway, so counts stop near 50 per id and the card says `50+` (whole
+  entries before the cut are kept). Strings that look like secrets (tokens, `key=value` pairs of passwords, key blocks,
+  random strings of 28 or more characters with letters and digits) are drawn as `[masked N chars]`; a 32 or 40
+  character hex string in a memory is masked too. Memory ids show their first 8 characters.
+- **Tests.** `deno test --no-check --allow-all crates/adapters/MAIN/mem0/widget.test.ts` runs 10 tests against a fake DOM
+  and a fake server (read-only calls only, 44 px targets, no fixed width above 360, no `innerHTML`, no secret on the
+  page). Not run in a real browser.
+- **Missing in the server.** A `scopes` tool (agent ids, user ids and counts per kind), an offset or `before` for
+  `get_all`, and a `changes` tool over the history table (since a time, with deletes) would remove the typed ids, the
+  50 cap and the "deletes are not listed" line.
+
 ## Good to know
 
 - Search counts words, not meaning. Words are cut to their first 6 letters (a cheap stemmer), so "coffee" and "coffees" match, "home" still does not find "lives". Write memories with the words you will ask with, and put them in `trigger` or `description`.
