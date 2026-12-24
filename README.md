@@ -143,6 +143,8 @@ A hung or dead server is started again by the next call. An idle child gets a he
   `tools/mxp-guest` is the small bridge that has to be inside the image. Example:
   `wrap = ["mxp-fc", "--fc", "/data/vms/firecracker", "--image", "/data/vms/firecracker/alma/rootfs.ext4", "--"]`.
   Needs a reflink filesystem (btrfs) for the copy. Environment variables and `cwd` of the server are not passed into the VM.
+- Design for isolating every server by default, with profiles, snapshots and Windows and macOS options:
+  [docs/ISOLATION.md](docs/ISOLATION.md) (design only, not built).
 
 ### REST
 
