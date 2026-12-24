@@ -14,8 +14,8 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 
 | openapi tool(s) | omniapi | Notes |
 |---|---|---|
-| ask, council, best, list_models | `omni.llm.ask`, `council`, `models`, `providers` | Failover over every provider that has a key or needs none; 180 rows in `providers.json`. |
-| research | dropped | One prompt to a search-grounded model: `omni.llm.ask({model: "perplexity"})`. |
+| ask, council, best, list_models | `adapters.models.ask`, `council`, `best`, `list` (free providers, 6 rows); `omni.llm.ask`, `council`, `models`, `providers` (every provider) | `adapters.models`: failover over groq, gemini, openrouter, sambanova, cerebras, nvidia in table order, per-call timeout, answer cap with a `[cut: ...]` footer, question checked by `privacy.ts`. `omni.llm`: every provider that has a key or needs none; 180 rows in `providers.json`. |
+| research | `adapters.models.research` | `adapters.websearch.search`, then one `ask` over the snippets with `[n]` citations; if the search fails it asks alone and says so. The old search-grounded alternative stays: `omni.llm.ask({model: "perplexity"})`. |
 | gmail_search/read/draft/send | `adapters.gmail.*` | OAuth refresh happens on the host side. |
 | outlook_search/read/draft/send | `adapters.outlook.*` | Same. |
 | obsidian_search/read/write | `adapters.obsidian.*` | Runs on the vault as working folder of the run (`cwd`); no key. |
@@ -28,7 +28,8 @@ below that say `omni.mail`, `omni.notes`, `omni.hosting` are now `adapters.gmail
 | (new) web search | `adapters.websearch` | ddg (no key, scraping), searxng (self-hosted), brave (key). |
 | (moved) license | `adapters.license` | TypeScript port of the `license` tool of mediactx; the Python original is in `crates/adapters/MAIN/codemode/adapters/license/py`. |
 | (moved) docs | `adapters.context7` | The `docs` tool of mediactx (Context7 library docs); the Python original is in `crates/adapters/MAIN/codemode/adapters/context7/py`. |
-| budget, stats, status | later | They need state that survives a run (a counter file or a codemode db table); a run is a fresh process. Each answer carries provider, model, tokens and tried providers instead. |
+| budget, stats | `adapters.models.budget`, `stats` | State (calls, tokens, errors, rest times, last `x-ratelimit-*` headers, daily caps) is a JSON file `.mxp-models.json` in the run's working folder, the only place a sandboxed run can write; a different `cwd` is a different state. No key and no question text is stored. A state folder under `~/.local/state` would need a new host operation (Rust). |
+| status | `adapters.models.stats` | Covered by `stats` and `budget`; no tool of its own. |
 | blender, gimp, krita, godot | dropped | They start local programs: they belong to the `dcc` adapter, not to an API library. |
 | video | dropped | Is `mediactx` / yt-dlp now. |
 | suspicious providers (chat_at, apisfreellm), native adapters (anthropic, cloudflare), local whisper-cli and espeak-ng fallbacks | dropped | The sandbox starts no programs. Providers with a placeholder host (`YOUR-RESOURCE`) are not in the table. |
@@ -71,6 +72,14 @@ well). All HTTP goes through one bridge request, `omni.http`, which the Rust sid
 Limits: the guard protects against a model's mistake, not against a script that was written to misuse the bridge:
 such a script can set `confirm` itself. Keys never reach it, but it can spend a provider's free quota. Tests set
 `OMNIAPI_FAKE=http://127.0.0.1:PORT` on the host side: every base URL becomes `PORT/<provider>`; the sandbox cannot set it.
+
+## adapters.models (2026-12-24)
+
+The LLM half of the Python server as an adapter (`crates/adapters/MAIN/codemode/adapters/models/`, details in the adapters README):
+`ask`, `council`, `best`, `list`, `budget`, `stats`, `research` over six free providers (`groq`, `gemini`, `openrouter` with `:free` models, `sambanova`, `cerebras`, `nvidia`; `mistral` left out because its
+docs give the free mode a limit of 0). 23 Deno tests, one end-to-end check, no new dependency. Everything was tested on fake servers; no key was available, so no real chat call was made (one anonymous read of the OpenRouter model list: 489 models, 14 with `:free`).
+The allowlist is the six `base` URLs of the `provider:` rows; the manifest has no `hosts` of its own (see the adapters README). Not moved: `image`, `speak`, `transcribe` (still `omni.media`), the
+suspicious-provider research mode, continuation of cut answers, the paid and keyless providers. The Python server can stay on until the user decides to switch it off.
 
 ## Adapters (2026-12-24)
 
@@ -122,7 +131,7 @@ See the end of this file for the numbers measured on the day of the build.
 
 | What | Before the split | After |
 |---|---|---|
-| Cold start of one call through `codemode.run` (median of 7, fake server) | omni.llm.ask 37 ms | omni.llm.ask 39 ms; adapters.hetzner.servers 29 ms; adapters.license.ask 25 ms (offline, 740-row table); adapters.websearch.search 32 ms (ddg page parsed). Python server: 3,549 ms |
+| Cold start of one call through `codemode.run` (median of 7, fake server) | omni.llm.ask 37 ms | omni.llm.ask 39 ms; adapters.hetzner.servers 29 ms; adapters.license.ask 25 ms (offline, 740-row table); adapters.websearch.search 32 ms (ddg page parsed); adapters.models.ask 54 ms (list, chat and state file; debug binary). Python server: 3,549 ms |
 | Source of omniapi (`omniapi/*.ts`) | 37,274 bytes | 15,223 bytes (without providers.json) |
 | Source of the adapters (`adapter.ts` x16 + `core.ts`, `web.ts`, `list.ts`, `mod.ts`) | n/a | 65,456 bytes, of which license 20,990; manifests 9,124 bytes; `spdx.json` 53,466 bytes |
 | `providers.json` | 49,095 bytes, 210 rows | 47,069 bytes, 202 rows |

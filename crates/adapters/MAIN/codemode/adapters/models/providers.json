@@ -1,0 +1,69 @@
+{
+  "v": 1,
+  "about": "Free LLM providers with a chat-completions API (POST {base}/chat/completions, GET {base}/models). Table order is the failover order. `name`, `base` and `env` must equal the row of the same name in omniapi/providers.json (a test checks it): the host reads the key from `env` and may reach only `base`. `free`: tier = a free plan with rate limits, trial = free credits that run out. `api` is always chat: the provider speaks the OpenAI chat-completions shape; providers with a native-only API (Anthropic, Cloudflare Workers AI) are not in this table.",
+  "checked": "2026-12-24",
+  "providers": [
+    {
+      "name": "groq",
+      "base": "https://api.groq.com/openai/v1",
+      "env": "GROQ_API_KEY",
+      "free": "tier",
+      "api": "chat",
+      "prefer": ["llama-3.3-70b", "gpt-oss-120b", "llama"],
+      "signup": "https://console.groq.com/keys",
+      "note": "Free plan with per-model limits (console.groq.com/settings/limits); sends x-ratelimit-* and retry-after headers."
+    },
+    {
+      "name": "gemini",
+      "base": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "env": "GEMINI_API_KEY",
+      "free": "tier",
+      "api": "chat",
+      "trains": true,
+      "prefer": ["gemini-2.5-flash", "flash"],
+      "signup": "https://aistudio.google.com/apikey",
+      "note": "Free tier of the Gemini API; its pricing page says free-tier content is used to improve Google products. 429 RESOURCE_EXHAUSTED on a limit."
+    },
+    {
+      "name": "openrouter",
+      "base": "https://openrouter.ai/api/v1",
+      "env": "OPENROUTER_API_KEY",
+      "free": "tier",
+      "api": "chat",
+      "free_only": true,
+      "prefer": ["llama-3.3-70b", "gpt-oss", "deepseek", "qwen"],
+      "signup": "https://openrouter.ai/keys",
+      "note": "Only models whose id ends in :free or whose listed price is zero are used. Without 10 credits bought: 20 requests a minute and 50 a day on free models."
+    },
+    {
+      "name": "sambanova",
+      "base": "https://api.sambanova.ai/v1",
+      "env": "SAMBANOVA_API_KEY",
+      "free": "tier",
+      "api": "chat",
+      "prefer": ["llama", "deepseek", "qwen"],
+      "signup": "https://cloud.sambanova.ai/apis",
+      "note": "Free tier (no payment method linked): 20 requests a day per model."
+    },
+    {
+      "name": "cerebras",
+      "base": "https://api.cerebras.ai/v1",
+      "env": "CEREBRAS_API_KEY",
+      "free": "trial",
+      "api": "chat",
+      "prefer": ["gpt-oss-120b", "llama", "qwen"],
+      "signup": "https://cloud.cerebras.ai",
+      "note": "USD 5 of free trial credits with per-model limits (gpt-oss-120b: 5 requests a minute); a 429 says which token limit was hit."
+    },
+    {
+      "name": "nvidia",
+      "base": "https://integrate.api.nvidia.com/v1",
+      "env": "NVIDIA_API_KEY",
+      "free": "trial",
+      "api": "chat",
+      "prefer": ["llama-3.3-70b", "llama", "deepseek"],
+      "signup": "https://build.nvidia.com",
+      "note": "Free credits on build.nvidia.com; no limit is published; HTTP 402 means the credits are used up."
+    }
+  ]
+}

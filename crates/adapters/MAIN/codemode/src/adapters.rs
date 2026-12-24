@@ -34,7 +34,7 @@ macro_rules! ad {
 type Raw = (&'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 const RAW: &[Raw] = &[
     ad!("brave"), ad!("coderabbit"), ad!("context7"), ad!("ddg"), ad!("deepwiki"), ad!("digitalocean"), ad!("gmail"), ad!("hetzner"), ad!("hosting"), ad!("jev"),
-    ad!("license", "spdx.json"), ad!("linode"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
+    ad!("license", "spdx.json"), ad!("linode"), ad!("models", "providers.json"), ad!("notion"), ad!("obsidian"), ad!("outlook"), ad!("searxng"), ad!("vultr"), ad!("websearch"),
 ];
 
 /// Written for every run that names an adapter: the shared transport and `adapters.list()`.
@@ -412,6 +412,14 @@ mod tests {
         let none = Cfg { fake: None, key: Box::new(|_| None) };
         let row = info(&none).as_array().unwrap().iter().find(|r| r["id"] == "context7").unwrap().clone();
         assert_eq!((row["keyed"].clone(), row["keys"].clone(), row["hosts"].clone()), (json!(true), json!(["CONTEXT7_API_KEY"]), json!(["context7.com"])));
+        // models: its data table, the shared privacy.ts, and the web search adapters it uses; no keys of its own, no hosts of its own
+        let d5 = std::env::temp_dir().join(format!("adapters-lib5-{}", std::process::id()));
+        write_lib(&d5, "await adapters.models.ask('q')", false).unwrap();
+        let mut got: Vec<String> = walk(&d5).iter().map(|e| e.strip_prefix(&d5).unwrap().to_string_lossy().into_owned()).collect();
+        got.sort();
+        assert_eq!(got, ["brave/adapter.ts", "core.ts", "ddg/adapter.ts", "list.ts", "mod.ts", "models/adapter.ts", "models/providers.json", "privacy.ts", "searxng/adapter.ts", "web.ts", "websearch/adapter.ts"]);
+        let row = info(&none).as_array().unwrap().iter().find(|r| r["id"] == "models").unwrap().clone();
+        assert_eq!((row["keyed"].clone(), row["keys"].clone(), row["hosts"].clone()), (json!(true), json!([]), json!([])));
     }
 
     fn walk(d: &Path) -> Vec<std::path::PathBuf> {

@@ -12,6 +12,7 @@ export * as hosting from "./hosting/adapter.ts";
 export * as jev from "./jev/adapter.ts";
 export * as license from "./license/adapter.ts";
 export * as linode from "./linode/adapter.ts";
+export * as models from "./models/adapter.ts";
 export * as notion from "./notion/adapter.ts";
 export * as obsidian from "./obsidian/adapter.ts";
 export * as outlook from "./outlook/adapter.ts";

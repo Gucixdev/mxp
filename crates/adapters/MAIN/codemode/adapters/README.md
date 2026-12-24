@@ -2,8 +2,9 @@
 
 Services as codemode adapters: one folder per service, each with its code, a manifest and its own tests. A script that
 names an adapter gets it as a global: `await adapters.gmail.search({q: "from:x"})`. `adapters.list()` returns every
-adapter with its hosts, key names, the operations that write and a licence line. The model providers (the router,
-failover, image and speech) stay in [../omniapi](../omniapi/README.md) as `omni.*`.
+adapter with its hosts, key names, the operations that write and a licence line. Asking free LLM providers (`ask`,
+`council`, `best`, `list`, `budget`, `stats`, `research`) is `adapters.models`; the rest of the model providers (the old router,
+image, speech, the 20 `rest:*` rows) stay in [../omniapi](../omniapi/README.md) as `omni.*`.
 
 ```ts
 const hits = await adapters.websearch.search({ query: "tokio tutorial", n: 5 });  // [{title, url, snippet}] + next line
@@ -11,6 +12,8 @@ await adapters.hetzner.create({ name: "n", plan: "cx22", region: "fsn1", image: 
 await adapters.hetzner.create({ ..., confirm: true });                                           // created
 console.log(await adapters.license.ask("GPL-3.0-only, Apache-2.0 -> MIT"));
 console.log(await adapters.context7.docs("tokio", "spawn a task"));                              // library docs, free
+const a = await adapters.models.ask("what is a monad?");                                         // groq, else gemini, openrouter, ...
+console.log(a.provider, a.model, a.text, a.tried, a.skipped);
 ```
 
 ## How it works
@@ -31,6 +34,10 @@ console.log(await adapters.context7.docs("tokio", "spawn a task"));             
 - Writes are plans. An operation listed in `writes` returns a dry-run plan and sends nothing until `confirm: true`; the
   host refuses a write without `confirm` again. `confirm` protects against a model's mistake, not against a hostile
   script: such a script can set it itself (the key still never reaches it).
+- One exception to "the manifest is the allowlist": `models` has no `base` of its own. It sends `provider:` requests,
+  and the host lets those reach only the `base` of that row of `omniapi/providers.json`. The six hosts are named in its
+  manifest notes and a test checks that its table (`models/providers.json`: name, base, key variable) equals those rows;
+  a per-adapter `hosts` list for several bases would need a change in `src/omni.rs`.
 
 `adapter.json` fields: `id`, `about`, `kind`, `base` or `base_env`, `auth` (`t` and the variable names; `optional: true` on a
 bearer, header, query or basic key means the adapter works without it and the host adds the key only when it has one), `headers`,
@@ -54,9 +61,10 @@ bearer, header, query or basic key means the adapter works without it and the ho
 | `context7` | `docs(lib, q, {version?, max?})` (a name or an id such as `/vercel/next.js`; a name resolves to the best id, the reply starts with `lib=<id>` and the other candidates), `resolve(name, q?)`; text capped at 10,000 bytes (`max` 500 to 100,000) | context7.com | CONTEXT7_API_KEY, optional | none | 9 |
 | `license` | lookup by id or text, permissive or copyleft, what may be combined, compatibility with MIT, Apache-2.0, GPL; licence text | raw.githubusercontent.com (text only; all else is offline) | none | none | 10 |
 | `websearch` | `search({query, n?, backend?, site?, recency?})` with failover ddg, searxng, brave; `backends()` | none itself | none | none | 5 |
+| `models` | `ask(q, {model?, system?, task?, max?, max_tokens?, timeout_s?, tries?})` over groq, gemini, openrouter (`:free` models), sambanova, cerebras, nvidia in that order; `council`, `best`, `list`, `budget({limit?})`, `stats`, `research` (uses `websearch`); answer capped at 12,000 bytes (`max` 500 to 100,000) | the six hosts of the table (see the note above) | GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, CEREBRAS_API_KEY, NVIDIA_API_KEY (each optional: a provider without a key is skipped) | none | 23 |
 | `ddg`, `searxng`, `brave` | one backend each | html.duckduckgo.com, `$SEARXNG_URL`, api.search.brave.com | none, SEARXNG_URL, BRAVE_API_KEY | none | 5, 3, 3 |
 
-`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 76 Deno tests in the folder, plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
+`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 99 Deno tests in the folder (76 before `models`), plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
 
 ### deepwiki: what it is and what was checked (2026-12-24)
 
@@ -112,6 +120,32 @@ bearer, header, query or basic key means the adapter works without it and the ho
   `lib=/vercel/ms (ms, 154 snippets); others: /websites/deepwiki_vercel_ms (306)`); through the built `codemode` binary and the real sandbox the same call plus
   `resolve("tokio")` and an unknown id took 3.9 s wall for four GETs.
 
+### models: what it is and what was checked (2026-12-24)
+
+- What it is: the LLM half of the Python `openapi` server (`ask`, `council`, `best`, `list_models`, `budget`, `stats`, `research`) as TypeScript on
+  the free providers. `models/providers.json` is the table and the failover order: `groq`, `gemini`, `openrouter`, `sambanova`, `cerebras`, `nvidia`.
+  Each row has `name`, `base`, `env`, `free` (`tier` = a free plan with rate limits, `trial` = credits that run out), `api: "chat"` (OpenAI
+  chat-completions shape), `prefer` (name hints that rank a model up) and a `note`. It is plain data: a row added there and in `omniapi/providers.json` is a new provider.
+- Not in the table: `mistral` (its docs say the free mode has a limit of 0 for the main chat models), providers with a native-only API (`anthropic`,
+  `cloudflare`), the keyless providers (`pollinations`, `ovh`, `kilo`, `llm7`; no stable terms seen), and the paid ones.
+- Docs read on 2026-12-24 (through `adapters.context7`, no provider was called): Groq `GET /models`, `x-ratelimit-*` and `retry-after` headers; Cerebras USD 5 trial credits and a 429 that names the
+  limit; Gemini OpenAI-compatible endpoint (ids may come as `models/<id>`, the prefix is stripped; its free tier may train on the content); OpenRouter free models end in `:free`, 20 requests a minute and 50 a day
+  below 10 credits, key info at `GET /api/v1/key` (the old Python code used `/auth/key`, so `budget` tries `/key` and falls back); NVIDIA hosted `integrate.api.nvidia.com/v1`, HTTP 402 when the credits are used up; SambaNova free
+  tier 20 requests a day per model.
+- One anonymous real read: `GET https://openrouter.ai/api/v1/models` (no key) answered 200 with 489 models, of which 14 end in `:free` and 15 have a zero price; each row has `id` and `pricing` as strings, which is the shape the filter reads.
+  No other provider was called, no key was used: the rest is tested on a fake server only.
+- Failover: a missing key, a resting provider (after a 429 for `Retry-After` seconds, 60 s when absent, 1 h when the message says per day, at most 600 s for the header; 30 s after a connection error, timeout or 5xx; 1 h after 401, 402 or 403) or a self-set daily cap
+  skips the provider and says why in `skipped`; a failed call goes to `tried`. A 400, 404 or an empty answer tries the next model of the same provider (2 by default). Models come from `GET /models`, cached for an hour,
+  without embedding, speech, image, guard and reranker models, ranked by a name heuristic (`score`: family, size, task words, a flat 0.5 for the row's `prefer` hints); it is a rule of thumb, not a benchmark.
+- Per call: `timeout_s` (default 60, 1 to 120) is enforced in the script and on the host. The answer is cut at `max` bytes (default 12,000) with the same `[cut: N of M bytes shown; ...]` last line as `context7`.
+  `finish_reason: "length"` sets `truncated` and a `note`; the old Python router continued such answers, this one does not.
+- Privacy: the question and the `system` text go to the provider; text that looks like a secret, a local path or an e-mail address is refused before anything is sent (`privacy.ts`), in `ask`, `council` and `research`. `research` checks the question only, not the search snippets.
+- State: calls, tokens, errors, 429s, rest times, the last `x-ratelimit-*` headers, the daily caps and the model lists are kept in `.mxp-models.json` in the run's working directory, because a sandboxed run can write only there
+  (no other adapter keeps state). It holds no key and no question text (a test checks both). If the file cannot be written the counts stay in memory and `stats().state` says `memory`. `configure({state: null})` keeps everything in memory. The state directory under `~/.local/state` would need a new host operation.
+- `council` asks 1 to 8 members (`"provider"` or `"provider/model"`; default the first 3 ready keyed providers) in parallel, each only its own provider, and returns `## provider/model` blocks; a failing member is a `(failed)` block, not an error.
+- `budget` shows per provider: ready or resting and why, today's calls and tokens, totals, the last rate-limit headers, the cap you set (`budget({limit: {groq: 100}})`), and for OpenRouter the credit (`/key`, then `/auth/key`).
+- Not covered: `image`, `video`, `speak`, `transcribe` (they stay in `omni.media`; their APIs are not all chat-shaped and several are paid), `status` (`stats` and `budget` cover it), Hugging Face, GitHub Models and Cohere (not read yet), and the Python `research` mode for providers that may train on the input.
+
 Web search backends and what they cost:
 
 | Backend | Cost | State |
@@ -130,12 +164,13 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 |---|---|
 | `core.ts` | Shared transport: `Transport` (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `OmniError`, `plan()` for dry-runs; every adapter imports it. |
 | `web.ts` | Helpers of the web backends (query checks, tracking-parameter scrubbing, text decoding); written only when a search adapter is in the run. |
-| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`) is in the run. |
+| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`, `models`) is in the run. |
 | `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, writes, licence line of every adapter. |
 | `mod.ts` | `export * as <id>` per adapter; the host filters its lines per run, so it is also the list that `src/adapters.rs` must match (a cargo test compares them). |
 | `<id>/adapter.ts` | The adapter code. |
 | `<id>/adapter.json` | The manifest (fields above). |
 | `<id>/adapter.test.ts` | Its tests, against the fake server only. |
+| `models/providers.json` | The provider table of `models` (6 rows, failover order); embedded in the binary and written only for a run that names `models`. |
 | `ddg/fixture.html`, `ddg/anomaly.html` | Saved answer shape and bot-check page for the `ddg` parser tests. |
 | `license/spdx.json` | 740 licences and 86 exceptions from the SPDX list (CC0-1.0), 53,466 bytes; made by `license/build-data.ts`. |
 | `license/build-data.ts` | Rebuilds `spdx.json` from the SPDX `licenses.json` (offline, read only unless pointed at a file). |
@@ -152,17 +187,17 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 ```
 $ cd crates/adapters/MAIN/codemode
 $ deno test --no-lock --allow-net=127.0.0.1 --allow-read --allow-write --allow-run=python3 adapters/ omniapi/
-ok | 91 passed | 0 failed | 1 ignored
+ok | 114 passed | 0 failed | 1 ignored
 $ CARGO_TARGET_DIR=target-omni cargo test --offline -p codemode
 test result: ok. 27 passed; 0 failed
 $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemode
-17/17 e2e checks passed
+18/18 e2e checks passed
 ```
 
 ## Add an adapter
 
 1. Make `adapters/<id>/` with `adapter.json`, `adapter.ts`, `adapter.test.ts`; write the test first and see it fail.
-2. Add `export * as <id> from "./<id>/adapter.ts";` to `mod.ts` and one `ad!("<id>")` entry to `RAW` in `src/adapters.rs`.
+2. Add `export * as <id> from "./<id>/adapter.ts";` to `mod.ts` and one `ad!("<id>")` entry (`ad!("<id>", "data.json")` for a data file) to `RAW` in `src/adapters.rs`; hard-coded counts: `count:` and `"n":` in `omniapi/test/e2e.ts`.
 3. `cargo test -p codemode` fails with a clear line if the folder, the registry, `mod.ts` or the manifest disagree.
 
 ## Limits
@@ -173,5 +208,6 @@ $ deno run --no-lock --allow-all omniapi/test/e2e.ts target-omni/release/codemod
 - `deepwiki`: tested on a fake MCP server plus one real `ask` (denoland/deno, 2026-12-24). The real `structure` and `contents`
   were not called, so the section split behind `contents(repo, topic)` (headings of the highest level) is checked against a
   guessed page format only.
+- `models`: tested on fake servers (23 Deno tests, one end-to-end check through the real sandbox, host and curl) and one anonymous read of the OpenRouter model list. No key was available, so no real `chat/completions` call, 429, `Retry-After` or `x-ratelimit-*` header was seen; those shapes come from the providers' docs. The free limits above are the docs of 2026-12-24 and change.
 - `hosting` creates and removes only on Hetzner and DigitalOcean; Vultr and Linode are read only.
 - `coderabbit` is stricter than the old tool: only `GET /v1/...`.

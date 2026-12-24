@@ -1,0 +1,22 @@
+{
+  "id": "models",
+  "about": "Ask free LLM providers with failover: ask, council, best, list, budget, stats, research. Groq, Gemini, OpenRouter (:free), SambaNova, Cerebras, NVIDIA in table order; a 429 or a missing key moves on. The question leaves the machine.",
+  "kind": "llm",
+  "hosts": [],
+  "files": [
+    "adapter.ts",
+    "providers.json"
+  ],
+  "shared": [
+    "privacy.ts"
+  ],
+  "uses": [
+    "websearch"
+  ],
+  "writes": [],
+  "notes": "Privacy: the question and the system text are sent to the providers (api.groq.com, generativelanguage.googleapis.com, openrouter.ai, api.sambanova.ai, api.cerebras.ai, integrate.api.nvidia.com); text that looks like a secret, a local path or an e-mail address is refused before anything is sent, and Gemini's free tier may train on what it gets. Reach: this adapter has no base URL of its own; it asks the host for the provider rows of omniapi/providers.json, and the host lets a request reach only that row's base, so the six hosts above are the whole reach (a test checks that table and rows agree). Keys: GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, SAMBANOVA_API_KEY, CEREBRAS_API_KEY, NVIDIA_API_KEY from the environment or ~/.secrets, added by the host and never visible to a script; a provider without a key is skipped with a message. State: counts, rest times and the last rate-limit headers (no keys, no question text) are kept in the file .mxp-models.json in the working directory of the run, because a run can write only there; configure({state: null}) keeps them in memory. Answers are cut at 12,000 bytes by default with a [cut: ...] footer.",
+  "license": {
+    "spdx": "MIT",
+    "api_terms": "see the provider rows: console.groq.com/terms, ai.google.dev/gemini-api/terms, openrouter.ai/terms, sambanova.ai/terms-and-conditions, cerebras.ai/terms-of-service, build.nvidia.com/terms_of_use"
+  }
+}

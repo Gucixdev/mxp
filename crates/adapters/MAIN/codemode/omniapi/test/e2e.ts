@@ -122,7 +122,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:23") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:24") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -132,7 +132,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":18') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":19') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -193,6 +193,19 @@ await t("context7: name to id to docs over the host with no key (optional key un
   ok(x.text.includes("refused: context7: POST /v2/context changes something") && !x.text.includes("WENT-OUT"), x.text);
 });
 
+await t("models: ask over the host with the groq fake (key added by the host), the state file lands in the cwd, a missing key is said, a leaking question sends nothing", async () => {
+  const before = f.sent("groq").length;
+  const r = await run(`const a = await adapters.models.ask("ping"); console.log(JSON.stringify([a.provider, a.model, a.text, a.tokens]));
+    try { await adapters.models.ask("ping", { model: "gemini" }); console.log("WENT-OUT"); } catch (e) { console.log("skipped: " + e.message); }
+    try { await adapters.models.ask("see /home/someone/x.rs"); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); } // publish-check: ok
+    const s = await adapters.models.stats(); console.log(JSON.stringify([s.state, s.providers[0].calls, s.totals.tokens]));`);
+  ok(r.text.includes('["groq","llama-3.3-70b-versatile","pong",3]') && r.text.includes("skipped: models: no provider answered: gemini: no key (set GEMINI_API_KEY)") && r.text.includes("refused: models: the question looks like it holds a local path") && !r.text.includes("WENT-OUT") && r.text.includes('["file",1,3]'), r.text);
+  eq(f.sent("groq").slice(before).map((h) => `${h.method} ${h.path}`), ["GET /models", "POST /chat/completions"]);
+  eq(f.sent("groq").slice(before)[1].headers.get("authorization"), `Bearer ${GROQ}`);
+  const st = await Deno.readTextFile(`${work}/.mxp-models.json`);
+  ok(!st.includes(GROQ) && !st.includes("ping") && JSON.parse(st).p.groq.calls === 1, st);
+});
+
 // own-tool wrappers: saved into a temporary store (MXP_TOOLS_DIR), never the live one; save runs a test first
 const lib = new URL("..", import.meta.url).pathname;
 async function tool(args: Record<string, unknown>): Promise<string> {
@@ -229,6 +242,7 @@ await cold("one adapter call (hetzner, HTTP through the host)", `await adapters.
 await cold("one adapter call (license, offline, 740-row table)", `await adapters.license.ask("GPL-3.0-only -> MIT");`);
 await cold("one adapter call (websearch, ddg page parsed)", `await adapters.websearch.search({ query: "x" });`);
 await cold("one adapter call (context7 docs: 2 GETs)", `await adapters.context7.docs("tokio", "spawn a task");`);
+await cold("one adapter call (models ask: list, chat, state file)", `await adapters.models.ask("ping");`);
 await cold("one adapter call (deepwiki ask: 3 POSTs, SSE reply)", `await adapters.deepwiki.ask("denoland/deno", "what is it?");`);
 
 await w.close();
