@@ -26,7 +26,7 @@ What comes in the box:
 | Helpers that shrink output, cut padding, save checkpoints, free disk space safely and report on the machine (memory, ports, security, backups, logs, crashes) | [external](crates/adapters/MAIN/external/README.md) |
 | Documents, web pages, YouTube videos, library docs, licences, photos, video, 3D models, fonts, OpenSCAD and Blender in one place | [mediactx](crates/adapters/mediactx/README.md) |
 | Free language-model providers with failover, plus Gmail, Outlook, Notion, Obsidian and more (38 tools; prompts leave the machine) | [omniapi](crates/adapters/MAIN/codemode/omniapi/README.md) (the old Python server `openapi`: [manifest](crates/adapters/omniapi/README.md)) |
-| Git, GitHub and GitLab in one place: status, history, blame, search, issues, pull requests, CI logs, and guarded writes | [forge](crates/adapters/gitlab/README.md) |
+| Git, GitHub and GitLab in one place: status, history, blame, search, issues, pull requests, CI logs, and guarded writes | [gitforge](crates/adapters/gitlab/README.md) |
 
 That is 79 tools behind four. Ask the gateway to find one:
 
@@ -69,7 +69,7 @@ ready to copy (replace `/path/to/mxp`). Any MCP client that can start a stdio se
 ## Honest status
 
 It runs every day on one machine (Linux). The adapters have 287 tests between them (graphify 116, codemode 24 in Rust plus 73 in Deno, external 40,
-mediactx 17 (1 skipped), forge 43, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 27. Windows and macOS are not
+mediactx 17 (1 skipped), gitforge 66, mem0 4, llmwiki 1, bstruct 13, dcc 29); `mxp-core`, the gateway itself, has 27. Windows and macOS are not
 tried. Nothing here has a stable API promise yet.
 
 ## For engineers: the crates
@@ -88,7 +88,8 @@ Build: `cargo build --release`. Every binary speaks MCP on stdio.
 | `crates/adapters/dcc` | works against a real headless Blender 5.2.6 in a sandbox: binary `dcc`, 3 tools (`sessions`, `find`, `call` with describe, run, load, unload) over the `/v1/*` REST API of a dcc-mcp gateway or host, loopback only; a destructive or script-running call is a dry run unless `confirm=true`. Tool list 1,348 bytes, binary 2.1 MB, 29 tests; the gateway path only against a fake gateway. Notices in `THIRD_PARTY.md` |
 | `crates/adapters/mediactx` | works: one Python server (`uv run --script`) with six tools: `read` (documents, web pages and videos to Markdown), `docs` (library docs from Context7), `license` (SPDX, offline), `probe` (image, video, audio, mesh, font), `edit` (pipelines: Pillow, ffmpeg, fontTools, trimesh), `make` (OpenSCAD and Blender). Replaces the former `markitdown` and `refs` servers. 17 tests |
 | `crates/adapters/omniapi` (was `openapi`) | works: only a `tools.json` (38 tools) and a README for the old Python server `openapi`, still started with `uv run --script`; `crates/adapters/openapi` is a symlink to it so the live manifest path keeps working. Its rewrite is `crates/adapters/MAIN/codemode/omniapi` (TypeScript, 210 providers). Prompts leave the machine |
-| `crates/adapters/gitlab` | works: binary `forge`, 6 tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the system `git` with fixed arguments and, for GitHub and GitLab, a small HTTPS client (`ureq`, 29 crates in the tree); every write is a dry run unless `confirm=true`; no force-push, no deletes; tokens from the environment, a `0600` `~/.secrets` file or the `gh`/`glab` CLI, never printed. Tool list 3,212 bytes, binary 2.5 MB, `repo status` 5 ms. 43 tests; GitLab only against a fake server |
+| `crates/adapters/gitlab` | works: binary `gitforge` (and `forge`, the same program, for one release), 6 tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the system `git` with fixed arguments and, for GitHub and GitLab, a small HTTPS client (`ureq`, 29 crates in the tree); every write is a dry run unless `confirm=true`; no force-push, no deletes; tokens from the environment, a `0600` `~/.secrets` file or the `gh`/`glab` CLI, never printed. Tool list 4,028 bytes, binary 2.8 MB, `repo status` 5 ms. 55 tests; `forge` also reads stats, tree, log and contributors without cloning, `change push` runs publish-check first, and `repo`/`blame` add graph, branch ahead/behind, compare, conflicts, hunks (stage one by id), amend, fixup and `as=json`; GitLab only against a fake server |
+| `clients` | works against the REST API on loopback, no MCP library and no FFI: `clients/python/mxp.py` (`import mxp; mxp.call("graphify.find", {"q": "x"})`, stdlib only, also a command line) with `clients/python/test_mxp.py` (46 tests), `clients/ts/mxp.ts` (Deno, Node 22.18+, `fetch` only) with `clients/ts/mxp_test.ts` (26 tests); tests use a fake REST server, a live smoke test (`MXP_LIVE=1`, status and search only) ran against the real daemon; `clients/README.md` has usage, numbers and what is not verified |
 
 ## Gateway
 
@@ -207,4 +208,5 @@ rule to lint-code table are in the [graphify README](crates/adapters/MAIN/graphi
 
 ## Roadmap
 
-Open work with priorities (P0 to P3), status and sources: [docs/ROADMAP.md](docs/ROADMAP.md).
+Open work with priorities (P0 to P3), status and sources: [docs/ROADMAP.md](docs/ROADMAP.md). What the git server
+(`forge`, becoming `gitforge`) must have, with its own P0 to P3 list: [docs/GITFORGE.md](docs/GITFORGE.md).
