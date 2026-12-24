@@ -8,6 +8,7 @@ mod api;
 mod arch;
 mod check;
 mod deps;
+mod discover;
 mod extra;
 mod extract;
 mod graph;
@@ -30,7 +31,7 @@ use serde::Deserialize;
 
 #[derive(Deserialize, JsonSchema)]
 struct FindArgs {
-    /// Name or part of a name. A file path or file:line also works.
+    /// Name or part of one; a path or file:line works too.
     #[serde(alias = "name")]
     #[serde(alias = "query")]
     q: String,
@@ -65,7 +66,7 @@ struct LinksArgs {
     #[serde(alias = "file")]
     #[serde(alias = "from")]
     target: String,
-    /// Second end; returns the chain.
+    /// Other end: the chain.
     to: Option<String>,
     /// in (default) or out.
     dir: Option<String>,
@@ -79,7 +80,7 @@ struct LinksArgs {
 struct MapArgs {
     /// overview (default), arch, flow, report, god, surprising, questions, env, diagram, secrets, check.
     view: Option<String>,
-    /// flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint (flow analyses), maybe (low confidence too), #id (trace).
+    /// flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint, maybe (low confidence), #id (trace).
     focus: Option<String>,
     /// Max rows for god, surprising, questions, secrets; check: hits per rule.
     #[serde(alias = "limit")]
@@ -118,11 +119,13 @@ struct HistoryArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct ProjectsArgs {
-    /// Folder to index. Omit to list indexed projects.
+    /// Folder; none lists projects.
     path: Option<String>,
     /// Reparse everything.
     force: Option<bool>,
     remove: Option<String>,
+    /// discover (path = root) or index (path, size cap).
+    action: Option<String>,
 }
 
 #[derive(Clone)]
@@ -179,9 +182,9 @@ impl Graphify {
     async fn history(&self, Parameters(a): Parameters<HistoryArgs>) -> CallToolResult {
         out(api::hist(a.project.as_deref(), a.target.as_deref(), a.from.as_deref(), a.to.as_deref()))
     }
-    #[tool(description = "List numbered projects, or index a folder; remove= takes one off.")]
+    #[tool(description = "List projects, or index a folder; remove= drops one.")]
     async fn projects(&self, Parameters(a): Parameters<ProjectsArgs>) -> CallToolResult {
-        out(api::projects(a.path.as_deref(), a.force, a.remove.as_deref()))
+        out(api::projects(a.path.as_deref(), a.force, a.remove.as_deref(), a.action.as_deref()))
     }
 }
 
@@ -226,7 +229,10 @@ fn cli(args: &[String]) -> anyhow::Result<String> {
         "index" => tools::t_index(r(0, "path")?, rest.contains(&"--force")),
         "sql" => tools::t_sql(project, r(0, "query")?, rest.get(1).and_then(|x| x.parse().ok()), rest.get(2).and_then(|x| x.parse::<usize>().ok()).map(|c| c / 4)),
         "schema" => Ok(tools::SCHEMA_HELP.to_string()),
-        "projects" => tools::t_projects(),
+        "projects" => match rest.first().copied() {
+            Some(a @ ("discover" | "index")) => api::projects(rest.get(1).copied(), Some(rest.contains(&"--force")), None, Some(a)),
+            _ => tools::t_projects(),
+        },
         "overview" => tools::t_overview(project),
         "find" => api::find(project, r(0, "q")?, rest.get(1).copied().filter(|x| !x.contains('=')), rest.iter().find_map(|x| x.strip_prefix("near=")), None),
         "outline" => tools::t_outline(project, r(0, "file")?),

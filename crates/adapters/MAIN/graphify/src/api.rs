@@ -170,13 +170,19 @@ pub fn hist(project: Option<&str>, target: Option<&str>, from: Option<&str>, to:
     history::t_history(project, t.as_deref(), from.map(str::trim).filter(|x| !x.is_empty()), to.map(str::trim).filter(|x| !x.is_empty()))
 }
 
-pub fn projects(path: Option<&str>, force: Option<bool>, remove: Option<&str>) -> Result<String> {
+pub fn projects(path: Option<&str>, force: Option<bool>, remove: Option<&str>, action: Option<&str>) -> Result<String> {
     if let Some(r) = remove.map(str::trim).filter(|r| !r.is_empty()) {
         return tools::t_remove(r);
     }
-    match path.map(str::trim).filter(|p| !p.is_empty()) {
-        Some(p) => tools::t_index(p, force.unwrap_or(false)),
-        None => tools::t_projects(),
+    let path = path.map(str::trim).filter(|p| !p.is_empty());
+    match action.map(str::trim).filter(|a| !a.is_empty()) {
+        Some("discover") => crate::discover::t_discover(path, force.unwrap_or(false)),
+        Some("index") => crate::discover::t_index(path.ok_or_else(|| anyhow::anyhow!("action=index needs `path`"))?),
+        Some(a) => bail!("unknown action '{a}': discover (repositories without a graph under the roots; path= replaces the roots, force= walks again) or index (path= folder, with the size cap)"),
+        None => match path {
+            Some(p) => tools::t_index(p, force.unwrap_or(false)),
+            None => tools::t_projects(),
+        },
     }
 }
 

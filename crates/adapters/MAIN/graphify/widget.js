@@ -1,30 +1,31 @@
 // graphify widget: a graph view of the code (files as nodes, like an Obsidian graph), plus overview, architecture, flow, search, SQL and module diagram.
 // Pure JS and canvas, no library, no network; runs in the dashboard's sandboxed frame and `own.call` reaches only this server's tools.
-// Links: #w-graphify/PROJECT opens that project; #w-graphify/PROJECT|TAB|TEXT opens a tab, TEXT is the search or the SQL (own.arg).
+// Links: #w-graphify (or #w-graphify/projects|WORDS) opens the projects page, WORDS is its search; #w-graphify/PROJECT opens that project; #w-graphify/PROJECT|TAB|TEXT opens a tab, TEXT is the search or the SQL (own.arg).
 // Gotcha: the tools answer in text for a model. The file graph is read with `sql`, paged because one answer is cut at about 6000 characters
 // (see sqlAll); the symbol graph comes from `map view=graph.json`, already ranked and cut, in structuredContent because the gateway cuts long
 // text (see graphJson). Drawing stays under CAP nodes: above that folders are drawn as nodes and a click zooms into one, like `flow focus`.
 // Everything is wrapped in a function because the frame's own script already owns some top-level names.
 (() => {
 "use strict";
-root.innerHTML = `
-  <div style="display:flex;gap:.5em;margin-bottom:.6em">
-    <input type=text id=proj list=pl placeholder="project folder (indexed on first use) or name of an indexed one" style="flex:1;margin:0" title="Any folder with code. It is indexed the first time and refreshed when files change.">
-    <datalist id=pl></datalist>
-    <button class=a id=go title="Index (only changed files are parsed) and show the project">open</button>
-  </div>
-  <div id=nav style="display:flex;gap:.4em;margin-bottom:.6em;flex-wrap:wrap"></div>
-  <div id=view></div>`;
-const $ = (s) => root.querySelector(s), V = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const TABS0 = ["graph", "overview", "architecture", "flow", "search", "sql", "diagram"];
 const el = (t, a = {}, ...k) => { const e = document.createElement(t); for (const x in a) x === "style" ? (e.style.cssText = a[x]) : (e[x] = a[x]); e.append(...k.flat().filter((y) => y != null && y !== false)); return e; };
+const TOUCH = "min-height:44px;min-width:44px";
+const $ = (s) => root.querySelector(s), V = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const projBox = el("input", { type: "text", id: "proj", placeholder: "project folder (indexed on first use) or name of an indexed one", title: "Any folder with code. It is indexed the first time and refreshed when files change.", style: "flex:1;min-width:0;margin:0;" + TOUCH });
+projBox.setAttribute("list", "pl"); // `list` is read only as a property
+root.append(
+  el("div", { style: "display:flex;gap:.5em;margin-bottom:.6em;flex-wrap:wrap" }, projBox, el("datalist", { id: "pl" }), el("button", { className: "a", id: "go", textContent: "open", title: "Index (only changed files are parsed) and show the project", style: TOUCH })),
+  el("div", { id: "nav", style: "display:flex;gap:.4em;margin-bottom:.6em;flex-wrap:wrap" }),
+  el("div", { id: "view" }));
+const TABS0 = ["graph", "overview", "architecture", "flow", "search", "sql", "diagram"];
 const [a0, a1, a2] = (own.arg || "").split("|");
-let proj = a0 || "", tab = TABS0.includes(a1) ? a1 : "graph", pre0 = a2 || "";
+const onPage = !a0 || a0 === "projects"; // no argument or `projects`: the projects page
+let proj = onPage ? "" : a0, tab = onPage ? "projects" : TABS0.includes(a1) ? a1 : "graph", pre0 = a2 || "";
 const call = (tool, args = {}) => own.call(tool, proj ? { project: proj, ...args } : args);
 const pre = (t) => el("pre", { textContent: t });
 const note = (t, bad) => el("div", { className: "kv", style: bad ? "color:var(--bad)" : "", textContent: t });
 const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const TABS = {
+  projects: "every project: indexed ones with their counts, git repositories on disk that have no graph yet, one click to index or open",
   graph: "the project as a graph: files are nodes, size = how connected, colour = module. Drag, zoom, hover to see neighbours, click for details",
   overview: "one screen: languages, modules (communities), most used symbols",
   architecture: "how the project is built: manifests, entry points, layers, cycles, hubs, flow out of the entry point",
@@ -33,15 +34,11 @@ const TABS = {
   sql: "ask the graph anything with SQL (read only)",
   diagram: "architecture: modules and how much they use each other",
 };
-for (const k in TABS) $("#nav").append(el("button", { className: "a", textContent: k, title: TABS[k], onclick: () => show(k) }));
+for (const k in TABS) $("#nav").append(el("button", { className: "a", style: TOUCH, textContent: k, title: TABS[k], onclick: () => show(k) }));
 
-own.call("projects").then((r) => {
-  const rows = r.text.split("\n").slice(1).filter(Boolean).map((l) => l.split("\t"));
-  for (const x of rows) $("#pl").append(el("option", { value: x[0] }));
-  if (!proj && rows[0]) { proj = rows[0][0]; $("#proj").value = proj; show(tab); }
-}, () => {});
+if (tab !== "projects") own.call("projects").then((r) => { if (!r.isError) { P.idx = parseTsv(r.text).rows; fillList(); } }, () => {}); // only the names for the box
 $("#proj").value = proj;
-$("#go").onclick = () => { proj = $("#proj").value.trim(); show(tab); };
+$("#go").onclick = () => { proj = $("#proj").value.trim(); show(tab === "projects" ? "graph" : tab); };
 $("#proj").onkeydown = (e) => { if (e.key === "Enter") $("#go").onclick(); };
 
 async function run(box, tool, args, render) {
@@ -55,11 +52,130 @@ function show(t) {
   tab = t; const v = $("#view"); v.textContent = "";
   if (cur) { cur.destroy(); cur = null; }
   for (const b of $("#nav").children) b.style.opacity = b.textContent === t ? 1 : 0.6;
-  if (!proj) { v.append(note("enter a project folder above")); return; }
-  ({ graph: graphTab, overview, architecture, flow, search, sql, diagram })[t](v);
+  if (!proj && t !== "projects") { v.append(note("enter a project folder above")); return; }
+  ({ projects: projectsTab, graph: graphTab, overview, architecture, flow, search, sql, diagram })[t](v);
   pre0 = "";
 }
 own.on("show", () => { theme(); if (cur) cur.wake(); });
+
+// ---------------------------------------------------------------- projects: every project, indexed or not, one list
+// `projects` gives the indexed ones (root first, then counts), `projects action=discover` the git repositories under the configured roots
+// that have no graph. A repository is indexed one at a time (`action=index` refuses a folder over the size cap and says the numbers).
+// Everything drawn is textContent; a row is a card, because a table of eight columns does not fit a 360 px screen.
+const MAXBATCH = 60, RANK = { indexed: 0, local: 1, remote: 2 }, SOURCES = { all: "all", indexed: "indexed", local: "not indexed", remote: "remote" };
+const SORTS = {
+  "state, name": (a, b) => RANK[a.state] - RANK[b.state] || a.name.localeCompare(b.name),
+  name: (a, b) => a.name.localeCompare(b.name),
+  "last indexed": (a, b) => b.at - a.at || a.name.localeCompare(b.name),
+  "last changed": (a, b) => b.touched - a.touched || a.name.localeCompare(b.name),
+  files: (a, b) => b.files - a.files || a.name.localeCompare(b.name),
+  size: (a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name),
+};
+const P = { idx: [], disc: [], notes: [], err: "", loaded: false, busy: false, stop: false, confirm: 0, prog: "", sort: "state, name", src: "all", q: a0 === "projects" ? a1 || "" : "", root: "", msgs: new Map(), done: new Set(), ui: null };
+const fmtBytes = (n) => (n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B");
+const ago = (s) => (s < 0 ? "0 s" : s < 90 ? s + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 129600 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d");
+const nowS = () => Math.floor(Date.now() / 1000);
+// tab separated text with a header line: rows as objects by column name, lines that start with # kept apart as notes
+function parseTsv(text) {
+  const L = String(text || "").split("\n").filter(Boolean), head = (L[0] || "").split("\t");
+  return { rows: L.slice(1).filter((l) => l[0] !== "#").map((l) => { const c = l.split("\t"); return Object.fromEntries(head.map((k, i) => [k, c[i] ?? ""])); }), notes: L.filter((l) => l[0] === "#").map((l) => l.replace(/^#\s*/, "")) };
+}
+const num = (x) => { const n = Number(x); return Number.isFinite(n) ? n : 0; };
+function projRows() {
+  const have = new Set(P.idx.map((r) => r.root));
+  const idx = P.idx.map((r) => ({ state: "indexed", name: r.name || r.root.split("/").pop(), root: r.root, files: num(r.files), symbols: r.symbols !== undefined ? num(r.symbols) : Math.max(0, num(r.nodes) - num(r.files)), // an older server has no symbols column: its nodes include one per file
+    edges: num(r.edges), secrets: num(r.secrets), at: num(r.at), bytes: num(r.bytes), commit: r.commit || "", touched: 0 }));
+  const loc = P.disc.filter((r) => !have.has(r.path) && !P.done.has(r.path)).map((r) => ({ state: "local", name: r.name || r.path.split("/").pop(), root: r.path, files: 0, symbols: 0, edges: 0, secrets: 0, at: 0, bytes: 0, commit: "", touched: num(r.touched) }));
+  return [...idx, ...loc];
+}
+function visible() {
+  const words = P.q.toLowerCase().split(/\s+/).filter(Boolean);
+  return projRows().filter((r) => (P.src === "all" || r.state === P.src) && words.every((w) => (r.name + " " + r.root).toLowerCase().includes(w))).sort(SORTS[P.sort] || SORTS.name);
+}
+function metrics(r) {
+  if (r.state === "indexed") return [r.files + " files", r.symbols + " symbols", r.edges + " edges", r.secrets + " secrets", fmtBytes(r.bytes), r.at ? "indexed " + ago(nowS() - r.at) + " ago" : "", r.commit].filter(Boolean).join(" · ");
+  return "no graph yet" + (r.touched ? " · repository touched " + ago(nowS() - r.touched) + " ago" : "");
+}
+function fillList() { const dl = $("#pl"); dl.textContent = ""; for (const r of P.idx) dl.append(el("option", { value: r.root })); }
+async function loadAll(refresh) {
+  P.err = ""; P.busy = true; paint();
+  const [a, b] = await Promise.all([
+    own.call("projects").catch((e) => ({ isError: true, text: e.message })),
+    own.call("projects", { action: "discover", force: !!refresh, ...(P.root ? { path: P.root } : {}) }).catch((e) => ({ isError: true, text: e.message })),
+  ]);
+  if (a.isError) P.err = a.text; else { P.idx = parseTsv(a.text).rows; fillList(); }
+  if (b.isError) { P.disc = []; P.notes = []; P.err = (P.err ? P.err + "\n" : "") + b.text; } else { const d = parseTsv(b.text); P.disc = d.rows; P.notes = d.notes; }
+  P.loaded = true; P.busy = false; P.done.clear(); paint();
+}
+async function reloadIndexed() {
+  const a = await own.call("projects").catch((e) => ({ isError: true, text: e.message }));
+  if (!a.isError) { P.idx = parseTsv(a.text).rows; fillList(); }
+}
+// one repository: true when it now has a graph; the refusal of the size cap (or any error) stays on its card
+async function indexOne(r, quiet) {
+  P.msgs.set(r.root, "indexing…"); paint();
+  let ok = false;
+  try {
+    const x = await own.call("projects", { action: "index", path: r.root });
+    if (x.isError) P.msgs.set(r.root, x.text); else { P.msgs.delete(r.root); P.done.add(r.root); ok = true; }
+  } catch (e) { P.msgs.set(r.root, e.message); }
+  if (!quiet) await reloadIndexed();
+  paint(); return ok;
+}
+async function indexAll() {
+  const todo = visible().filter((r) => r.state === "local").slice(0, MAXBATCH);
+  if (!todo.length) { P.prog = "nothing to index in this view"; paint(); return; }
+  if (P.confirm !== todo.length) { P.confirm = todo.length; paint(); return; }
+  P.confirm = 0; P.busy = true; P.stop = false;
+  let ok = 0, bad = 0;
+  for (const [i, r] of todo.entries()) {
+    if (P.stop) break;
+    P.prog = "indexing " + (i + 1) + " of " + todo.length + ": " + r.name; paint();
+    (await indexOne(r, true)) ? ok++ : bad++;
+  }
+  P.prog = ok + " indexed, " + bad + " refused or failed" + (P.stop ? ", stopped" : ""); P.busy = false;
+  await reloadIndexed(); paint();
+}
+function openProject(r) { proj = r.root; $("#proj").value = proj; show("graph"); }
+function paint() {
+  const u = P.ui; if (!u || !u.list.parentNode) return;
+  const rows = visible(), all = projRows(), nIdx = all.filter((r) => r.state === "indexed").length, nLoc = all.length - nIdx, nTodo = Math.min(rows.filter((r) => r.state === "local").length, MAXBATCH);
+  u.scan.textContent = P.busy && !P.prog ? "scanning…" : "scan"; u.scan.disabled = P.busy;
+  u.all.textContent = P.confirm ? "index " + P.confirm + " repos, one at a time? click again" : "index all (" + nTodo + ")"; u.all.disabled = P.busy || !nTodo;
+  u.stop.style.display = P.busy && P.prog ? "" : "none";
+  u.status.textContent = P.loaded ? all.length + " projects: " + nIdx + " indexed, " + nLoc + " not indexed; showing " + rows.length + (P.prog ? ". " + P.prog : "") : "loading…";
+  u.notes.textContent = P.notes.join(" | ");
+  u.err.textContent = P.err; u.err.style.display = P.err ? "" : "none";
+  u.list.textContent = "";
+  for (const r of rows) {
+    const m = P.msgs.get(r.root), col = r.state === "indexed" ? "var(--ok)" : "var(--dim)";
+    u.list.append(el("div", { style: "border:1px solid var(--line);border-radius:6px;padding:.4em .5em;margin-bottom:.4em;display:flex;gap:.5em;align-items:center;flex-wrap:wrap" },
+      el("div", { style: "flex:1;min-width:0" },
+        el("div", { style: "overflow-wrap:anywhere" }, el("b", { textContent: r.name }), " ", el("span", { className: "kv", style: "color:" + col, textContent: SOURCES[r.state] })),
+        el("div", { className: "kv", style: "overflow-wrap:anywhere", textContent: r.root }),
+        el("div", { className: "kv", style: "overflow-wrap:anywhere", textContent: metrics(r) }),
+        m && el("div", { className: "kv", style: "overflow-wrap:anywhere;color:var(--busy)", textContent: m })),
+      r.state === "indexed"
+        ? el("button", { className: "a", style: TOUCH, textContent: "open", title: "show the graph of " + r.name, onclick: () => openProject(r) })
+        : el("button", { className: "a", style: TOUCH, textContent: "index", title: "parse " + r.name + " into a graph (refused over the size cap)", disabled: P.busy, onclick: () => indexOne(r) })));
+  }
+  if (P.loaded && !rows.length) u.list.append(note(all.length ? "nothing matches the search and filter" : "no projects found: set a folder above or roots in the graphify config"));
+}
+function projectsTab(v) {
+  const sel = (opts, cur, on, title) => { const s = el("select", { style: TOUCH + ";flex:1;min-width:0;margin:0", title, onchange: () => on(s.value) }, Object.entries(opts).map(([k, t]) => el("option", { value: k, textContent: t }))); s.value = cur; return s; };
+  const q = el("input", { type: "search", placeholder: "search name or path", value: P.q, style: TOUCH + ";flex:1;min-width:0;margin:0", oninput: () => { P.q = q.value; P.confirm = 0; paint(); } });
+  const rootBox = el("input", { type: "text", placeholder: "folder to scan (empty: the configured roots)", value: P.root, title: "walks this folder for git repositories, never opens a file", style: TOUCH + ";flex:1;min-width:0;margin:0", onchange: () => { P.root = rootBox.value.trim(); } });
+  const scan = el("button", { className: "a", style: TOUCH, textContent: "scan", title: "walk the folders again (a scan is kept for ten minutes)", onclick: () => { P.root = rootBox.value.trim(); loadAll(true); } });
+  const all = el("button", { className: "a", style: TOUCH, title: "index every repository in this view, one at a time, up to " + MAXBATCH + "; a folder over the size cap is refused", onclick: indexAll });
+  const stop = el("button", { className: "a", style: TOUCH + ";display:none", textContent: "stop", onclick: () => { P.stop = true; P.prog += " (stopping after this one)"; paint(); } });
+  const bar = (...k) => el("div", { style: "display:flex;gap:.4em;margin-bottom:.4em;flex-wrap:wrap" }, ...k);
+  const status = el("div", { className: "kv", style: "margin:.2em 0" }), notes = el("div", { className: "kv", style: "margin-bottom:.4em;overflow-wrap:anywhere" });
+  const err = el("pre", { style: "color:var(--busy);display:none;white-space:pre-wrap;overflow-wrap:anywhere" }), list = el("div");
+  v.append(bar(q), bar(sel(SOURCES, P.src, (x) => { P.src = x; P.confirm = 0; paint(); }, "which projects"), sel(Object.fromEntries(Object.keys(SORTS).map((k) => [k, k])), P.sort, (x) => { P.sort = x; paint(); }, "sort by")), bar(rootBox, scan), bar(all, stop), status, notes, err, list);
+  P.ui = { list, status, notes, err, scan, all, stop };
+  paint();
+  if (!P.loaded && !P.busy) loadAll(false);
+}
 
 // ---------------------------------------------------------------- colours: from the dashboard's CSS variables, read again when the tab is shown
 let C = {}, dark = true;
@@ -568,5 +684,6 @@ function draw() {
 }
 const hit = (e) => { const r = cv.getBoundingClientRect(), x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height; return nodes.find((n) => Math.hypot(n.x - x, n.y - y) < 14); };
 
+if (typeof __test !== "undefined") __test.G = { P, parseTsv, projRows, visible, metrics, fmtBytes, ago, indexAll, loadAll }; // for widget.test.ts
 show(tab);
 })();

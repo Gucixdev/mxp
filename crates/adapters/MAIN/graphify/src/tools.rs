@@ -158,20 +158,28 @@ pub fn t_index(path: &str, force: bool) -> Result<String> {
     Ok(format!("{}: {}", root.display(), s.line()))
 }
 
+/// One row per indexed project: the root first (the widget opens it), the old columns where they were, the new ones after `name`.
+/// `symbols` are the nodes that are not files, `secrets` the places the scanner masked, `at` the epoch second of the last index,
+/// `bytes` the shard on disk (database, log and shared memory file).
 pub fn t_projects() -> Result<String> {
-    let mut s = String::from("root\tfiles\tnodes\tedges\tindexed\tn\tname\n");
+    let mut s = String::from("root\tfiles\tnodes\tedges\tindexed\tn\tname\tsymbols\tsecrets\tat\tbytes\tcommit\n");
     for (i, p) in store::projects().into_iter().enumerate() {
         let c = store::open_ro(&p.db)?;
-        let at: i64 = c.query_row("SELECT v FROM meta WHERE k='indexed_at'", [], |r| r.get::<_, String>(0)).ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let meta = |k: &str| c.query_row("SELECT v FROM meta WHERE k=?1", [k], |r| r.get::<_, String>(0)).ok();
+        let at: i64 = meta("indexed_at").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let bytes: u64 = ["", "-wal", "-shm"].iter().filter_map(|x| std::fs::metadata(format!("{}{x}", p.db.display())).ok()).map(|m| m.len()).sum();
         s += &format!(
-            "{}\t{}\t{}\t{}\t{}s ago\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}s ago\t{}\t{}\t{}\t{}\t{at}\t{bytes}\t{}\n",
             p.root.display(),
             one::<i64>(&c, "SELECT count(*) FROM files"),
             one::<i64>(&c, "SELECT count(*) FROM nodes"),
             one::<i64>(&c, "SELECT count(*) FROM edges"),
             index::now() - at,
             i + 1,
-            p.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+            p.root.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+            one::<i64>(&c, "SELECT count(*) FROM nodes WHERE kind<>'file'"),
+            one::<i64>(&c, "SELECT count(*) FROM secrets"),
+            meta("commit").unwrap_or_default().chars().take(12).collect::<String>()
         );
     }
     Ok(s)

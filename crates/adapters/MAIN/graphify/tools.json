@@ -37,7 +37,7 @@
             ]
           },
           "q": {
-            "description": "Name or part of a name. A file path or file:line also works.",
+            "description": "Name or part of one; a path or file:line works too.",
             "type": "string"
           }
         },
@@ -117,7 +117,7 @@
             "type": "string"
           },
           "to": {
-            "description": "Second end: returns the shortest chain from target to it.",
+            "description": "Other end: the chain.",
             "type": [
               "string",
               "null"
@@ -137,7 +137,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "focus": {
-            "description": "flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint (flow analyses), maybe (low confidence too), #id (trace).",
+            "description": "flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint, maybe (low confidence), #id (trace).",
             "type": [
               "string",
               "null"
@@ -171,10 +171,17 @@
     },
     {
       "name": "projects",
-      "description": "List indexed projects, or index a folder (others index on first use).",
+      "description": "List projects, or index a folder; remove= drops one.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
+          "action": {
+            "description": "discover (path = root) or index (path, size cap).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "force": {
             "description": "Reparse everything.",
             "type": [
@@ -183,7 +190,13 @@
             ]
           },
           "path": {
-            "description": "Folder to index. Omit to list indexed projects.",
+            "description": "Folder; none lists projects.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "remove": {
             "type": [
               "string",
               "null"

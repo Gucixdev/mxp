@@ -24,9 +24,9 @@ Rust) and your own rules from `.graphify/rules.toml`.
 | `map` | project views: `overview`, `arch`, `flow`, `report`, `god`, `surprising`, `questions`, `env`, `diagram`, `secrets`, `check` |
 | `sql` | one read-only `SELECT`; empty `q` prints the schema |
 | `history` | commits that touched a target, the target at an older commit, or what changed between two |
-| `projects` | list indexed projects with a number and a name (any tool's `project` takes the number, the name or a path), `path` indexes a folder (others index on first use), `remove` takes one off the list: its index moves to `removed/` in the data folder, nothing is deleted |
+| `projects` | list indexed projects with a number and a name (any tool's `project` takes the number, the name or a path), `path` indexes a folder (others index on first use), `remove` takes one off the list: its index moves to `removed/` in the data folder, nothing is deleted; `action=discover` lists the git repositories under the configured roots that have no graph (`path` replaces the roots, `force` walks again), `action=index path=...` indexes one of them unless it is over the size cap (see Projects page) |
 
-The tool list the model has to read is 3965 bytes (a test caps it at 4000). Values of secrets are masked in every
+The tool list the model has to read is 3997 bytes (a test caps it at 4000). Values of secrets are masked in every
 tool. The first call of a project indexes it; later calls only reparse files that changed. Files without an extension
 whose first line is a `#!` line (sh, bash, python, node, ruby, perl, lua) are indexed as well.
 
@@ -626,14 +626,54 @@ shellcheck, clippy and clang-tidy for what they check.
   on a project that was indexed before does not wait: it reads the index as it is. On a project that was never indexed
   it waits 25 s and then answers "is being indexed by another call and is not ready yet". Before this, the second
   caller failed with "database is locked" within a second (3 of 4 parallel `graphify index` runs on this repository).
-- **From a shell.** `graphify index|sql|overview|find|outline|trace|read|path|diagram|projects|schema|check ...`.
+- **From a shell.** `graphify index|sql|overview|find|outline|trace|read|path|diagram|projects|schema|check ...`; `graphify projects discover [folder] [--force]` and `graphify projects index FOLDER` are the two actions.
 - **Build and test.** `cargo test -p graphify`. Every built-in syntax rule has one fixture that must fire and one that
   must stay quiet (`check::tests`); `every_language_has_a_case` fails when a language has no test case.
+
+## Projects page: what the server does
+
+`projects action=discover` walks the roots and lists the git repositories (a `.git` folder or file) that have no graph.
+It reads directory entries and file times only, never a file; it does not enter a repository, follow a link, enter a
+hidden folder or one of `node_modules`, `target`, `target-*`, `vendor`, `build`, `out` and the ignore list; an unreadable
+folder is skipped; a walk stops after 300000 folders or 30 s and says so. Output: a header `path name state touched`, one
+row per repository, then one `#` line with the roots, depth, counts, folders walked and `fresh` or `cached N s old`. The
+walk is cached for 10 minutes in `discover-*.json` in the data folder (one file per set of roots); the indexed state is
+checked on every call, so a repository you just indexed leaves the list without a new walk.
+
+Roots, in this order: `roots` in `~/.config/graphify/projects.toml`; `$MXP_GRAPH_ROOTS` (a colon list); the common parent
+of the indexed projects when it is at least two folders deep; `~/dev`; the home folder. The file takes `roots`, `depth`
+(default 6), `ignore` (names, a trailing `*` is a prefix), `cap_files` (default 20000) and `cap_mb` (default 300); a file
+that does not parse is ignored. Set `roots` once for the folders you really use.
+
+`projects action=index path=FOLDER` measures the source files an index would read (the same walk and filters as the
+index) and refuses before parsing when there are more than `cap_files` or more than `cap_mb` MiB of them, with both
+numbers in the message; a refused folder leaves no shard. `projects path=FOLDER` without an action is unchanged and has no cap.
+
+`projects` rows keep their first seven columns (root first) and add `symbols secrets at bytes commit`: the nodes that are
+not files, masked secret places, the epoch second of the last index, the shard size with its log files, and the commit the
+index was built from. The `secrets` column stands where the roadmap asked for check findings: `check` runs the rule set
+over the whole project and is not cheap enough to run for every row of a list, so it is not in the list.
+
+Not built: remote projects (GitHub or GitLab through gitforge). `forge.forge` has no action that lists an owner's
+repositories (`info|tree|log|contributors|issues|issue|prs|pr|ci|job|releases` only), a widget's `own.call` reaches only
+this server's tools, and graphify has no gateway client, so the `forge.grab` of a tree into a cache folder has to be
+called by something that reaches both servers (a codemode snippet) and the grabbed folder then indexed with
+`projects action=index`. The cache cap and the remote state in the list wait for that.
 
 ## Dashboard widget
 
 `widget.js` is the graphify tab of the MXP dashboard. Open it at `#w-graphify/PROJECT|graph` (a folder path or an
-indexed name). Tabs: `graph`, `overview`, `architecture`, `flow`, `search`, `sql`, `diagram`.
+indexed name). Tabs: `projects`, `graph`, `overview`, `architecture`, `flow`, `search`, `sql`, `diagram`. With no
+project in the link (`#w-graphify`, or `#w-graphify/projects|WORDS` to start with a search) the widget opens `projects`.
+
+- **projects.** Every project in one list: the indexed ones with files, symbols, edges, masked secrets, size on
+  disk, age of the index and commit, and the git repositories on disk that have no graph yet. Each project is a card
+  (a table of eight columns does not fit 360 px); search words must all match the name or the path, a select filters
+  indexed, not indexed or remote, another sorts by state, name, last indexed, last changed, files or size. `open` shows
+  the graph, `index` parses one repository, `index all (N)` asks twice, then indexes the repositories in the view one at
+  a time, at most 60 per run, with a `stop` button; a refused or failed one keeps its message on its card and the run
+  goes on. `scan` walks again; the folder box next to it replaces the configured roots for one scan. Counted:
+  11 widget tests (`deno test --no-check --allow-all widget.test.ts`).
 
 - **graph.** A force-directed canvas, no library and no network. Files are nodes (size = links, colour = module),
   links are calls, imports and references. Drag a node, wheel to zoom, drag the background to pan. Hover shows a

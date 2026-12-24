@@ -94,6 +94,12 @@ fn list(root: &Path) -> Vec<(String, PathBuf, Lang, i64, u64)> {
     v
 }
 
+/// How many source files and how many bytes of them an index of `root` would read; nothing is opened but extensionless files (shebang).
+pub fn measure(root: &Path) -> (usize, u64) {
+    let v = list(root);
+    (v.len(), v.iter().map(|x| x.4).sum())
+}
+
 fn shebang(p: &Path) -> Option<Lang> {
     use std::io::Read;
     let mut buf = [0u8; 128];

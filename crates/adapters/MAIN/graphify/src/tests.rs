@@ -317,3 +317,34 @@ fn a_removed_project_leaves_the_list_and_its_index_is_kept() {
     assert!(store::projects().iter().any(|p| p.root == root), "adding it again works");
     assert!(crate::tools::t_remove("no-such-project-zz").is_err());
 }
+
+#[test]
+fn projects_rows_keep_the_root_first_and_add_counts_after_the_old_columns() {
+    let d = demo();
+    let out = crate::tools::t_projects().unwrap();
+    let head: Vec<&str> = out.lines().next().unwrap().split('\t').collect();
+    assert_eq!(head[..7], ["root", "files", "nodes", "edges", "indexed", "n", "name"], "the old columns keep their place");
+    assert_eq!(head[7..], ["symbols", "secrets", "at", "bytes", "commit"]);
+    let row: Vec<String> = out.lines().skip(1).map(|l| l.split('\t').map(String::from).collect::<Vec<_>>()).find(|r| r[0] == d.to_string_lossy()).expect("the demo project is listed");
+    assert_eq!(row.len(), 12, "{row:?}");
+    let n = |i: usize| row[i].parse::<i64>().unwrap_or_else(|_| panic!("column {i} is not a number: {row:?}"));
+    assert!(n(1) > 5 && n(3) > 0, "files and edges: {row:?}");
+    assert!(n(7) > 0 && n(7) <= n(2), "symbols are the nodes that are not files: {row:?}");
+    assert!(n(9) > 1_700_000_000, "`at` is the epoch second of the last index: {row:?}");
+    assert!(n(10) > 4096, "bytes is the shard on disk: {row:?}");
+    assert_eq!(n(8), 0, "the demo has no secrets");
+}
+
+#[test]
+fn projects_action_picks_discover_or_a_guarded_index_and_rejects_the_rest() {
+    let t = scratch().join("act-root");
+    std::fs::create_dir_all(t.join("r1/.git")).unwrap();
+    let out = crate::api::projects(t.to_str(), Some(true), None, Some("discover")).unwrap();
+    assert!(out.contains("\tr1\tnew\t"), "{out}");
+    let e = crate::api::projects(None, None, None, Some("bogus")).unwrap_err().to_string();
+    assert!(e.contains("discover") && e.contains("index"), "{e}");
+    let e = crate::api::projects(None, None, None, Some("index")).unwrap_err().to_string();
+    assert!(e.contains("path"), "{e}");
+    // remove wins over action, as before
+    assert!(crate::api::projects(None, None, Some("no-such-project"), Some("discover")).is_err());
+}
