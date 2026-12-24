@@ -65,3 +65,4 @@ about = "git, GitHub and GitLab: repo, blame, find, forge (stats, tree, log, iss
 tier = "trusted"
 idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/gitlab/tools.json"
+widget = "/path/to/mxp/crates/adapters/gitlab/widget.js"

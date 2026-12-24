@@ -98,4 +98,4 @@ dry runs, the backups and the checks, not a new git.
 | P2 | rebase plans, bisect, stash, undo from backup refs, conflict resolve | done in tree 2026-12-24 (also reset, cherry-pick, revert; throwaway repos only; `squash` and `edit` rebase actions not exercised by tests) |
 | P2 | CI runs and logs, issue and PR writes with confirm | done in tree 2026-12-24 (fake HTTP servers; one real anonymous GitHub `ci` read; GitLab pipelines not read for real) |
 | P3 | `run` in isolation and `scan` | planned (agent phase 3 if budget) |
-| P3 | dashboard widget on the JSON views | later, after P1 |
+| P3 | dashboard widget on the JSON views | done in tree 2026-12-24: `crates/adapters/gitlab/widget.js`, read only (see the README of the adapter); the audit tail needs a `repo audit` view that does not exist yet |

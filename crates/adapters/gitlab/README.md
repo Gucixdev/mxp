@@ -74,6 +74,23 @@ Every tool takes `action`. Nothing here assumes a terminal: no prompt, no editor
 | `change` | commit, stage, unstage, amend, fixup, branch, push, pr, issue, comment, undo, reset, rebase, resolve, bisect, stash, cherry-pick, revert | The only writer. Plan first, `confirm=true` to do it. `push` runs the publish gate (below). `stage` and `unstage` move one hunk (`id` from `repo hunks`) into or out of the index with `git apply --cached`; the file on disk is not touched. `amend` rewrites the last commit only while it is on no remote branch; `fixup id=<commit>` makes a `fixup!` commit. The P2 actions are described under "Rewrites, backups and undo" below. |
 | `grab` | file, dir, asset | Fetch one file, a folder or the whole repo, or a release asset, without cloning. |
 
+### Dashboard widget
+
+`widget.js` is the tab of this server in the dashboard: one file, 445 lines, 32.7 KB, no framework and no network (the
+dashboard runs it in a sandboxed frame with no storage and no token). It is read only. It shows the status of a
+repository (branch, ahead and behind, the operation in progress, counts), the log as a list or as the graph, branches with
+ahead and behind against the base, compare and stashes, the changed files with their patches, the push gate (a `change
+push` without `confirm`, which writes one dry-run line to the audit), the tail of the audit, and the CI runs of a ref
+with the log of the failing job. Everything git sends is shown as text, never as markup. Buttons, inputs and rows are
+44 px high, nothing needs a hover, and it fits 360 px. Writes stay with agents and `confirm=true`.
+
+Turn it on with `widget = "/path/to/mxp/crates/adapters/gitlab/widget.js"` in the `[[server]]` entry (the example
+config has the line). It needs a build that has `as=json` on the views; an older binary answers text and the widget
+says to rebuild. Open `#w-gitforge/<absolute path>` to start on a repository. Tests:
+`deno test --no-config --no-check --allow-read=. crates/adapters/gitlab/widget.test.ts` (8 tests, a fake DOM that refuses
+`innerHTML`). The Audit tab calls `repo action=audit as=json`, which this server does not have yet: until it does the tab
+says so.
+
 `forge` and `grab` take `repo`: `owner/name` (GitHub), `gitlab:group/project`, `host/group/project` or a URL. Without it
 they read the remotes of `path` (`origin` first). Numbers may be sent as numbers or as text.
 
