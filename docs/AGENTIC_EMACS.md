@@ -261,3 +261,18 @@ snippet files; whether the user's own Emacs is running; the real size of `tools/
 `markdown-command` looked for); the profile opened in a graphical window; a second client using the daemon at once.
 In the probe, `git commit` with the user's global git config tried to GPG-sign and gpg said it created a keybox (inside the sandbox; whether that reached the real
 `~/.gnupg` is NOT CHECKED, I did not list or read that folder); all probe repositories now use `GIT_CONFIG_GLOBAL=/dev/null`.
+
+## 10. Evil as the edit language (added 2026-12-24 after the user's wish)
+
+The user asked for evil mode and any mode the profile needs, so that the model can describe an edit as a short key string instead of sending whole files or long diffs (fewer context tokens, less boilerplate).
+
+Measured on this machine (Emacs 31.1, probe profile, 3 runs):
+
+- `evil` 20261116.845 (needs `goto-chg`, installed with it) installs from MELPA in about 8 s. Licence: GPL by header (a separate process, like the other 18 packages; the pinned commit goes in the package table).
+- In `--batch`, `execute-kbd-macro` runs normal-mode keys and ex commands. Input `foo bar baz / line two / line three`, keys `w ciw XX <esc> j 0 dd`, then `:%s/line/LINE/g RET` gave `foo XX baz / LINE three` and the message `Replaced 1 occurrence`. Wall time 187 to 366 ms per call (first run 366 ms, then 187 and 200 ms).
+- Org mode is built in (ox-md, ox-html were found in section 1); no extra org package is needed for the planned `doc` tool. Extra org packages: NOT wanted until a job needs one.
+
+Design consequence: the `edit` tool takes `keys` (an evil key string, at most 2,000 bytes) next to the plain `replace` form. It runs in the same sandbox as every other tool, on one file, with `undo-redo` on, and answers with the unified diff (cap 4 KB) and the new line count. Nothing outside the named file is writable. Hostile cases for the test list: a key string that opens a shell command (`:!`, `:r !`), `:w otherfile`, `:e` of a path outside the cwd, `M-x` through `<f10>` or `C-x` chords, an infinite macro (`100000@q`), a 5 MB file. Each must be refused or time out at 5 s, and the file must stay unchanged on refusal.
+
+NOT CHECKED: `evil-collection`, text objects of other packages, how keys behave in a buffer with a major mode that rebinds `RET`, tree-sitter structural edits, and whether the refusal list above can be enforced by a key allow-list instead of a block list (the allow-list is the safer default).
+
