@@ -1,5 +1,5 @@
-// Tests of widget.js without a browser: the history view and the tools list (own tools and adapters with their switches),
-// rendered against a fake DOM and canned answers of the codemode server.
+// Tests of widget.js without a browser: the history view and the connectors list (adapters and own tools with their switches and
+// key fields), rendered against a fake DOM and canned answers of the codemode server.
 // Run: deno test --no-config crates/adapters/MAIN/codemode/widget.test.ts
 // The fake DOM throws on innerHTML, outerHTML, insertAdjacentHTML and srcdoc, so a widget that used them would fail here.
 
@@ -37,11 +37,16 @@ const PAGE1 = JSON.stringify({ entries: [entry({ cmd: CMD1, cwd: "/w/" + HOSTILE
 const PAGE2 = JSON.stringify({ entries: [entry({ cmd: "echo older" })], page: 2, limit: 25, next_page: null, q: "" });
 const OWN = "context7\tts\tlibrary docs  [net: context7.com]  #docs\nmyjob\tbash\tnightly job " + HOSTILE + "\n";
 // the shape of `adapters action=list as=json` (src/main.rs adapter_list): info rows plus tags, then core, off and last_use
-const row = (id: string, o: Record<string, unknown> = {}) => ({ id, about: "about " + id, kind: "http", hosts: ["api.example.com"], keys: ["KEY_" + id.toUpperCase()], keyed: true, key_set: true, enabled: true, state: "ready", writes: [], uses: [], ...o });
-const ADAPTERS = (off: string[]) => JSON.stringify({
+const row = (id: string, o: Record<string, unknown> = {}) => {
+  const r = { id, about: "about " + id, kind: "http", hosts: ["api.example.com"], keys: ["KEY_" + id.toUpperCase()], keyed: true, key_set: true, enabled: true, state: "ready", writes: [], uses: [], ...o } as Record<string, any>;
+  return { key_state: Object.fromEntries(r.keys.map((k: string) => [k, r.key_set ? "host" : "no"])), ...r };
+};
+// `here`: key names typed in the dashboard (the server keeps them in its key file; the page only learns that they are set)
+const ADAPTERS = (off: string[], here: string[] = []) => JSON.stringify({
+  key_file: "/state/keys/keys.env",
   adapters: [
     row("brave", { enabled: !off.includes("brave"), keyed: !off.includes("brave"), state: off.includes("brave") ? "switched off" : "ready", about: "web search " + HOSTILE }),
-    row("notion", { key_set: false, keyed: false, state: "no key", writes: ["create"], keys: ["NOTION_TOKEN"] }),
+    row("notion", here.includes("NOTION_TOKEN") ? { keys: ["NOTION_TOKEN"], key_state: { NOTION_TOKEN: "here" }, writes: ["create"] } : { key_set: false, keyed: false, state: "no key", writes: ["create"], keys: ["NOTION_TOKEN"] }),
     row("ddg", { hosts: [], keys: [] }),
     row("websearch", { uses: ["brave", "ddg"], keys: [] }),
   ],
@@ -52,7 +57,7 @@ function mount(arg: string, handler: (c: Call) => string | Error, clip?: { write
   const calls: Call[] = [];
   const root = makeEl("div");
   const doc = {
-    createElement: (t: string) => { const e = makeEl(t); if (t === "canvas") (e as unknown as Record<string, unknown>).getContext = () => ({ fillStyle: "#888" }); return e; },
+    createElement: (t: string) => { const e = makeEl(t); if (t === "canvas") (e as unknown as Record<string, unknown>).getContext = () => ({ fillStyle: "#888" }); if (t === "input") (e as unknown as Record<string, unknown>).value = ""; return e; },
     createElementNS: (_n: string, t: string) => Object.assign(makeEl(t), { setAttribute() {} }),
     documentElement: {}, createRange: () => ({ selectNodeContents() {} }), execCommand: () => false,
   };
@@ -145,8 +150,8 @@ Deno.test("history: search goes to the server after a pause, pages go older and 
   assertStringIncludes(none.root.textContent, "no bash command has run through codemode yet");
 });
 
-Deno.test("tools: own tools and adapters in one list, with state, keys by name only and last use", async () => {
-  const m = mount("tools", (c) => (c.tool === "tool" ? OWN : c.tool === "adapters" ? ADAPTERS([]) : new Error("unexpected " + c.tool)));
+Deno.test("connectors: own tools and adapters in one list, with state, keys by name only and last use", async () => {
+  const m = mount("connectors", (c) => (c.tool === "tool" ? OWN : c.tool === "adapters" ? ADAPTERS([]) : new Error("unexpected " + c.tool)));
   await tick();
   const cards = m.root.all().filter((e) => e.dataset.type);
   assertEquals(cards.map((e) => e.dataset.type + ":" + e.dataset.id), ["tool:context7", "tool:myjob", "adapter:brave", "adapter:notion", "adapter:ddg", "adapter:websearch"]);
@@ -166,9 +171,9 @@ Deno.test("tools: own tools and adapters in one list, with state, keys by name o
   assertEquals(m.calls.find((c) => c.tool === "adapters")!.args.as, "json");
 });
 
-Deno.test("tools: a switch writes through the same call path, an off row is greyed, and the filters work", async () => {
+Deno.test("connectors: a switch writes through the same call path, an off row is greyed, and the filters work", async () => {
   let off: string[] = [];
-  const m = mount("tools", (c) => {
+  const m = mount("connectors", (c) => {
     if (c.tool === "tool" && c.args.action === "set") { off = c.args.enabled ? off.filter((x) => x !== "tool:" + c.args.name) : [...off, "tool:" + c.args.name]; return "ok"; }
     if (c.tool === "adapters" && c.args.action === "set") { off = c.args.enabled ? off.filter((x) => x !== c.args.id) : [...off, String(c.args.id)]; return "ok"; }
     return c.tool === "tool" ? OWN : ADAPTERS(off);
@@ -205,14 +210,14 @@ Deno.test("tools: a switch writes through the same call path, an off row is grey
   assertPhone(m.root);
 });
 
-Deno.test("tools: core has a switch that cannot be pressed; an old build still lists the own tools", async () => {
+Deno.test("connectors: core has a switch that cannot be pressed; an old build still lists the own tools", async () => {
   const withCore = JSON.parse(ADAPTERS([])); withCore.adapters.push(row("core", { keys: [], hosts: [] }));
-  const m = mount("tools", (c) => (c.tool === "tool" ? OWN : JSON.stringify(withCore)));
+  const m = mount("connectors", (c) => (c.tool === "tool" ? OWN : JSON.stringify(withCore)));
   await tick();
   const b = m.root.all().find((e) => e.dataset.id === "core")!.all().find((e) => e.tag === "button")! as unknown as { disabled: boolean; onclick: unknown; textContent: string };
   assertEquals([b.disabled, b.onclick, b.textContent], [true, null, "always on"]);
   // a codemode build from before the switches: the adapters call fails, the own tools are still there
-  const old = mount("tools", (c) => (c.tool === "tool" ? OWN : new Error("unknown tool adapters")));
+  const old = mount("connectors", (c) => (c.tool === "tool" ? OWN : new Error("unknown tool adapters")));
   await tick();
   assertStringIncludes(old.root.textContent, "adapters are not listed: unknown tool adapters");
   assertEquals(cardIds(old), ["context7", "myjob"]);
@@ -220,10 +225,120 @@ Deno.test("tools: core has a switch that cannot be pressed; an old build still l
   click(old.root.all().find((e) => e.dataset.id === "context7")!); await tick();
   assertEquals(old.calls.filter((c) => c.args.action === "get" || c.args.action === "history").map((c) => c.args.name), ["context7", "context7"]);
   // a write that fails is shown
-  const bad = mount("tools", (c) => (c.tool === "adapters" && c.args.action === "set" ? new Error("write refused") : c.tool === "tool" ? OWN : ADAPTERS([])));
+  const bad = mount("connectors", (c) => (c.tool === "adapters" && c.args.action === "set" ? new Error("write refused") : c.tool === "tool" ? OWN : ADAPTERS([])));
   await tick();
   click(bad.root.all().find((e) => e.dataset.id === "ddg")!.all().find((e) => e.tag === "button")!); await tick();
   assertStringIncludes(bad.root.textContent, "write refused");
-  const empty = mount("tools", (c) => (c.tool === "tool" ? "no own tools" : JSON.stringify({ adapters: [], core: [], off: [], last_use: {} }))); await tick();
+  const empty = mount("connectors", (c) => (c.tool === "tool" ? "no own tools" : JSON.stringify({ adapters: [], core: [], off: [], last_use: {} }))); await tick();
   assertStringIncludes(empty.root.textContent, "no own tools and no adapters yet");
+});
+
+// ---- connectors: the tab is called connectors (tools still opens it), and keys are typed into it ----
+// a token built at run time, so that no secret-shaped literal is in the source
+const TOKEN = ["glpat-", "x7Q2", "k9Zp", "A1b2C3d4"].join("");
+// every string an element holds anywhere (text, value, title, placeholder, class, style, data-*): where a typed key must not be
+function everything(root: El): string {
+  const o: string[] = [];
+  for (const e of root.all()) {
+    o.push(e.textContent);
+    for (const [k, v] of Object.entries(e)) if (typeof v === "string") o.push(k + "=" + v);
+    o.push(String((e.style as unknown as { cssText?: string }).cssText ?? ""), ...Object.values(e.dataset));
+  }
+  return o.join("\n");
+}
+const field = (m: { root: El }, key: string) => m.root.all().find((e) => e.tag === "input" && (e as unknown as { placeholder?: string }).placeholder === "paste the value of " + key)! as unknown as El & { value: string; type: string; autocomplete: string; onkeydown: (e: unknown) => void };
+const btnIn = (e: El, text: string) => e.all().find((x) => x.tag === "button" && x.textContent === text)!;
+const cardOf = (m: { root: El }, id: string) => m.root.all().find((e) => e.dataset.id === id)!;
+
+Deno.test("connectors: the tab is named connectors, tools is the old name of the same view, and no markup or fixed width", async () => {
+  const handler = (c: Call) => (c.tool === "tool" ? OWN : ADAPTERS([]));
+  const m = mount("connectors", handler);
+  await tick();
+  const nav = m.root.all().find((e) => e.tag === "div" && (e as unknown as { id?: string }).id === "nav")!;
+  assertEquals(nav.children.map((b) => b.textContent), ["usage", "snippets", "history", "connectors"]);
+  assertStringIncludes(m.root.textContent, "Connectors: the services your scripts reach as adapters.NAME");
+  assertEquals(cardIds(m).length, 6);
+  const old = mount("tools|notion", handler);                       // #w-codemode/tools|notion: the old link
+  await tick();
+  assertEquals(cardIds(old), ["notion"]);
+  const q = old.root.all().find((e) => e.tag === "input")! as unknown as { value: string };
+  assertEquals(q.value, "notion");
+  assertStringIncludes(old.root.textContent, "Connectors: the services");
+  assertNoMarkupElements(m.root); assertPhone(m.root);
+  // the key note names the file, says it is never shown again and who wins
+  assertStringIncludes(m.root.textContent, "/state/keys/keys.env, a file only you can read (mode 0600");
+  assertStringIncludes(m.root.textContent, "never shown again");
+  assertStringIncludes(m.root.textContent, "An environment variable or ~/.secrets with the same name wins");
+});
+
+Deno.test("connectors: a key field per key name, a password field, write only: sent once as `secret`, emptied, shown nowhere", async () => {
+  let here: string[] = [];
+  const m = mount("connectors", (c) => {
+    if (c.tool === "adapters" && c.args.action === "key") { here = [...here, String(c.args.name)]; return `${c.args.name}: stored in the key file of this host (mode 0600, only you can read it); notion use it from the next run`; }
+    return c.tool === "tool" ? OWN : ADAPTERS([], here);
+  });
+  await tick();
+  // fields only for adapters with keys; an own tool and a keyless adapter have none
+  assertEquals(m.root.all().filter((e) => e.tag === "input" && (e as unknown as { type: string }).type === "password").length, 2);   // brave and notion; ddg and websearch have no keys
+  const f = field(m, "NOTION_TOKEN");
+  assertEquals([f.type, f.autocomplete], ["password", "off"]);
+  assert(!cardOf(m, "ddg").all().some((e) => e.tag === "input") && !cardOf(m, "myjob").all().some((e) => e.tag === "input"), "no field on a keyless adapter or an own tool");
+  assertStringIncludes(cardOf(m, "notion").textContent, "not set");
+  assert(!f.value && !everything(m.root).includes("value=" + TOKEN), "a field starts empty");
+  // an empty field is not sent
+  click(btnIn(cardOf(m, "notion"), "save")); await tick();
+  assertEquals(m.calls.filter((c) => c.args.action === "key").length, 0);
+  assertStringIncludes(m.root.textContent, "type a value for NOTION_TOKEN first");
+  // type, save: one call carries the value, in `secret`, with the name
+  f.value = "  " + TOKEN + "  "; click(btnIn(cardOf(m, "notion"), "save")); await tick();
+  const keyCalls = m.calls.filter((c) => c.args.action === "key");
+  assertEquals(keyCalls, [{ tool: "adapters", args: { action: "key", name: "NOTION_TOKEN", secret: TOKEN } }]);   // trimmed
+  assertEquals(f.value, "");                                         // the field was emptied before the call
+  const carrying = m.calls.filter((c) => JSON.stringify(c).includes(TOKEN));
+  assert(carrying.length === 1, "only the key call holds the value");
+  assert(!everything(m.root).includes(TOKEN), "the value is on the page nowhere");
+  assert(!everything(m.root).includes("x7Q2"), "not even a part of it");
+  // the list was read again: the card says set here and offers clear
+  assertStringIncludes(cardOf(m, "notion").textContent, "set here");
+  assert(btnIn(cardOf(m, "notion"), "clear"), "clear appears for a key set here");
+  assertStringIncludes(m.root.textContent, "stored in the key file of this host");
+  assert(!btnIn(cardOf(m, "brave"), "clear"), "a key set on the host cannot be cleared here");
+  assertStringIncludes(cardOf(m, "brave").textContent, "set on the host");
+  // Enter in the field saves too
+  const second = ["second", "value", "9"].join("-");
+  const f2 = field(m, "KEY_BRAVE"); f2.value = second; f2.onkeydown({ key: "Enter" }); await tick();
+  assertEquals(m.calls.filter((c) => c.args.action === "key").at(-1)!.args, { action: "key", name: "KEY_BRAVE", secret: second });
+  // clear
+  click(btnIn(cardOf(m, "notion"), "clear")); await tick();
+  assertEquals(m.calls.filter((c) => c.args.action === "key_clear"), [{ tool: "adapters", args: { action: "key_clear", name: "NOTION_TOKEN" } }]);
+  assertNoMarkupElements(m.root); assertPhone(m.root);
+});
+
+Deno.test("connectors: an error that echoes the value is shown with the value cut out, and nothing is kept", async () => {
+  const m = mount("connectors", (c) => {
+    if (c.tool === "adapters" && c.args.action === "key") return new Error("refused: " + c.args.secret + " is not accepted");
+    return c.tool === "tool" ? OWN : ADAPTERS([]);
+  });
+  await tick();
+  const f = field(m, "NOTION_TOKEN"); f.value = TOKEN; click(btnIn(cardOf(m, "notion"), "save")); await tick();
+  assertStringIncludes(m.root.textContent, "refused: *** is not accepted");
+  assert(!everything(m.root).includes(TOKEN) && f.value === "", "no trace of the value after a refused save");
+  // the page did not stop working: the list is still there
+  assertEquals(cardIds(m).length, 6);
+});
+
+Deno.test("connectors: a server from before the keys has no fields, and a key state without a name reads as not set", async () => {
+  const oldAd = JSON.parse(ADAPTERS([])); for (const a of oldAd.adapters) delete a.key_state; delete oldAd.key_file;
+  const m = mount("connectors", (c) => (c.tool === "tool" ? OWN : JSON.stringify(oldAd)));
+  await tick();
+  assertEquals(m.root.all().filter((e) => e.tag === "input" && (e as unknown as { type: string }).type === "password").length, 0);
+  assert(!m.root.textContent.includes("Keys typed here go to"), "no promise about a file the server does not have");
+  assertStringIncludes(cardOf(m, "notion").textContent, "keys: NOTION_TOKEN: not set");
+  // two keys in one card: a field each, and a state each
+  const two = JSON.parse(ADAPTERS([])); const g = two.adapters.find((a: { id: string }) => a.id === "notion"); g.keys = ["A_KEY", "B_KEY"]; g.key_state = { A_KEY: "here", B_KEY: "no" };
+  const t = mount("connectors", (c) => (c.tool === "tool" ? OWN : JSON.stringify(two)));
+  await tick();
+  assertEquals(cardOf(t, "notion").all().filter((e) => e.tag === "input").length, 2);
+  assertEquals(cardOf(t, "notion").all().filter((e) => e.dataset.keystate).map((e) => e.dataset.key + ":" + e.dataset.keystate), ["A_KEY:here", "B_KEY:no"]);
+  assertPhone(t.root);
 });

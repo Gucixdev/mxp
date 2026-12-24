@@ -106,6 +106,11 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
     if !net {
         c.arg("--unshare-net");
     }
+    c.arg("--bind").arg(cwd).arg(cwd).arg("--chdir").arg(cwd);
+    if let Some(b) = bridge {
+        c.arg("--bind").arg(b).arg(b).arg("--setenv").arg("MX_SOCK").arg(b.join("s"));
+    }
+    // The masks come after the binds of cwd and the bridge: a cwd above a masked folder ($HOME, the state dir) would uncover it again.
     let extra = std::env::var("MXP_MASK").unwrap_or_default();
     for m in MASK.iter().copied().chain(extra.split(':').filter(|s| !s.is_empty())) {
         let p = Path::new(&home).join(m);
@@ -115,9 +120,9 @@ fn sandbox(cwd: &Path, net: bool, bridge: Option<&Path>) -> Command {
             c.args(["--ro-bind", "/dev/null"]).arg(&p);
         }
     }
-    c.arg("--bind").arg(cwd).arg(cwd).arg("--chdir").arg(cwd);
-    if let Some(b) = bridge {
-        c.arg("--bind").arg(b).arg(b).arg("--setenv").arg("MX_SOCK").arg(b.join("s"));
+    // the keys typed in the dashboard (keys.rs): a folder of the state dir, which may be anywhere (MXP_STATE), so not in MASK.
+    if let Some(d) = crate::keys::mask_dir() {
+        c.arg("--tmpfs").arg(d);
     }
     let path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
     let path = with_toolbox(&path, &home, std::env::var("MXP_TOOLBOX").ok().as_deref());
@@ -218,7 +223,7 @@ fn early(msg: &str) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::with_toolbox;
+    use super::*;
 
     #[test]
     fn toolbox_is_added_last_once_and_only_when_it_exists() {
@@ -228,5 +233,36 @@ mod tests {
         assert_eq!(with_toolbox(&again, "/nope", Some(here)), again);
         assert_eq!(with_toolbox("/usr/bin", "/nope", Some("/no/such/dir")), "/usr/bin");
         assert_eq!(with_toolbox("/usr/bin", "/nope", None), "/usr/bin");
+    }
+
+    /// The keys folder is empty inside the sandbox, even when cwd is the state dir above it. Skipped where bwrap cannot start.
+    #[tokio::test]
+    async fn the_keys_folder_is_hidden_in_the_sandbox_even_from_a_cwd_above_it() {
+        let works = std::process::Command::new("bwrap").args(["--ro-bind", "/", "/", "true"]).status().is_ok_and(|s| s.success());
+        if !works {
+            eprintln!("skipped: bwrap cannot start here");
+            return;
+        }
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let state = std::env::temp_dir().join(format!("codemode-exec-keys-{}-{t}", std::process::id()));
+        std::fs::create_dir_all(&state).unwrap();
+        crate::switch::init(&state);
+        let state = crate::switch::dir().unwrap().to_path_buf();
+        crate::keys::init(&state).unwrap();
+        let value = ["glpat-", "ab12", "cd34", "ef56"].concat();
+        crate::keys::set_in(&state, &["SLACK_TOKEN".to_string()].into_iter().collect(), "SLACK_TOKEN", &value).unwrap();
+        assert!(crate::keys::mask_dir().is_some());
+        let spec = |cwd: &Path| Spec { lang: "bash".into(), code: format!("cat {k} | wc -c; ls {d} | wc -l; echo hi > {d}/new 2>/dev/null; ls {d} | wc -l", k = crate::keys::file(&state).display(), d = crate::keys::folder(&state).display()), args: Value::Null, timeout: Duration::from_secs(20), net: false, hosts: vec![], cwd: cwd.to_path_buf(), bridge: None, dts: None };
+        for cwd in [state.clone(), std::env::temp_dir()] {
+            let o = run(spec(&cwd)).await;
+            let lines: Vec<&str> = o.stdout.lines().map(str::trim).collect();
+            assert_eq!(lines, ["0", "0", "1"], "cwd {}: {}", cwd.display(), o.stdout);
+            assert!(!o.stdout.contains(&value) && !o.stderr.contains(&value));
+        }
+        // what a run wrote into the hidden folder went to a private tmpfs, not to the host
+        let on_host: Vec<String> = std::fs::read_dir(crate::keys::folder(&state)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(on_host, ["keys.env"]);
+        // the host still has it
+        assert_eq!(crate::keys::lookup("SLACK_TOKEN").as_deref(), Some(value.as_str()));
     }
 }

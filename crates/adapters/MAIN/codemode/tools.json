@@ -1,19 +1,19 @@
 {
   "tools": [
     {
-      "description": "Adapters (`adapters.NAME` in a run) with an on/off switch each: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines) and action set (id, enabled=true|false). A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use}; `state` is ready, no key (key missing) or switched off (by you).",
+      "description": "Connectors (the adapters, `adapters.NAME` in a run) with an on/off switch each and the keys they need: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines), set (id, enabled=true|false), keys (every key name an adapter reads and whether it is set: here, host or no; never a value), key (name, secret: store a key typed by the user in the key file of this host, `keys/keys.env` in the state dir, mode 0600; write only, never returned or logged; the environment and ~/.secrets win over it) and key_clear (name). Only names an adapter lists can be set. Prefer the connectors tab of the dashboard for typing a key: a model that passes a secret through a chat has it in the transcript. A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use, key_file}; `state` is ready, no key (key missing) or switched off (by you).",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "action": {
-            "description": "list (default) | set",
+            "description": "list (default) | set | keys | key | key_clear",
             "type": [
               "string",
               "null"
             ]
           },
           "as": {
-            "description": "For list: `json` gives {adapters, core, off}; default is text.",
+            "description": "For list and keys: `json` gives {adapters, core, off}; default is text.",
             "type": [
               "string",
               "null"
@@ -32,6 +32,16 @@
               "string",
               "null"
             ]
+          },
+          "name": {
+            "description": "For key and key_clear: the key name, as an adapter lists it (SLACK_TOKEN).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "description": "For key: the value to store; write only, never shown again. (The name has `secret` in it so that the gateway audit and the bash history hide it.)"
           }
         },
         "type": "object"

@@ -1,9 +1,12 @@
 // codemode widget: what ran (heatmap, top commands, timeline), the saved snippets with their three scores, every bash command
-// ever run (history), and one list of own tools and adapters, each with an on/off switch.
+// ever run (history), and the connectors: one list of adapters (services) and own tools, each with an on/off switch and, for an adapter
+// that needs keys, a field per key name.
 // Runs in the dashboard's sandboxed frame with `root` and `own`; own.call() reaches only this server's tools, no network, no libraries.
 // A switch is a write (`adapters action=set`, `tool action=set`): it goes through own.call, so it carries the same page token as every other call.
+// A key is typed in a password field and sent once (`adapters action=key`, argument `secret`: that name makes the gateway audit and the bash history
+// hide it); the field is emptied before the call, the widget keeps the value nowhere else and the card only ever says set or not set.
 // Open a view with #w-codemode/usage, #w-codemode/snippets or #w-codemode/snippets|NAME, #w-codemode/history or #w-codemode/history|SEARCH,
-// #w-codemode/tools or #w-codemode/tools|SEARCH (own.arg).
+// #w-codemode/connectors or #w-codemode/connectors|SEARCH (own.arg); the old name #w-codemode/tools opens the same view.
 // Gotcha: the tools answer in text for a model, so every view parses lines (formats live in src/db.rs `stats`, `list_snippets`, `score`);
 // a heatmap cell is one block character (8 levels), not a count, so the grid shows the level and the row total is exact.
 const V = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -17,12 +20,12 @@ const call = async (tool, args) => { const r = await own.call(tool, args); if (r
 const navEl = h("div", { id: "nav", style: "display:flex;flex-wrap:wrap;gap:.4em;margin-bottom:.8em;align-items:center" }), viewEl = h("div", { id: "view" });
 root.append(navEl, viewEl);
 const $ = (s) => (s === "#nav" ? navEl : viewEl);
-const VIEWS = { usage: "what ran: when, which commands, how long, what failed", snippets: "saved snippets with their scores; rate them with the stars", history: "every bash command ever run through codemode, whole, newest first", tools: "own tools and adapters in one list, each with an on/off switch; a switched-off one is not in the next runs" };
-const [arg0, arg1] = (own.arg || "").split("|");
-let view = VIEWS[arg0] ? arg0 : "usage", days = 30, heatOf = "", pick = arg1 || "", sortBy = "score", query = "", hq = arg0 === "history" ? arg1 || "" : "", hpage = 1, tq = arg0 === "tools" ? arg1 || "" : "";
+const VIEWS = { usage: "what ran: when, which commands, how long, what failed", snippets: "saved snippets with their scores; rate them with the stars", history: "every bash command ever run through codemode, whole, newest first", connectors: "adapters (services such as Slack, Notion, Gmail) and own tools in one list: an on/off switch each, and fields for the keys an adapter needs" };
+const [arg00, arg1] = (own.arg || "").split("|"), arg0 = arg00 === "tools" ? "connectors" : arg00;   // `tools` is the old name of the tab
+let view = VIEWS[arg0] ? arg0 : "usage", days = 30, heatOf = "", pick = arg1 || "", sortBy = "score", query = "", hq = arg0 === "history" ? arg1 || "" : "", hpage = 1, tq = arg0 === "connectors" ? arg1 || "" : "";
 
 for (const k in VIEWS) $("#nav").append(h("button", { className: "a", textContent: k, title: VIEWS[k], style: "min-height:44px;min-width:44px;padding:0 .9em", onclick: () => go(k) }));
-const go = (k, name) => { view = k; if (name !== undefined) pick = name; for (const b of $("#nav").children) b.style.opacity = b.textContent === k ? 1 : 0.55; const v = $("#view"); v.textContent = ""; ({ usage, snippets, history: histView, tools })[k](v); };
+const go = (k, name) => { view = k; if (name !== undefined) pick = name; for (const b of $("#nav").children) b.style.opacity = b.textContent === k ? 1 : 0.55; const v = $("#view"); v.textContent = ""; ({ usage, snippets, history: histView, connectors })[k](v); };
 own.on("show", () => go(view));
 
 const note = (t, bad) => h("div", { className: "kv", style: bad ? "color:var(--bad)" : "", textContent: t });
@@ -242,7 +245,7 @@ function histView(v) {
   load();
 }
 
-// ---- tools: own tools and adapters in one list, each with an on/off switch ----
+// ---- connectors: adapters and own tools in one list, each with an on/off switch; keys are typed here ----
 const ago = (ts) => (ts ? stamp(ts) : "not used yet");
 // Rows for the list: own tools (`tool action=list`, lines name TAB lang TAB about [net: ..] #tags) and adapters (`adapters action=list as=json`).
 function toolRows(ownText, ad) {
@@ -253,48 +256,79 @@ function toolRows(ownText, ad) {
   }
   for (const a of (ad && ad.adapters) || []) {
     const core = (ad.core || []).includes(a.id);
-    rows.push({ type: "adapter", id: a.id, lang: "ts", about: a.about || "", hosts: a.hosts || [], keys: a.keys || [], key_set: !!a.key_set, tags: [a.kind, a.writes && a.writes.length ? "writes: " + a.writes.join(", ") : "read only"].filter(Boolean), uses: a.uses || [], enabled: a.enabled !== false, state: a.state || (a.enabled === false ? "switched off" : "ready"), last: used[a.id] || null, core });
+    rows.push({ type: "adapter", id: a.id, lang: "ts", about: a.about || "", hosts: a.hosts || [], keys: a.keys || [], key_state: a.key_state || null, key_set: !!a.key_set, tags: [a.kind, a.writes && a.writes.length ? "writes: " + a.writes.join(", ") : "read only"].filter(Boolean), uses: a.uses || [], enabled: a.enabled !== false, state: a.state || (a.enabled === false ? "switched off" : "ready"), last: used[a.id] || null, core });
   }
   return rows;
 }
 const STATE_WORDS = { "switched off": "switched off by you", "no key": "no key", ready: "on" };
-function toolCard(r, byId, flip, open) {
+const KEY_WORDS = { here: "set here", host: "set on the host", no: "not set" };
+// One field per key name. The value is read and the field emptied before anything is sent; nothing else holds it. Shown only when the
+// server reports `key_state` (a build from before the keys has no `adapters action=key`).
+function keyBox(r, save, clear) {
+  const rows = r.keys.map((k) => {
+    const st = r.key_state[k] || "no";
+    const inp = h("input", { type: "password", autocomplete: "off", spellcheck: false, placeholder: "paste the value of " + k, title: st === "host" ? k + " is set by the environment or a key file of the host; a value typed here is used only when that is gone" : "Type or paste " + k + ": it is stored, never shown again", style: `margin:0;flex:1 1 150px;min-width:0;${TOUCH}` });
+    const go = () => { const v = inp.value.trim(); inp.value = ""; save(r, k, v); };
+    inp.onkeydown = (e) => { if (e && e.key === "Enter") go(); };
+    return h("div", { style: "margin:.5em 0" },
+      h("div", { style: "display:flex;flex-wrap:wrap;gap:.3em .6em;align-items:baseline" }, h("span", { className: "kv", style: "font-family:monospace;word-break:break-all", textContent: k }), h("span", { className: "pill", dataset: { key: k, keystate: st }, style: `color:var(${st === "no" ? "--busy" : "--ok"})`, textContent: KEY_WORDS[st] || st })),
+      h("div", { style: "display:flex;flex-wrap:wrap;gap:.4em;margin-top:.2em" }, inp,
+        h("button", { className: "a", textContent: "save", title: "Store the value typed in the field", style: TOUCH + ";padding:0 .9em", onclick: (e) => { e.stopPropagation(); go(); } }),
+        st === "here" ? h("button", { className: "a", textContent: "clear", title: "Remove the stored value of " + k, style: TOUCH + ";padding:0 .9em", onclick: (e) => { e.stopPropagation(); clear(r, k); } }) : null));
+  });
+  return h("details", { open: r.state === "no key", style: "margin-top:.4em" }, h("summary", { style: `${TOUCH};display:flex;align-items:center;cursor:pointer`, textContent: "keys: type or clear (" + r.keys.length + ")" }), ...rows);
+}
+function toolCard(r, byId, flip, open, keyAct) {
   const off = r.state === "switched off", nokey = r.state === "no key";
   const sw = h("button", { className: "a", textContent: r.core ? "always on" : r.enabled ? "on" : "off", role: "switch", "aria-checked": r.enabled ? "true" : "false", disabled: !!r.core, title: r.core ? r.id + " is part of every run and cannot be switched off" : r.enabled ? "Switch " + r.id + " off: it is not in the next runs" : "Switch " + r.id + " on", style: `${TOUCH};min-width:88px;padding:0 .9em;font-weight:bold;color:var(${r.enabled ? "--ok" : "--bad"})`, onclick: r.core ? null : (e) => { e.stopPropagation(); flip(r, !r.enabled); } });
   const needs = (r.uses || []).map((u) => u + (byId["adapter:" + u] && byId["adapter:" + u].enabled === false ? " (off)" : ""));
   const keyLine = r.type === "tool" ? null : r.keys.length ? `keys: ${r.keys.join(", ")}: ${r.key_set ? "set" : "not set"}` : "no key needed";
   return h("div", { className: "card" + (r.type === "tool" ? " tool" : ""), dataset: { type: r.type, id: r.id, state: r.state }, title: r.type === "tool" ? "Click to read the code and its history" : "", style: `min-width:0;opacity:${off ? 0.5 : 1};${off ? "filter:grayscale(1);" : ""}`, onclick: r.type === "tool" ? () => open(r.id) : null },
     h("div", { style: "display:flex;gap:.6em;align-items:center;justify-content:space-between" },
-      h("h4", { style: "margin:0;word-break:break-all;justify-content:flex-start;gap:.5em" }, h("span", { textContent: r.id }), h("span", { className: "pill", style: `color:var(${r.type === "tool" ? "--start" : "--dim"})`, textContent: r.type })), sw),
+      h("h4", { style: "margin:0;word-break:break-all;justify-content:flex-start;gap:.5em" }, h("span", { textContent: r.id }), h("span", { className: "pill", style: `color:var(${r.type === "tool" ? "--start" : "--dim"})`, textContent: r.type === "tool" ? "own tool" : r.type })), sw),
     h("div", { style: "margin:.3em 0", textContent: r.about || "(no description)" }),
     h("div", { style: "display:flex;flex-wrap:wrap;gap:.3em;margin-bottom:.2em" },
       h("span", { className: "pill", style: `color:var(${off ? "--bad" : nokey ? "--busy" : "--ok"})`, title: off ? "You switched it off here" : nokey ? "On, but the key it needs is not set on the host, so it cannot do its work" : "On", textContent: STATE_WORDS[r.state] || r.state }), ...r.tags.map((t) => h("span", { className: "pill", textContent: t }))),
     h("div", { className: "kv", textContent: r.hosts.length ? "network: " + r.hosts.join(", ") : "no network" }),
     keyLine ? h("div", { className: "kv", textContent: keyLine }) : null,
+    r.type === "adapter" && r.keys.length && r.key_state && keyAct ? keyBox(r, keyAct.save, keyAct.clear) : null,
     needs.length ? h("div", { className: "kv", textContent: "uses " + needs.join(", ") + (needs.some((x) => x.endsWith("(off)")) ? ": it runs without what is off" : "") }) : null,
     h("div", { className: "kv", textContent: "last run that named it: " + ago(r.last) }));
 }
-function tools(v) {
+function connectors(v) {
   const box = h("div"), det = h("div", { style: "margin-top:1em" }), msg = h("div");
   const q = h("input", { type: "search", placeholder: "search: name, about, tags, hosts, state", value: tq, style: `margin:0;flex:1;min-width:0;${TOUCH}` });
   const kind = h("select", { title: "Show only one kind", style: TOUCH }, ...[["all", "all"], ["tool", "own tools"], ["adapter", "adapters"], ["off", "switched off"], ["nokey", "no key"]].map(([k, l]) => h("option", { value: k, textContent: l })));
-  v.append(h("div", { className: "kv", style: "margin-bottom:.6em", textContent: "Own tools (tools.own.NAME, files in a git repo) and adapters (adapters.NAME) in one list. A switch is a persistent on/off: a switched-off adapter is not written into the next runs and says so when named, a switched-off own tool refuses to run. core and list stay on. Save an own tool with the `tool` tool, action save." }), h("div", { style: "display:flex;gap:.5em;margin-bottom:.4em;flex-wrap:wrap" }, q, kind), msg, box, det);
+  const intro = h("div", { className: "kv", style: "margin-bottom:.6em", textContent: "Connectors: the services your scripts reach as adapters.NAME (Slack, Notion, Gmail, DeepWiki, Context7, CodeRabbit, ...) and your own tools (tools.own.NAME, files in a git repo), in one list. A switch is a persistent on/off: a switched-off adapter is not written into the next runs and says so when named, a switched-off own tool refuses to run. core and list stay on. Save an own tool with the `tool` tool, action save." });
+  const keyNote = h("div", { className: "kv", style: "margin-bottom:.6em" });
+  v.append(intro, keyNote, h("div", { style: "display:flex;gap:.5em;margin-bottom:.4em;flex-wrap:wrap" }, q, kind), msg, box, det);
   let rows = [];
   const draw = () => {
     box.textContent = ""; const words = q.value.toLowerCase().split(/\s+/).filter(Boolean), k = kind.value || "all";
     const byId = Object.fromEntries(rows.map((r) => [r.type + ":" + r.id, r]));
-    const shown = rows.filter((r) => (k === "all" || k === r.type || (k === "off" && r.state === "switched off") || (k === "nokey" && r.state === "no key")) && words.every((w) => [r.id, r.type, r.about, r.tags.join(" "), r.hosts.join(" "), r.state].join(" ").toLowerCase().includes(w)));
+    const shown = rows.filter((r) => (k === "all" || k === r.type || (k === "off" && r.state === "switched off") || (k === "nokey" && r.state === "no key")) && words.every((w) => [r.id, r.type, r.about, r.tags.join(" "), r.hosts.join(" "), r.keys.join(" "), r.state].join(" ").toLowerCase().includes(w)));
     const nOff = rows.filter((r) => r.state === "switched off").length, nKey = rows.filter((r) => r.state === "no key").length;
     box.append(h("div", { className: "kv", style: "margin-bottom:.5em", textContent: `${shown.length} of ${rows.length} shown; ${rows.length - nOff} on, ${nOff} switched off by you, ${nKey} on but without a key` }));
     if (!shown.length) { box.append(note(rows.length ? "nothing matches" : "no own tools and no adapters yet. Example: tool action=save name=hello lang=ts code=\"// mxp-tool: {\\\"about\\\":\\\"says hi\\\"}\\nconsole.log('hi')\"")); return; }
     const grid = h("div", { style: "display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:.6em" });
-    for (const r of shown) grid.append(toolCard(r, byId, flip, detail));
+    for (const r of shown) grid.append(toolCard(r, byId, flip, detail, keyAct));
     box.append(grid);
   };
   const load = () => Promise.all([call("tool", { action: "list" }), call("adapters", { action: "list", as: "json" }).then((t) => JSON.parse(t), (e) => ({ error: e.message }))]).then(([own, ad]) => {
     msg.textContent = ""; if (ad.error || !ad.adapters) msg.append(note("adapters are not listed: " + (ad.error || "unexpected answer") + " (restart the codemode server if this build is older)", 1));
+    keyNote.textContent = ad.key_file ? "Keys typed here go to " + ad.key_file + ", a file only you can read (mode 0600, outside any repo). They are never shown again: a card says only set or not set. An environment variable or ~/.secrets with the same name wins over a typed key. An adapter that has no key turns on at the next run after you save it." : "";
     rows = toolRows(own, ad.error ? null : ad); draw();
   }).catch((e) => { box.textContent = ""; box.append(note(e.message, 1)); });
+  // A key goes out once, in the `secret` argument. Whatever comes back is shown with the value cut out, in case a layer in between echoes it.
+  const keyMsg = (t, secret, bad) => { msg.textContent = ""; msg.append(note(secret ? String(t).split(secret).join("***") : String(t), bad)); };
+  const keyAct = {
+    save: (r, name, secret) => {
+      msg.textContent = "";
+      if (!secret) { keyMsg("type a value for " + name + " first", "", 1); return; }
+      call("adapters", { action: "key", name, secret }).then((t) => load().then(() => keyMsg(t, secret)), (e) => keyMsg(e.message, secret, 1));
+    },
+    clear: (r, name) => { msg.textContent = ""; call("adapters", { action: "key_clear", name }).then((t) => load().then(() => keyMsg(t, "")), (e) => keyMsg(e.message, "", 1)); },
+  };
   const flip = (r, enabled) => { msg.textContent = ""; (r.type === "tool" ? call("tool", { action: "set", name: r.id, enabled }) : call("adapters", { action: "set", id: r.id, enabled })).then(load, (e) => { msg.textContent = ""; msg.append(note(e.message, 1)); }); };
   let tm; q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { tq = q.value.trim(); draw(); }, 200); };
   kind.onchange = draw;
@@ -307,5 +341,5 @@ function tools(v) {
   }
 }
 
-if (typeof __test !== "undefined") __test.CM = { go, parseHistory, stamp, histRow, toolRows, toolCard, copyText, short };
+if (typeof __test !== "undefined") __test.CM = { go, parseHistory, stamp, histRow, toolRows, toolCard, keyBox, copyText, short };
 go(view);

@@ -1,7 +1,8 @@
 //! codemode: run bash or TypeScript for the model in a sandbox, keep snippets, count what is used.
 //!
-//! Tools: `run`, `types`, `snippet`, `tool`, `stats` (also the history of bash commands) and `adapters` (the on/off switches).
-//! Everything is local: one SQLite file, `history.jsonl` and `adapters-off.json` in the state dir.
+//! Tools: `run`, `types`, `snippet`, `tool`, `stats` (also the history of bash commands) and `adapters` (the connectors tab of the
+//! dashboard: on/off switches and the keys typed in it). Everything is local: one SQLite file, `history.jsonl`, `adapters-off.json`
+//! and `keys/keys.env` in the state dir.
 
 mod adapters;
 mod bridge;
@@ -9,6 +10,7 @@ mod db;
 mod dts;
 mod exec;
 mod history;
+mod keys;
 mod omni;
 mod store;
 mod switch;
@@ -113,13 +115,17 @@ struct StatsArgs {
 
 #[derive(Deserialize, JsonSchema)]
 struct AdaptersArgs {
-    /// list (default) | set
+    /// list (default) | set | keys | key | key_clear
     action: Option<String>,
     /// For set: the adapter id (see list).
     id: Option<String>,
     /// For set: true switches the adapter on, false off.
     enabled: Option<bool>,
-    /// For list: `json` gives {adapters, core, off}; default is text.
+    /// For key and key_clear: the key name, as an adapter lists it (SLACK_TOKEN).
+    name: Option<String>,
+    /// For key: the value to store; write only, never shown again. (The name has `secret` in it so that the gateway audit and the bash history hide it.)
+    secret: Option<Value>,
+    /// For list and keys: `json` gives {adapters, core, off}; default is text.
     #[serde(rename = "as")]
     format: Option<String>,
 }
@@ -318,7 +324,7 @@ impl Codemode {
         }
     }
 
-    #[tool(description = "Adapters (`adapters.NAME` in a run) with an on/off switch each: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines) and action set (id, enabled=true|false). A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use}; `state` is ready, no key (key missing) or switched off (by you).")]
+    #[tool(description = "Connectors (the adapters, `adapters.NAME` in a run) with an on/off switch each and the keys they need: action list (default; id, about, tags, enabled, whether its key is set; as=json for machines), set (id, enabled=true|false), keys (every key name an adapter reads and whether it is set: here, host or no; never a value), key (name, secret: store a key typed by the user in the key file of this host, `keys/keys.env` in the state dir, mode 0600; write only, never returned or logged; the environment and ~/.secrets win over it) and key_clear (name). Only names an adapter lists can be set. Prefer the connectors tab of the dashboard for typing a key: a model that passes a secret through a chat has it in the transcript. A switched-off adapter is not written into the next runs, `adapters.NAME` says it is switched off, `adapters.list()` shows it as not enabled and its HTTP calls are refused. `core` and `list` are part of every run and cannot be switched off. The state is kept in adapters-off.json of the state dir; own tools are switched the same way with the `tool` tool, action set (their keys appear as tool:NAME in `off` of the json). as=json gives {adapters, core, off, last_use, key_file}; `state` is ready, no key (key missing) or switched off (by you).")]
     async fn adapters(&self, Parameters(a): Parameters<AdaptersArgs>) -> CallToolResult {
         let known: Vec<&str> = adapters::all().iter().map(|x| x.id).collect();
         match a.action.as_deref().unwrap_or("list") {
@@ -330,9 +336,72 @@ impl Codemode {
                 },
                 _ => fail("set needs id and enabled (true or false)".into()),
             },
-            x => fail(format!("unknown action {x:?}: list or set")),
+            "keys" => text(key_list(a.format.as_deref() == Some("json"))),
+            "key" => match (a.name.as_deref(), &a.secret) {
+                (Some(n), Some(Value::String(v))) => match key_store(n, v) {
+                    Ok(t) => text(t),
+                    Err(e) => fail(e),
+                },
+                (Some(_), Some(_)) => fail("secret must be a string".into()),
+                _ => fail("key needs name and secret".into()),
+            },
+            "key_clear" => match a.name.as_deref() {
+                Some(n) => match key_remove(n) {
+                    Ok(t) => text(t),
+                    Err(e) => fail(e),
+                },
+                None => fail("key_clear needs name".into()),
+            },
+            x => fail(format!("unknown action {x:?}: list, set, keys, key or key_clear")),
         }
     }
+}
+
+/// The adapters whose manifest reads the variable `name`.
+fn needed_by(name: &str) -> Vec<&'static str> {
+    adapters::all().iter().filter(|a| adapters::key_names(&a.manifest).iter().any(|k| k == name)).map(|a| a.id).collect()
+}
+
+/// Is `name` set by the environment or a key file of the host, not by the dashboard's file? (the merged lookup says yes and the file has none)
+fn host_sets(name: &str) -> bool {
+    (omni::cfg().key)(name).is_some() && !keys::here(name)
+}
+
+/// The action `key`. The answer holds the name and the adapters that read it, never the value.
+fn key_store(name: &str, value: &str) -> Result<String, String> {
+    let shadow = host_sets(name);
+    keys::set(name, value)?;
+    let who = needed_by(name).join(", ");
+    Ok(format!(
+        "{name}: stored in the key file of this host (mode 0600, only you can read it); {who} use it from the next run{}",
+        if shadow { "; the environment or a key file of the host also sets it and wins over this one" } else { "" }
+    ))
+}
+
+/// The action `key_clear`.
+fn key_remove(name: &str) -> Result<String, String> {
+    let was = keys::clear(name)?;
+    let left = (omni::cfg().key)(name).is_some();
+    Ok(format!("{name}: {}{}", if was { "removed from the key file" } else { "was not in the key file" }, if left { "; the environment or a key file of the host still sets it" } else { "" }))
+}
+
+/// The action `keys`: every settable name with where it is set (names and states, no values).
+fn key_list(json_out: bool) -> String {
+    let cfg = omni::cfg();
+    let rows: Vec<Value> = keys::allowed().into_iter().map(|n| json!({"name": n, "state": keys::state_of(&n, (cfg.key)(&n).is_some()), "adapters": needed_by(&n)})).collect();
+    if json_out {
+        return json!({"keys": rows, "key_file": switch::dir().map(|d| keys::file(d).to_string_lossy().into_owned())}).to_string();
+    }
+    let word = |s: &str| match s {
+        "here" => "set here",
+        "host" => "set on the host",
+        _ => "not set",
+    };
+    let mut o = String::new();
+    for r in &rows {
+        o += &format!("{:<24} {:<16} {}\n", r["name"].as_str().unwrap_or(""), word(r["state"].as_str().unwrap_or("")), r["adapters"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default());
+    }
+    o + "here = typed in the dashboard (keys/keys.env in the state dir); host = environment or ~/.secrets, which win over it"
 }
 
 /// The listing of the `adapters` tool: the host's own view of every adapter, with the switch.
@@ -355,7 +424,7 @@ fn adapter_list(json_out: bool) -> String {
         })
         .collect();
     if json_out {
-        return json!({"adapters": rows, "core": switch::CORE, "off": switch::off(), "last_use": switch::last_use()}).to_string();
+        return json!({"adapters": rows, "core": switch::CORE, "off": switch::off(), "last_use": switch::last_use(), "key_file": switch::dir().map(|d| keys::file(d).to_string_lossy().into_owned())}).to_string();
     }
     let mut s = String::new();
     for r in &rows {
@@ -379,6 +448,9 @@ async fn main() -> anyhow::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let db = Arc::new(db::Db::open(&dir.join("codemode.db"))?);
     switch::init(&dir);
+    if let Err(e) = keys::init(&dir) {
+        eprintln!("codemode: key file: {e}");
+    }
     let hist = Arc::new(history::History::new(&dir));
     // runs from before the history file: copied once, read only (the old table keeps 60 characters, the gateway's audit 90)
     let n = hist.import(&db.old_bash_runs(), &dir.join("audit.jsonl"));

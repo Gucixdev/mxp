@@ -24,6 +24,11 @@ pub fn init(dir: &Path) {
     let _ = DIR.set(dir.to_path_buf());
 }
 
+/// The state dir of this process (None before `init`, as in unit tests).
+pub fn dir() -> Option<&'static Path> {
+    DIR.get().map(PathBuf::as_path)
+}
+
 fn file(dir: &Path) -> PathBuf {
     dir.join("adapters-off.json")
 }

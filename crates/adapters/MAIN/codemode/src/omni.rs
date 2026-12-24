@@ -2,7 +2,7 @@
 //! and `adapters/` (services; the registry and the manifests are in `adapters.rs`).
 //!
 //! The sandbox asks over the bridge (`omni.http`, `omni.providers`, `omni.adapters`); this side holds the provider table, reads the keys
-//! (environment, then `~/.secrets`, then `~/.config/openapi/keys.env`; a file others can read is refused), puts them
+//! (environment, then `~/.secrets`, then `~/.config/openapi/keys.env`, then the key file of the dashboard, `keys.rs`; a file others can read is refused), puts them
 //! in the request and calls `curl` with the request on stdin, so a key is in no argument list. Every answer is scrubbed
 //! of the keys and tokens of its provider before it goes back.
 
@@ -84,14 +84,16 @@ impl Cfg {
         };
         Cfg {
             fake: std::env::var("OMNIAPI_FAKE").ok().filter(|s| !s.is_empty()),
-            key: Box::new(move |k| {
-                if let Some(v) = std::env::var(k).ok().filter(|v| !v.is_empty()) {
-                    return Some(v);
-                }
-                files.iter().find_map(|f| load_keyfile(f).ok().and_then(|m| m.get(k).cloned()))
-            }),
+            key: Box::new(move |k| find_key(&|n| std::env::var(n).ok(), &files, k)),
         }
     }
+}
+
+/// Where a key comes from, in this order: the environment, the key files (`~/.secrets`, then `~/.config/openapi/keys.env`, or the one
+/// named by `OMNIAPI_KEYS`), then what was typed in the dashboard (`keys.rs`). The first with a value wins, so a key the user already has
+/// stays; a typed one is used only when the others have none.
+pub(crate) fn find_key(env: &dyn Fn(&str) -> Option<String>, files: &[PathBuf], k: &str) -> Option<String> {
+    env(k).filter(|v| !v.is_empty()).or_else(|| files.iter().find_map(|f| load_keyfile(f).ok().and_then(|m| m.get(k).cloned()))).or_else(|| crate::keys::lookup(k))
 }
 
 /// `KEY=VALUE` lines (`export` and quotes allowed). A missing file is empty; one that group or others can access is refused.

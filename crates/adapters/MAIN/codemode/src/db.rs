@@ -290,7 +290,8 @@ impl Db {
         let mut c = self.c.lock().unwrap();
         let Ok(tx) = c.transaction() else { return };
         let t = now();
-        let first: String = code.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
+        // masked first: the table is read by `stats` and by the import of old runs, and a pasted token must not be in it
+        let first: String = crate::history::mask(code).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect();
         let _ = tx.execute("INSERT INTO runs(ts,lang,snippet,ms,exit,ok,bytes,first) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)", params![t, lang, snippet, ms as i64, exit, ok as i64, bytes as i64, first]);
         let id = tx.last_insert_rowid();
         if lang == "bash" {
@@ -394,6 +395,15 @@ mod tests {
         assert_eq!(command_words("/usr/bin/env python3 x.py"), ["env"]);
         assert_eq!(command_words("echo 'a | b'"), ["echo"]);
         assert_eq!(command_words("git status >/dev/null 2>&1; make &> log & echo done"), ["git", "make", "echo"]);
+    }
+
+    #[test]
+    fn the_first_line_kept_of_a_run_never_holds_a_secret() {
+        let d = Db::open(Path::new(":memory:")).unwrap();
+        let t = ["glpat-", "x7Q2", "k9Zp", "A1b2C3d4"].concat();
+        d.record_run("bash", &format!("export SLACK_TOKEN={t}; echo ok"), None, 1, Some(0), true, 0);
+        let first = d.old_bash_runs().remove(0).first;
+        assert!(!first.contains(&t) && first.contains("SLACK_TOKEN=***"), "{first}");
     }
 
     #[test]

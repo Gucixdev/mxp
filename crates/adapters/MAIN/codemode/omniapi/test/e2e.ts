@@ -27,9 +27,22 @@ const f = startFake({
   license: (h) => h.path === "/text/MIT.txt" ? { text: "MIT License\n\nCopyright (c) <year> <copyright holders>\n" } : { status: 404, text: "no" },
 });
 
+// A fake gateway REST API (what MXP_REST points at): the bridge posts `{tool, args}` to /v1/call. Only the old server name
+// `forge` exists, so `adapters.forge` has to fall back from `gitforge`. Never the live daemon.
+const gwLog: { tool: string; args: any; token: string | null }[] = [];
+const GW_TOKEN = KEY("gw");
+const gw = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen: () => {} }, async (req) => {
+  const b = await req.json();
+  gwLog.push({ tool: b.tool, args: b.args, token: req.headers.get("x-mxp-token") });
+  const say = (text: string) => Response.json({ content: [{ type: "text", text }] });
+  if (b.tool.startsWith("gitforge.")) return Response.json({ error: 'no server "gitforge"' }, { status: 404 });
+  if (b.tool === "forge.repo") return say(b.args.action === "status" ? "main -> origin/main, ahead 0 behind 0\nclean" : "c0ffee1 2026-12-24 Demo  feat: x");
+  if (b.tool === "forge.change") return say(b.args.confirm === true ? "committed deadbee wip" : "DRY RUN, nothing was changed.\ncommit on main: wip");
+  return Response.json({ error: `unknown tool ${b.tool}` }, { status: 404 });
+});
 const env: Record<string, string> = {
   PATH: Deno.env.get("PATH") ?? "", HOME: home, GOOGLE_ACCESS_TOKEN: GTOK, OMNIAPI_FAKE: f.url, GROQ_API_KEY: GROQ, SEARXNG_URL: "http://searx.example.test",
-  OMNIAPI_PROVIDERS: `${home}/none.json`, MXP_TOOLS_DIR: `${home}/tools`,
+  OMNIAPI_PROVIDERS: `${home}/none.json`, MXP_TOOLS_DIR: `${home}/tools`, MXP_REST: `127.0.0.1:${gw.addr.port}`, MXP_TOKEN: GW_TOKEN,
 };
 const child = new Deno.Command(bin, { env, clearEnv: true, stdin: "piped", stdout: "piped", stderr: "null" }).spawn();
 const w = child.stdin.getWriter(), enc = new TextEncoder();
@@ -122,7 +135,7 @@ await t("lazy loading: a script that names gmail gets the gmail folder and no ot
   const two = await run(`const d = new URL("./adapters/", import.meta.url); console.log("files:" + [...Deno.readDirSync(d)].map((e) => e.name).sort().join(",")); void adapters.hosting;`);
   ok(two.text.includes("digitalocean,hetzner,hosting,linode,list.ts,mod.ts,vultr"), two.text);
   const dyn = await run(`const n = "lic" + "ense"; const d = new URL("./adapters/", import.meta.url); console.log("count:" + [...Deno.readDirSync(d)].length); console.log(typeof adapters[n].ask);`);
-  ok(dyn.text.includes("count:32") && dyn.text.includes("function"), dyn.text);
+  ok(dyn.text.includes("count:33") && dyn.text.includes("function"), dyn.text);
 });
 
 await t("an adapter that does not exist, or is not named literally, is an error that says so", async () => {
@@ -132,7 +145,7 @@ await t("an adapter that does not exist, or is not named literally, is an error 
 
 await t("adapters.list(): every adapter, key names, a licence line, no key value", async () => {
   const r = await run(`const l = await adapters.list(); console.log(JSON.stringify({ n: l.length, g: l.find((x) => x.id === "gmail"), h: l.find((x) => x.id === "hetzner").keyed }));`);
-  ok(r.text.includes('"n":26') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
+  ok(r.text.includes('"n":27') && r.text.includes('"GOOGLE_ACCESS_TOKEN"') && r.text.includes('"licence":"MIT | https://developers.google.com'), r.text);
   ok(r.text.includes('"h":true'), "hetzner is keyed by the ~/.secrets file: " + r.text);
   ok(!r.text.includes(GTOK) && !r.text.includes(HCL), "no key value");
 });
@@ -281,6 +294,111 @@ await t("switches: an own tool that is off refuses to run (tools.own.NAME ends i
   ok(!(await call("tool", { action: "run", name: "omni_mail_search", args: { service: "gmail" } })).includes("switched off"));
   const used = JSON.parse(await Deno.readTextFile(`${stateDir}/last-use.json`));
   ok(used["tool:omni_mail_search"] > 0 && used.ddg > 0, JSON.stringify(used));
+});
+
+await t("forge: the connector calls the gateway server through the bridge (gitforge name first, then forge), a write is a plan until confirm: true, the row is in the list", async () => {
+  const cwd = Deno.realPathSync(work);
+  const r = await run(`console.log(await adapters.forge.status());
+    const p = await adapters.forge.change({ action: "commit", msg: "wip", files: ["a.txt"] }); console.log("plan:" + JSON.stringify([p.dry_run, p.plan.text.split("\\n")[0]]));
+    const d = await adapters.forge.change({ action: "commit", msg: "wip", files: ["a.txt"], confirm: true }); console.log("done:" + JSON.stringify(d));
+    console.log("direct:" + (await tools.forge.repo({ action: "log", path: Deno.cwd() })).split(" ")[0]);
+    try { await adapters.forge.view("change", { action: "commit" }); console.log("WENT-OUT"); } catch (e) { console.log("refused: " + e.message); }
+    const l = await adapters.list(); const row = l.find((x) => x.id === "forge"); console.log("row:" + JSON.stringify([row.kind, row.hosts, row.keys, row.keyed, row.writes, JSON.stringify(row).length, JSON.stringify(l).length]));
+    console.log("files:" + [...Deno.readDirSync(new URL("./adapters/", import.meta.url))].map((e) => e.name).sort().join(","));`);
+  ok(r.text.includes("main -> origin/main, ahead 0 behind 0\nclean"), r.text);
+  ok(r.text.includes('plan:[true,"DRY RUN, nothing was changed."]') && r.text.includes('done:{"text":"committed deadbee wip"}') && r.text.includes("direct:c0ffee1"), r.text);
+  ok(r.text.includes("refused: forge: change writes: use adapters.forge.change") && !r.text.includes("WENT-OUT"), r.text);
+  const row = JSON.parse(r.text.split("row:")[1].split("\n")[0]);
+  eq(row.slice(0, 5), ["dev", [], [], true, ["change"]]);
+  console.log(`      adapters.list(): forge row ${row[5]} bytes, whole list ${row[6]} bytes (27 adapters)`);
+  ok(row[5] < 650, "the forge row is under 650 bytes: " + row[5]);
+  ok(r.text.includes("files:core.ts,forge,list.ts,mod.ts,privacy.ts,svc.ts"), r.text);
+  const mine = gwLog.slice();
+  eq(mine.map((g) => g.tool), ["gitforge.repo", "forge.repo", "forge.change", "forge.change", "forge.repo"]);
+  eq(mine.map((g) => g.args.path), [cwd, cwd, cwd, cwd, cwd], "the run's folder is the default repository");
+  eq(mine.map((g) => g.args.confirm), [undefined, undefined, undefined, true, undefined], "confirm reaches the server only when the script said true");
+  ok(mine.every((g) => g.token === GW_TOKEN), "the bridge sent the gateway token");
+});
+await t("forge: switched off, adapters.forge is gone from the run but tools.forge still answers (the switch hides the connector, it is not a firewall)", async () => {
+  ok((await call("adapters", { action: "set", id: "forge", enabled: false })).includes("forge: off"));
+  const r = await run(`try { await adapters.forge.status(); console.log("RAN"); } catch (e) { console.log("err: " + e.message); }
+    console.log("direct:" + (await tools.forge.repo({ action: "status", path: Deno.cwd() })).split("\\n")[0]);
+    console.log(JSON.stringify((await adapters.list()).filter((x) => x.id === "forge").map((x) => [x.enabled, x.keyed])));`);
+  ok(r.text.includes("err: adapter forge is switched off in the dashboard") && !r.text.includes("RAN"), r.text);
+  ok(r.text.includes("direct:main -> origin/main") && r.text.includes("[[false,false]]"), r.text);
+  ok((await call("adapters", { action: "set", id: "forge", enabled: true })).includes("forge: on"));
+});
+
+// ---- connectors: keys typed in the dashboard (src/keys.rs). The value is built here at run time and must be in no file but the key file ----
+const everyFile = async (dir: string, out: Map<string, string> = new Map()): Promise<Map<string, string>> => {
+  for await (const e of Deno.readDir(dir)) {
+    const p = `${dir}/${e.name}`;
+    if (e.isDirectory) await everyFile(p, out);
+    else if (e.isFile) { try { out.set(p, await Deno.readTextFile(p)); } catch { /* binary or unreadable: not text a secret could hide in */ } }
+  }
+  return out;
+};
+await t("keys: a key typed in the dashboard is stored 0600 in the key folder, turns the adapter on at the next run, and is never shown or logged", async () => {
+  const tok = ["glpat-", "x7Q2", "k9Zp", "A1b2C3d4"].join("");
+  const row = async (id: string) => JSON.parse(await call("adapters", { action: "list", as: "json" })).adapters.find((a: any) => a.id === id);
+  eq([(await row("slack")).state, (await row("slack")).key_state], ["no key", { SLACK_TOKEN: "no" }]);
+  const said = await call("adapters", { action: "key", name: "SLACK_TOKEN", secret: tok });
+  ok(said.startsWith("SLACK_TOKEN: stored in the key file of this host (mode 0600, only you can read it); slack use it from the next run") && !said.includes(tok), said);
+  const keyFile = `${stateDir}/keys/keys.env`;
+  eq([(await Deno.stat(keyFile)).mode! & 0o777, (await Deno.stat(`${stateDir}/keys`)).mode! & 0o777], [0o600, 0o700]);
+  ok((await Deno.readTextFile(keyFile)).includes(tok), "the key file holds it");
+  eq([...Deno.readDirSync(`${stateDir}/keys`)].map((e) => e.name), ["keys.env"], "no temp file is left");
+  // on at the next run, no restart; the list says where it is set and never the value
+  const after = await row("slack");
+  eq([after.state, after.keyed, after.key_state], ["ready", true, { SLACK_TOKEN: "here" }]);
+  const list = await call("adapters", { action: "list", as: "json" }), names = await call("adapters", { action: "keys" }), namesJson = await call("adapters", { action: "keys", as: "json" });
+  ok(![list, names, namesJson].some((x) => x.includes(tok)), "no value in any listing");
+  ok(names.includes("SLACK_TOKEN") && names.includes("set here"), names);
+  const me = JSON.parse(namesJson).keys.find((k: any) => k.name === "SLACK_TOKEN");
+  eq([me.state, me.adapters], ["here", ["slack"]]);
+  ok(JSON.parse(namesJson).key_file === keyFile, namesJson);
+  // a run sees the adapter as keyed, and cannot read the key file or list its folder (the sandbox hides the folder)
+  const r = await run(`const l = await adapters.list(); console.log(JSON.stringify(l.filter((x) => x.id === "slack").map((x) => [x.enabled, x.keyed])));`);
+  ok(r.text.includes('[[true,true]]') && !r.text.includes(tok), r.text);
+  const peek = await run(`cat ${keyFile} 2>/dev/null | wc -c; ls -A ${stateDir}/keys 2>/dev/null | wc -l; head -c 200 ${stateDir}/adapters-off.json >/dev/null 2>&1; echo done`, { lang: "bash" });
+  ok(peek.text.includes("--- stdout\n0\n0\n") && !peek.text.includes(tok), "the sandbox sees an empty folder: " + peek.text);
+  // a command that carries the value is stored masked
+  await run(`echo '{"action":"key","name":"SLACK_TOKEN","secret":"${tok}"}' >/dev/null`, { lang: "bash" });
+  // the value is in no file the host wrote but the key file
+  const where = [...(await everyFile(home)).entries()].filter(([, text]) => text.includes(tok)).map(([path]) => path);
+  eq(where, [keyFile], "the value is in no other file");
+  ok(!JSON.stringify(gwLog).includes(tok), "never sent to the gateway");
+  // clear
+  const gone = await call("adapters", { action: "key_clear", name: "SLACK_TOKEN" });
+  ok(gone.startsWith("SLACK_TOKEN: removed from the key file") && !gone.includes(tok), gone);
+  eq([(await row("slack")).state, (await Deno.readTextFile(keyFile)).includes(tok)], ["no key", false]);
+  ok((await call("adapters", { action: "key_clear", name: "SLACK_TOKEN" })).includes("was not in the key file"));
+});
+await t("keys: only names from an adapter manifest can be set, a refusal never echoes the value, the environment and ~/.secrets win", async () => {
+  const tok = ["glpat-", "m3Rt", "q8Wz", "L0p9X5c7"].join("");
+  for (const bad of ["NOSUCH_KEY", "PATH", "LD_PRELOAD", "SLACK_TOKEN_PATH", "slack_token", "", "A".repeat(80), "SLACK TOKEN", "GROQ_API_KEY"]) {
+    const r = await call("adapters", { action: "key", name: bad, secret: tok });
+    ok(/is not a key name of any adapter|key needs name and secret/.test(r) && !r.includes(tok), `${JSON.stringify(bad)}: ${r}`);
+  }
+  for (const bad of [123, true, ["x"], { a: tok }, "", "   ", "two\nlines", 'quo"te', "x".repeat(5000)]) {
+    const r = await call("adapters", { action: "key", name: "SLACK_TOKEN", secret: bad });
+    ok(!r.includes(tok) && !r.startsWith("SLACK_TOKEN: stored") && !r.includes("x".repeat(100)), `${JSON.stringify(bad).slice(0, 40)}: ${r.slice(0, 200)}`);
+    ok(!(await Deno.readTextFile(`${stateDir}/keys/keys.env`)).includes("SLACK_TOKEN"), `stored: ${JSON.stringify(bad).slice(0, 40)}: ${r.slice(0, 200)}`);
+  }
+  ok((await call("adapters", { action: "key", name: "SLACK_TOKEN" })).includes("key needs name and secret"));
+  const kept = await Deno.readTextFile(`${stateDir}/keys/keys.env`);
+  ok(!kept.includes("SLACK_TOKEN"), "nothing refused was stored: " + kept.replace(/=.*/g, "=..."));
+  // HCLOUD_TOKEN is already in ~/.secrets: the typed one is stored, says so, and the host file still wins
+  const said = await call("adapters", { action: "key", name: "HCLOUD_TOKEN", secret: tok });
+  ok(said.includes("also sets it and wins over this one") && !said.includes(tok), said);
+  const j = JSON.parse(await call("adapters", { action: "keys", as: "json" }));
+  eq(j.keys.find((k: any) => k.name === "HCLOUD_TOKEN").state, "here", "a stored value is listed as here even when the host one wins, so that it can be cleared");
+  const h = await run(`console.log(JSON.stringify(await adapters.hetzner.servers()))`);
+  ok(h.text.includes('"name":"a"') && !h.text.includes(tok), h.text);
+  ok(!f.sent("hetzner").some((q: any) => (q.headers.get("authorization") ?? "").includes(tok)), "the key of ~/.secrets was sent, not the typed one");
+  ok((await call("adapters", { action: "key_clear", name: "HCLOUD_TOKEN" })).includes("still sets it"));
+  ok(!(await Deno.readTextFile(`${stateDir}/keys/keys.env`)).includes(tok));
+  eq([...(await everyFile(home)).entries()].filter(([, text]) => text.includes(tok)).map(([path]) => path), [], "cleared: in no file");
 });
 
 // cold start: one call per run, a fresh sandbox and a fresh deno each time

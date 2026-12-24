@@ -16,6 +16,16 @@ const a = await adapters.models.ask("what is a monad?");                        
 console.log(a.provider, a.model, a.text, a.tried, a.skipped);
 ```
 
+## Connectors tab and keys
+
+The dashboard tab `#w-codemode/connectors` (formerly `tools`, the old link still works) lists these adapters with the own
+tools: a switch per adapter, and for each key name in its manifest a password field with `save` and `clear`. A key typed there
+is stored in `keys/keys.env` in the state dir (folder 0700, file 0600, written atomically, outside every repo), is used
+only when the environment, `~/.secrets` and `~/.config/openapi/keys.env` have none, and is never shown again: the page
+learns only `set here`, `set on the host` or `not set`. An adapter that was `no key` is on at the next run. Only names listed
+under `auth` or `base_env` in some `adapter.json` can be set, so a new adapter's keys get a field with no other change.
+Details and limits: [../README.md](../README.md#keys).
+
 ## How it works
 
 - Loaded lazily. `src/adapters.rs` embeds every folder in the binary and writes into the run only the adapters whose id
@@ -24,8 +34,9 @@ console.log(a.provider, a.model, a.text, a.tried, a.skipped);
   at run time (`adapters[n]`) loads all of them; `check: true` also does, because the declarations import them all.
   A script that names no adapter gets no `adapters` global and no bridge.
 - Keys stay on the host. The adapter code runs in the sandbox and asks the bridge (`omni.http` with `adapter: "<id>"`).
-  `src/omni.rs` reads the key (environment, `~/.secrets`, `~/.config/openapi/keys.env`), adds it, calls `curl` with the
-  request on stdin and scrubs the key from the answer. The manifest lists key variable NAMES only.
+  `src/omni.rs` reads the key (environment, `~/.secrets`, `~/.config/openapi/keys.env`, then the key file the dashboard
+  writes), adds it, calls `curl` with the request on stdin and scrubs the key from the answer. The manifest lists key
+  variable NAMES only; those names are also the only ones the connectors tab can set.
 - The manifest is the allowlist. `hosts` lists every host the adapter may reach (the base, the OAuth token host, or
   `$VAR` for the address in an environment variable); a request to another host is refused on the host side, even
   when a script bypasses the library. `src/adapters.rs` checks the manifests on start and in a test (id equals folder,
@@ -70,13 +81,14 @@ bearer, header, query or basic key means the adapter works without it and the ho
 | `gsheets` | `info(id)`, `read(id, range)`, `append`, `update` (values are stored as typed text, never evaluated as formulas) | sheets.googleapis.com, oauth2.googleapis.com | the same GOOGLE_* | append, update | 4 |
 | `mscal` | `events({from, to})`, `search(query)`, `get(id)`, `create({subject, start, end, attendees})` (Graph invites the attendees when it creates the event; the plan says so) | graph.microsoft.com, login.microsoftonline.com | MS_ACCESS_TOKEN or MS_CLIENT_ID, MS_CLIENT_SECRET, MS_REFRESH_TOKEN | create | 5 |
 | `onedrive` | `list({path})`, `search(query)`, `get(id)`, `upload({path, text, replace})` | graph.microsoft.com, login.microsoftonline.com | the same MS_* | upload | 5 |
+| `forge` | the git forge server `gitforge` from a script: `status`, `log`, `diff`, `show`, `blame`, `find`, `remote` (GitHub and GitLab reads), `gate` (the push dry run), `view(tool, args)`, `change(args)`; the run's folder is the default repository; text capped at 8,000 bytes (`max` 500 to 100,000) | none of its own: the gateway server reads the repo and reaches github.com and gitlab.com | none (the server holds the git credentials) | change | 9 |
 
 The seven rows from `slack` down share `svc.ts` (capped answers with the `[cut: ...]` footer, error messages with the wait on a 429,
 the missing-key and refused-refresh messages, the `privacy.ts` check of everything that leaves). Reads answer as short tab-separated
 lines, not JSON. A search text, a message or a cell that looks like a secret, a local path or an e-mail address is refused; so an
 address cannot be searched for, and attendees are the one place an address may appear (checked for shape).
 
-`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 150 Deno tests in the folder (114 before the seven service adapters), plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
+`adapters/test/manifest.test.ts` adds 6 more tests over all manifests. 159 Deno tests in the folder (150 before `forge`, 114 before the seven service adapters), plus 1 live test of `context7` that runs only with `MXP_LIVE=1`.
 
 ### deepwiki: what it is and what was checked (2026-12-24)
 
@@ -158,6 +170,83 @@ address cannot be searched for, and attendees are the one place an address may a
 - `budget` shows per provider: ready or resting and why, today's calls and tokens, totals, the last rate-limit headers, the cap you set (`budget({limit: {groq: 100}})`), and for OpenRouter the credit (`/key`, then `/auth/key`).
 - Not covered: `image`, `video`, `speak`, `transcribe` (they stay in `omni.media`; their APIs are not all chat-shaped and several are paid), `status` (`stats` and `budget` cover it), Hugging Face, GitHub Models and Cohere (not read yet), and the Python `research` mode for providers that may train on the input.
 
+### forge: a connector that calls a gateway server (2026-12-24)
+
+- What it is: `gitforge` (crates/adapters/gitlab, the gateway server `gitforge`, still `forge` on a gateway that was not updated) stays its own adapter
+  with its own binary, widget and MCP tools. `adapters.forge` is its scriptable face inside a run, listed in `adapters.list()` with `kind: "dev"` and
+  an on/off switch like deepwiki or coderabbit. It is the first adapter that makes no HTTP call: it sends `{op: "call", tool: "gitforge.repo", args}` through
+  the same bridge that `tools.server.tool(args)` uses (`__mx`, set before any adapter loads), so `hosts` and `keys` are empty and the host's `omni.http`
+  is not involved. The server, not the sandbox, runs `git` and talks to github.com and gitlab.com, with the credentials it already has.
+- Why an adapter and not only `tools.forge.*`: `tools.forge.repo({action: "status", path})` and `mx forge.repo '{"action":"status","path":"/abs/repo"}'` already work (typed by `check: true`
+  too, seen on the live gateway), but they need `path` (the server does not know the run's folder: `not a git work tree: .`), they return whatever size the server returns, and a
+  connector list cannot show them. The adapter sends the run's folder, caps the text with the `[cut: ...]` footer, refuses writes in a view, and shows in the list.
+- Calls (all take `path` and `max`; `path` defaults to the run's folder, `max` to 8,000 bytes): `status()`, `log({n, file, ref})`, `diff({ref, file})`,
+  `show({ref, file})`, `blame({file, action, lines, ref})`, `find({q, action, ref, file})`, `remote({action, repo, id, q, ref, state, n, page})`, `gate()`,
+  `view(tool, args)` for any action of `repo`, `blame`, `find`, `forge`, and `change({action, ..., confirm})`.
+- Writes: only `change` writes. Without `confirm: true` (exactly `true`: `"true"`, `1` and `"yes"` do not count) it asks gitforge for its own dry run and returns
+  `{dry_run: true, plan: {action, provider, text}, note}`; `confirm` is not sent to the server at all. With `confirm: true` it is passed on and the answer is `{text}`.
+  `gate()` is `change` with `action: "push"` and never a confirm: it shows the publish check and what a push would send. `view("change", ...)` and `view("grab", ...)`
+  are refused (`grab` writes files into a folder; call `tools.<server>.grab` for it).
+- Server name: the adapter tries `gitforge`, then `forge` when the gateway answers `no server "gitforge"`, and remembers the one that answered for the rest of the run
+  (`configure({server: "forge"})` pins it). A missing server says `no gateway server gitforge or forge`.
+- Limits, said plainly: the switch removes `adapters.forge` from the next run; it does not close `tools.forge`, which any run can still call through the bridge
+  (the bridge has no allowlist of servers, only `codemode.run` and `codemode.tool` are denied). The adapter does not confine `path` to the run's folder: a script may
+  name another repository, as it already could with `tools.forge`. `confirm` protects against a model's mistake, not against a hostile script.
+- Checked on 2026-12-24: 9 Deno tests against a fake gateway (`globalThis.__mx`), 1 cargo test (files written, the list row), 2 e2e checks through the built binary,
+  the bridge and a fake gateway REST server that only knows the old name `forge` (the `gitforge` lookup fails, the fallback answers, the token header is sent, `confirm`
+  reaches the server only when the script said `true`, the list row is 569 bytes and the list of 27 adapters 14,651 bytes). A real read: the adapter code against the built
+  `gitforge` binary over stdio on a throwaway repository (2 commits, one local bare remote, no network): status, log, diff, blame, find, the push dry run and the commit plan.
+  Not checked: the live gateway with the new build (the running `forge` server is older), `confirm: true` on a real repository, `remote` against GitHub or GitLab.
+
+Scripts that use it (real answers from the throwaway repository above):
+
+```ts
+// morning: where am I, what is new, may it go out
+console.log(await adapters.forge.status());
+console.log(await adapters.forge.log({ n: 3 }));
+console.log(await adapters.forge.gate());
+```
+```
+main, no upstream
+changed 1: M calc.rs
+untracked 1: notes.txt
+30d8953 2026-12-24 Demo User  feat: add sub
+ba38274 2026-12-24 Demo User  feat: add calc
+DRY RUN, nothing was changed.
+push main to origin (../origin.git), 2 commits, branch is new on the remote
+  30d8953 feat: add sub
+  ba38274 feat: add calc
+publish-check not run (publish-check was not found on PATH); the remote is a folder on this machine
+never forced; credentials are the ones git already has
+To do it, call again with confirm=true.
+```
+```ts
+// when did this appear, who owns the file
+console.log(await adapters.forge.find({ q: "fn sub", action: "added" }));
+console.log(await adapters.forge.blame({ file: "calc.rs", action: "who" }));
+```
+```
+1 commits
+30d8953 2026-12-24 Demo User  feat: add sub
+2 commits, 1 authors
+Demo User  2 (100%)  last 2026-12-24
+```
+```ts
+// a write: the plan first, then the same call with confirm
+const p = await adapters.forge.change({ action: "commit", msg: "feat: add mul", files: ["calc.rs"] });
+console.log(p.dry_run, p.plan.text);
+if (!p.plan.text.includes("BLOCKED")) await adapters.forge.change({ action: "commit", msg: "feat: add mul", files: ["calc.rs"], confirm: true });
+```
+```
+true DRY RUN, nothing was changed.
+commit on main as Demo User <demo@example.com>: feat: add mul
+stage 1: calc.rs
+hooks do not run
+To do it, call again with confirm=true.
+```
+The `confirm: true` call of the last script was not run on the throwaway repository. In bash the same read is `mx forge.repo "{\"action\":\"log\",\"n\":3,\"path\":\"$PWD\"}"`
+(the server needs an absolute `path`; `.` fails with `not a git work tree`; the adapter fills it in).
+
 Web search backends and what they cost:
 
 | Backend | Cost | State |
@@ -176,8 +265,8 @@ characters and 50 words (Brave's own limit is 600 and 75), and the answer ends w
 |---|---|
 | `core.ts` | Shared transport: `Transport` (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `OmniError`, `plan()` for dry-runs; every adapter imports it. |
 | `web.ts` | Helpers of the web backends (query checks, tracking-parameter scrubbing, text decoding); written only when a search adapter is in the run. |
-| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`, `models`) is in the run. |
-| `svc.ts` | Shared by `slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive`: error mapping, answer cap, tab tables, key hints; written (with `privacy.ts`) only when one of them is in the run. |
+| `privacy.ts` | `leaks(text)`: names the kind of secret, local path or e-mail address a text looks like; written only when an adapter that sends free text out (`deepwiki`, `context7`, `models`) or one that shares `svc.ts` is in the run. |
+| `svc.ts` | Shared by `slack`, `gcal`, `gdrive`, `gdocs`, `gsheets`, `mscal`, `onedrive`, `forge` (only its cap and error helpers): error mapping, answer cap, tab tables, key hints; written (with `privacy.ts`) only when one of them is in the run. |
 | `list.ts` | `adapters.list()`: id, about, hosts, key names, `keyed`, `enabled`, writes, licence line of every adapter. `enabled` is the dashboard switch (`adapters action=set`); an adapter that is switched off reads as `keyed: false`. |
 | `mod.ts` | `export * as <id>` per adapter; the host filters its lines per run, so it is also the list that `src/adapters.rs` must match (a cargo test compares them). |
 | `<id>/adapter.ts` | The adapter code. |

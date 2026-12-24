@@ -36,7 +36,7 @@ type-check the code against the gateway's declarations before running it.
 | `snippet` | Save, list, search, get, rate and score reusable code. Scores: `user` and `model` (1-5) and `code` (0-100, from runs, success rate and recency). |
 | `tool` | Your own reusable tools: one `.ts` or `.sh` file each, in a git repo of their own. See below. |
 | `stats` | A heatmap of runs by weekday and hour, and top lists of snippets, commands and the slowest runs. `view=history` gives every bash command ever run, whole, newest first (`q` substring or `/regex/`, `limit`, `page`, `as=json`). |
-| `adapters` | The adapters with an on/off switch each: `action=list` (id, about, tags, state `ready`, `no key` or `switched off`, `as=json`) and `action=set` (`id`, `enabled`). Own tools are switched with `tool action=set`. |
+| `adapters` | The connectors (the adapters) with an on/off switch each: `action=list` (id, about, tags, state `ready`, `no key` or `switched off`, per key `here`, `host` or `no`, `as=json`) and `action=set` (`id`, `enabled`). Keys: `action=keys` (every settable name and where it is set, no values), `action=key` (`name`, `secret`) and `action=key_clear` (`name`). Own tools are switched with `tool action=set`. |
 
 ## Your own tools
 
@@ -78,18 +78,20 @@ are never pushed. The commit author comes from `MXP_GIT_NAME` and `MXP_GIT_EMAIL
   shows `enabled: false` and `keyed: false` (so `websearch` and `hosting` skip it), and the host refuses its HTTP
   calls even when another adapter imports it. An own tool that is off refuses to run with the same words. `core` and
   `list` are part of every run and have no switch. A broken file counts as "all on".
+- Keys typed in the dashboard (the connectors tab, or `adapters action=key`): see [Keys](#keys) below.
 - Source: `main.rs` the MCP tools, `exec.rs` sandbox launch, `bridge.rs` the socket back to the gateway, `dts.rs`
   the TypeScript declarations, `db.rs` snippets and scores, `store.rs` own tools, `omni.rs` the keys and HTTP calls of
   omniapi and the adapters (bridge ops `omni.http`, `omni.providers`, `omni.adapters`), `adapters.rs` the registry,
   manifest checks and lazy file selection of the adapters, `history.rs` the bash history (store, search, masking,
-  import of old runs), `switch.rs` the switches and last-use times. `cargo test -p codemode` runs 39 tests;
-  `deno test --no-config --allow-read widget.test.ts` runs 6 widget tests against a fake DOM.
+  import of old runs), `switch.rs` the switches and last-use times, `keys.rs` the key file. `cargo test -p codemode` runs 50 tests;
+  `deno test --no-config --allow-read widget.test.ts` runs 10 widget tests against a fake DOM;
+  `deno run --allow-all omniapi/test/e2e.ts BINARY` runs 25 end-to-end checks (needs a plain shell: bubblewrap does not nest).
 
 ## omniapi
 
 A script that mentions `omni` gets the TypeScript library in `omniapi/` (LLM providers with failover, media, generic
 REST services) as a global: `await omni.llm.ask({prompt: "ping"})`. The keys stay on the host: `src/omni.rs` reads them
-(environment, `~/.secrets`, `~/.config/openapi/keys.env`; both files are masked inside the sandbox), adds them to the
+(environment, `~/.secrets`, `~/.config/openapi/keys.env`, then the key file of the dashboard; all of them are masked inside the sandbox), adds them to the
 request and calls `curl`. One call through `codemode.run` took 39 ms (median of 7, local fake server) against 3,549 ms
 for the Python server. See [omniapi/README.md](omniapi/README.md).
 
@@ -97,16 +99,49 @@ for the Python server. See [omniapi/README.md](omniapi/README.md).
 
 A script that mentions `adapters` gets the adapter library in `adapters/`, one folder per service, loaded only for the
 adapters the script names: `adapters.gmail`, `outlook`, `obsidian`, `notion`, `hetzner`, `digitalocean`, `vultr`,
-`linode`, `hosting`, `coderabbit`, `jev`, `deepwiki` (the public DeepWiki MCP server, text only, capped), `context7` (library docs, free, a key is optional), `models` (ask, council, best, budget over free LLM providers with failover), `websearch` (`ddg`, `searxng`, `brave`) and `license`. Each has a manifest
+`linode`, `hosting`, `coderabbit`, `jev`, `deepwiki` (the public DeepWiki MCP server, text only, capped), `context7` (library docs, free, a key is optional), `models` (ask, council, best, budget over free LLM providers with failover), `websearch` (`ddg`, `searxng`, `brave`), `license` and `forge` (the gitforge server as a connector: status, log, diff, blame, find, the push dry run, and `change`, a plan until `confirm: true`). Each has a manifest
 (hosts it may reach, key variable names, which operations write, SPDX licence and API terms link) and its own tests;
 writes are plans until `confirm: true`. A call took 25 to 32 ms through `codemode.run` (median of 7, local fake).
 Table of adapters, web search costs and the files: [adapters/README.md](adapters/README.md).
+
+## Keys
+
+The connectors tab takes API keys so that nobody has to edit `~/.secrets`. How it is built, and what it does not do:
+
+- **Where.** `keys/keys.env` in the state dir (`MXP_STATE`, else `~/.local/state/mxp`), the folder mode 0700 and the file
+  0600, outside every repo. Written as a temporary file in the same folder (created `create_new`, mode 0600 from the first
+  byte, `fsync`), then renamed; a failed write removes the temporary file. A widened mode is set back on the next write
+  and, while it is widened, the host reads the file as empty (the same rule as `~/.secrets`: group or other bits refuse it).
+- **Order.** The host looks a key up in the environment, then `~/.secrets`, then `~/.config/openapi/keys.env` (or the one
+  file named by `OMNIAPI_KEYS`), and only then in this file. What you already have keeps winning: a typed key is used only
+  when the others have none, and the answer says so when you type one that is shadowed. The card still shows `set here`
+  for it, so you can clear it. An adapter with no key turns on at the next run after the key is saved, no restart.
+- **Write only.** The page and the tool answers carry names and the words `here`, `host` and `no`, never a value and never
+  a prefix of one. The field is emptied before the call; the page cuts the value out of any message before showing it.
+- **Which names.** Only names in the `keys` of some `adapter.json` (`adapters action=keys` lists them, 19 now), that are
+  3 to 64 characters of `A-Z0-9_`, start with a capital letter and contain neither `PATH` nor `LD_`. A value is 1 to 4,096
+  printable ASCII characters without quotes or spaces inside. The key tables of the `models` providers (`GROQ_API_KEY` and
+  the like) are not settable here. A refusal names the key only when it passes the name rule, and never echoes the value.
+  Some names are shared (`GOOGLE_*` by 5 adapters, `MS_*` by 3): one value serves them all. `SEARXNG_URL` is an address, not
+  a secret, and goes through the same path.
+- **Where it must not appear.** The argument is called `secret` so that the gateway audit (`brief_args` hides arguments
+  named like token, secret or password) and the bash history mask it; the bash history also masks `"secret": "..."` and
+  `NAME=value` in a command, and the `first` column of the `runs` table is now masked too. A test builds a token at run
+  time and checks it is in no file under the state dir or the home except `keys/keys.env`, in no answer, no error and no
+  gateway call (`omniapi/test/e2e.ts`, `src/keys.rs`).
+- **Sandbox.** `keys/` is covered by a private tmpfs in every run, so a script sees an empty folder. While adding this I
+  found that the mask list was applied before the bind of the working folder, so a run whose `cwd` was above a masked
+  folder (for example `$HOME`) saw `~/.ssh` and `~/.secrets` again. The masks are now applied after the binds
+  (`exec.rs`, test `the_keys_folder_is_hidden_in_the_sandbox_even_from_a_cwd_above_it`).
+- **Limits.** The value crosses the dashboard, the gateway (page token, loopback) and the host process in clear text. A
+  value passed through a chat with the model, as `adapters action=key` from an assistant, is in that transcript: type
+  keys in the dashboard. Not tested in a real browser: the widget tests use a fake DOM.
 
 ## Dashboard widget
 
 `widget.js` is the codemode tab of the dashboard. Views: `#w-codemode/usage`, `#w-codemode/snippets`
 (`#w-codemode/snippets|NAME` opens one), `#w-codemode/history` (`history|TEXT` opens a search) and
-`#w-codemode/tools`. Buttons and fields are at least 44 px high and the layout wraps, for a 360 px screen.
+`#w-codemode/connectors` (the old `#w-codemode/tools` and `tools|TEXT` open the same view). Buttons and fields are at least 44 px high and the layout wraps, for a 360 px screen.
 
 - **usage.** Tiles (runs, failed, snippets, best score), a coloured weekday-by-hour grid, bars for the top commands
   (click one for its own grid), bars per snippet with the failed share, a timeline of the latest runs (red = failed,
@@ -117,10 +152,13 @@ Table of adapters, web search costs and the files: [adapters/README.md](adapters
 - **history.** Every bash command, newest first, 25 to a page, with a search box (text, or `/regex/`; folder and
   snippet name too). A row shows time, exit code, ms, snippet and folder; click it for the whole command (as text,
   never as markup) and a copy button. If the frame blocks the clipboard it says so and selects the text.
-- **tools.** Own tools and adapters in one list, a card each: kind, about, state, hosts, key names and whether they
-  are set (never values), tags, and the last run that named it. Filter by kind, switched off or no key. Every card has
-  a switch (a write through the same call and page token as the other views); a switched-off card is greyed and says
-  "switched off by you", unlike "no key" (on, but the key is missing). `core` has no switch. Click an own tool for its
-  code and git history.
+- **connectors.** Adapters and own tools in one list, a card each: kind, about, state, hosts, key names and where each
+  is set (`set here`, `set on the host`, `not set`; never a value), tags, and the last run that named it. Filter by
+  kind, switched off or no key. Every card has a switch (a write through the same call and page token as the other
+  views); a switched-off card is greyed and says "switched off by you", unlike "no key" (on, but the key is missing).
+  `core` has no switch. Click an own tool for its code and git history. A card whose adapter needs keys has a
+  "keys: type or clear" section: one password field per key name (autocomplete off, no markup written, 44 px high)
+  with `save` (also Enter) and, for a key stored here, `clear`. It opens by itself while the adapter has no key.
+  Under the heading the page says where the file is and that it is write only.
 - It reads the text output of `stats` and `snippet`, so a change in those formats needs a change in the parsers at
   the top of the file.
