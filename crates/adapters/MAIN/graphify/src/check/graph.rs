@@ -245,7 +245,7 @@ fn unused_private(sh: &Shard) -> Result<Vec<(String, Raw)>> {
                 continue;
             }
         }
-        out.push((path.to_string(), Raw { line: line as u32, text: c[3].clone(), note: String::new() }));
+        out.push((path.to_string(), Raw { line: line as u32, text: c[3].clone(), note: String::new(), ..Raw::default() }));
     }
     Ok(out)
 }
@@ -310,7 +310,7 @@ fn import_cycle(sh: &Shard) -> Result<Vec<(String, Raw)>> {
         let anchor = *comp.iter().min_by_key(|i| &names[**i]).unwrap_or(&comp[0]);
         let line = adj[anchor].iter().filter(|(b, _)| set.contains(b)).map(|x| x.1).min().unwrap_or(1);
         let shown: Vec<&str> = members.iter().take(4).map(|s| s.as_str()).collect();
-        out.push((names[anchor].clone(), Raw { line: line as u32, text: format!("{}{}", shown.join(" <-> "), if members.len() > 4 { " ..." } else { "" }), note: format!("{} files", members.len()) }));
+        out.push((names[anchor].clone(), Raw { line: line as u32, text: format!("{}{}", shown.join(" <-> "), if members.len() > 4 { " ..." } else { "" }), note: format!("{} files", members.len()), ..Raw::default() }));
     }
     Ok(out)
 }
@@ -457,7 +457,7 @@ fn unresolved(sh: &Shard, includes: bool) -> Result<Vec<(String, Raw)>> {
             _ => continue,
         };
         if missing {
-            out.push((path.to_string(), Raw { line: line as u32, text: target.trim_start_matches("mod:").to_string(), note: String::new() }));
+            out.push((path.to_string(), Raw { line: line as u32, text: target.trim_start_matches("mod:").to_string(), note: String::new(), ..Raw::default() }));
         }
     }
     Ok(out)
@@ -471,7 +471,7 @@ fn long_function(sh: &Shard, max: u32) -> Result<Vec<(String, Raw)>> {
          ORDER BY 4 DESC",
         &[&(max as i64)],
     )?;
-    Ok(r.into_iter().map(|c| (c[0].clone(), Raw { line: c[2].parse().unwrap_or(1), text: c[1].clone(), note: format!("{} lines", c[3]) })).collect())
+    Ok(r.into_iter().map(|c| (c[0].clone(), Raw { line: c[2].parse().unwrap_or(1), text: c[1].clone(), note: format!("{} lines", c[3]), ..Raw::default() })).collect())
 }
 
 fn untested_public(sh: &Shard) -> Result<Vec<(String, Raw)>> {
@@ -525,7 +525,7 @@ fn untested_public(sh: &Shard) -> Result<Vec<(String, Raw)>> {
         if ancestors(&nodes, id).iter().any(|a| a.kind == "impl" && a.sig.contains(" for ")) {
             continue;
         }
-        out.push((path.to_string(), Raw { line: r[6].parse().unwrap_or(1), text: r[5].clone(), note: String::new() }));
+        out.push((path.to_string(), Raw { line: r[6].parse().unwrap_or(1), text: r[5].clone(), note: String::new(), ..Raw::default() }));
     }
     Ok(out)
 }

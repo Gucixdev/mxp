@@ -8,6 +8,7 @@
 //! Nothing here starts a program, opens a socket or writes to the index. A finding is a file, a line, a rule id
 //! and a stable id (`#1f2e3d4c`) that survives edits elsewhere in the file.
 
+pub mod flow;
 mod graph;
 mod syntax;
 mod user;
@@ -60,8 +61,10 @@ pub struct Meta {
     pub refs: String,
     /// languages as written in the rule table
     pub langs: String,
-    /// builtin | graph | user
+    /// builtin | graph | user | flow
     pub origin: &'static str,
+    /// for flow rules `int`, `mem` or `taint` (what `focus=int` selects), else empty
+    pub fam: &'static str,
 }
 
 /// Thresholds the size rules read; `[limits]` in rules.toml changes them
@@ -78,11 +81,15 @@ impl Default for Limits {
 }
 
 /// A hit before it has an id: where, the text of the node, and an optional extra word for the message
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Raw {
     pub line: u32,
     pub text: String,
     pub note: String,
+    /// flow findings only: 1 maybe, 2 likely, 3 certain; 0 for every other rule
+    pub conf: u8,
+    /// flow findings only: the short value trace shown by `focus=#id` and in check.json
+    pub trace: String,
 }
 
 #[derive(Clone, Debug)]
@@ -93,6 +100,8 @@ pub struct Finding {
     pub text: String,
     pub note: String,
     pub id: String,
+    pub conf: u8,
+    pub trace: String,
 }
 
 /// One file, as the syntax rules see it
@@ -156,7 +165,7 @@ pub fn build_in(root: &Path, global: bool) -> RuleSet {
         }
         let idx = rs.metas.len();
         let sev = cfg.severity.get(d.id).copied().unwrap_or(d.sev);
-        rs.metas.push(Meta { id: d.id.into(), sev, msg: d.msg.into(), refs: d.refs.into(), langs: d.langs.iter().map(|l| l.name()).collect::<Vec<_>>().join(","), origin: "builtin" });
+        rs.metas.push(Meta { id: d.id.into(), sev, msg: d.msg.into(), refs: d.refs.into(), langs: d.langs.iter().map(|l| l.name()).collect::<Vec<_>>().join(","), origin: "builtin", fam: "" });
         for &l in d.langs {
             let Some(ts) = l.ts() else { continue };
             match &d.body {
@@ -172,13 +181,20 @@ pub fn build_in(root: &Path, global: bool) -> RuleSet {
             }
         }
     }
+    for f in flow::RULES {
+        if cfg.disable.contains(f.id) {
+            continue;
+        }
+        let sev = cfg.severity.get(f.id).copied().unwrap_or(f.sev);
+        rs.metas.push(Meta { id: f.id.into(), sev, msg: f.msg.into(), refs: f.refs.into(), langs: f.langs.into(), origin: "flow", fam: f.fam });
+    }
     for g in graph::DEFS {
         if cfg.disable.contains(g.id) {
             continue;
         }
         let sev = cfg.severity.get(g.id).copied().unwrap_or(g.sev);
         rs.graph.push(rs.metas.len());
-        rs.metas.push(Meta { id: g.id.into(), sev, msg: g.msg.into(), refs: g.refs.into(), langs: g.langs.into(), origin: "graph" });
+        rs.metas.push(Meta { id: g.id.into(), sev, msg: g.msg.into(), refs: g.refs.into(), langs: g.langs.into(), origin: "graph", fam: "" });
     }
     if let Some(l) = cfg.limits {
         rs.limits = l;
@@ -190,17 +206,30 @@ pub fn build_in(root: &Path, global: bool) -> RuleSet {
 /// Parse `text` and run every plan of its language. Hits inside a node with a parse error are dropped, and a line
 /// that carries `graphify-ignore: rule-id` (or sits under such a line) is skipped.
 pub fn scan_text(rs: &RuleSet, lang: Lang, path: &str, text: &str) -> (Vec<(usize, Raw)>, bool) {
-    let Some(plans) = rs.plans.get(lang.name()) else { return (Vec::new(), false) };
-    let Some(ts) = lang.ts() else { return (Vec::new(), false) };
+    let (hits, err, _) = scan_text_with(rs, lang, path, text, Some(&flow::Sums::default()));
+    (hits, err)
+}
+
+/// `sums` are the function summaries of the whole project; `None` leaves the flow analyses out
+pub fn scan_text_with(rs: &RuleSet, lang: Lang, path: &str, text: &str, sums: Option<&flow::Sums>) -> (Vec<(usize, Raw)>, bool, Vec<String>) {
+    let run_flow = sums.is_some() && flow::supports(lang) && rs.metas.iter().any(|m| m.origin == "flow");
+    let none: Vec<Plan> = Vec::new();
+    let plans = match rs.plans.get(lang.name()) {
+        Some(p) => p,
+        None if run_flow => &none,
+        None => return (Vec::new(), false, Vec::new()),
+    };
+    let Some(ts) = lang.ts() else { return (Vec::new(), false, Vec::new()) };
     let mut parser = Parser::new();
     if parser.set_language(&ts).is_err() {
-        return (Vec::new(), false);
+        return (Vec::new(), false, Vec::new());
     }
-    let Some(tree) = parser.parse(text, None) else { return (Vec::new(), false) };
+    let Some(tree) = parser.parse(text, None) else { return (Vec::new(), false, Vec::new()) };
     let ctx = Ctx { text, lang, limits: rs.limits, test_file: is_test_path(path) };
     let root = tree.root_node();
     let lines: Vec<&str> = text.lines().collect();
     let mut out: Vec<(usize, Raw)> = Vec::new();
+    let mut warns: Vec<String> = Vec::new();
     for p in plans {
         let mut hits: Vec<Raw> = Vec::new();
         match &p.kind {
@@ -221,7 +250,7 @@ pub fn scan_text(rs: &RuleSet, lang: Lang, path: &str, text: &str) -> (Vec<(usiz
                         },
                         None => String::new(),
                     };
-                    hits.push(Raw { line: n.start_position().row as u32 + 1, text: snippet(ctx.t(n)), note });
+                    hits.push(Raw { line: n.start_position().row as u32 + 1, text: snippet(ctx.t(n)), note, ..Raw::default() });
                     if hits.len() >= 500 {
                         break;
                     }
@@ -239,7 +268,21 @@ pub fn scan_text(rs: &RuleSet, lang: Lang, path: &str, text: &str) -> (Vec<(usiz
             }
         }
     }
-    (out, root.has_error())
+    if let (true, Some(sums)) = (run_flow, sums) {
+        let res = flow::analyze_file(lang, path, text, &tree, sums);
+        for h in res.hits {
+            let Some(r) = rs.id_of(h.rule) else { continue };
+            let m = &rs.metas[r];
+            if ignored(&lines, h.line, &m.id, &m.refs) {
+                continue;
+            }
+            if !out.iter().any(|(x, o)| *x == r && o.line == h.line && o.text == h.text) {
+                out.push((r, Raw { line: h.line, text: h.text, note: h.note, conf: h.conf, trace: h.trace }));
+            }
+        }
+        warns = res.warns;
+    }
+    (out, root.has_error(), warns)
 }
 
 /// is the node inside a region the parser gave up on
@@ -264,7 +307,7 @@ fn snippet(t: &str) -> String {
 /// A shell script that already says `# shellcheck disable=SC2086` is believed for the rules whose `refs` name SC2086.
 fn ignored(lines: &[&str], line: u32, id: &str, refs: &str) -> bool {
     let at = |n: usize| lines.get(n.wrapping_sub(1)).copied().unwrap_or("");
-    for l in [at(line as usize), at(line as usize - 1)] {
+    for l in [at(line as usize), at((line as usize).saturating_sub(1))] {
         if let Some(p) = l.find("shellcheck disable=") {
             let list = &l[p + "shellcheck disable=".len()..];
             if list.split(|c: char| c == ',' || c.is_whitespace()).any(|c| c.len() > 2 && c.starts_with("SC") && refs.contains(c)) {
@@ -306,15 +349,21 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub syntax_errors: usize,
     pub warnings: Vec<String>,
+    /// flow findings of confidence `maybe` that the default view leaves out
+    pub maybe_hidden: usize,
 }
 
-/// What a `focus` argument asks for: a file or folder, a minimum severity, one rule
+/// What a `focus` argument asks for: a file or folder, a minimum severity, one rule, one analysis family
+/// (`int`, `mem`, `taint`), `maybe` for the low-confidence flow findings, or `#id` for the trace of one finding
 #[derive(Default, Debug, PartialEq)]
 pub struct Args {
     pub path: Option<String>,
     pub sev: Option<Sev>,
     pub rule: Option<String>,
     pub list: bool,
+    pub fam: Option<String>,
+    pub maybe: bool,
+    pub id: Option<String>,
 }
 
 pub fn parse_args(rs: &RuleSet, focus: Option<&str>) -> Args {
@@ -323,6 +372,12 @@ pub fn parse_args(rs: &RuleSet, focus: Option<&str>) -> Args {
         let t = t.trim_start_matches("severity=").trim_start_matches("rule=").trim_start_matches("target=");
         if t == "rules" || t == "list" {
             a.list = true;
+        } else if matches!(t, "int" | "mem" | "taint") {
+            a.fam = Some(t.to_string());
+        } else if t == "maybe" {
+            a.maybe = true;
+        } else if let Some(id) = t.strip_prefix('#') {
+            a.id = Some(id.to_string());
         } else if t == "all" {
             a.sev = Some(Sev::Info);
         } else if let Some(s) = Sev::parse(t) {
@@ -354,23 +409,27 @@ pub fn run(sh: &Shard, rs: &RuleSet, target: &Option<String>, only: Option<&str>
     }
     let wanted = |rule: usize| only.is_none_or(|o| rs.metas[rule].id == o);
     let dir = sh.root.clone();
-    let scanned: Vec<(Vec<(usize, Raw)>, bool, &str)> = paths
+    let flow_wanted = rs.metas.iter().enumerate().any(|(i, m)| m.origin == "flow" && wanted(i));
+    let sums = if flow_wanted { Some(flow_sums(sh, rs, &paths, &dir)) } else { None };
+    let scanned: Vec<(Vec<(usize, Raw)>, bool, &str, Vec<String>)> = paths
         .par_iter()
         .filter_map(|(p, l)| {
             let lang = Lang::from_name(l)?;
-            if !rs.plans.contains_key(lang.name()) {
+            if !rs.plans.contains_key(lang.name()) && !(sums.is_some() && flow::supports(lang)) {
                 return None;
             }
             let bytes = std::fs::read(dir.join(p)).ok()?;
             let text = String::from_utf8_lossy(&bytes);
-            let (hits, err) = scan_text(rs, lang, p, &text);
-            Some((hits, err, *p))
+            let (hits, err, warns) = scan_text_with(rs, lang, p, &text, sums.as_ref());
+            Some((hits, err, *p, warns))
         })
         .collect();
     let mut syntax_errors = 0;
+    let mut warnings = rs.warnings.clone();
     let mut found: Vec<(usize, String, Raw)> = Vec::new();
-    for (hits, err, p) in scanned {
+    for (hits, err, p, warns) in scanned {
         syntax_errors += err as usize;
+        warnings.extend(warns);
         for (r, h) in hits {
             if wanted(r) {
                 found.push((r, p.to_string(), h));
@@ -401,11 +460,50 @@ pub fn run(sh: &Shard, rs: &RuleSet, target: &Option<String>, only: Option<&str>
             let n = seen.entry((rule, file.clone(), raw.text.clone())).or_insert(0);
             let id = stable_id(&rs.metas[rule].id, &file, &raw.text, *n);
             *n += 1;
-            Finding { rule, file, line: raw.line, text: raw.text, note: raw.note, id }
+            Finding { rule, file, line: raw.line, text: raw.text, note: raw.note, id, conf: raw.conf, trace: raw.trace }
         })
         .collect();
     let active = rs.metas.iter().enumerate().filter(|(i, _)| wanted(*i)).count();
-    Ok(Report { files: paths.len(), rules: active, findings, syntax_errors, warnings: rs.warnings.clone() })
+    Ok(Report { files: paths.len(), rules: active, findings, syntax_errors, warnings, maybe_hidden: 0 })
+}
+
+/// Function summaries for the whole project: one pass of the flow analysis over every file with no summaries,
+/// keeping what each function frees, returns and passes to a sink. Run again with these, a call to a function in
+/// another file is no longer a black box.
+fn flow_sums(sh: &Shard, rs: &RuleSet, paths: &[(&str, &str)], dir: &Path) -> flow::Sums {
+    let per_file: Vec<(String, Vec<(String, flow::Summary)>)> = paths
+        .par_iter()
+        .filter_map(|(p, l)| {
+            let lang = Lang::from_name(l)?;
+            if !flow::supports(lang) {
+                return None;
+            }
+            let bytes = std::fs::read(dir.join(p)).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
+            let ts = lang.ts()?;
+            let mut parser = Parser::new();
+            parser.set_language(&ts).ok()?;
+            let tree = parser.parse(text.as_ref(), None)?;
+            let res = flow::analyze_file(lang, p, &text, &tree, &flow::Sums::default());
+            Some((p.to_string(), res.sums))
+        })
+        .collect();
+    let mut sums = flow::Sums::default();
+    for (file, list) in per_file {
+        for (name, s) in list {
+            sums.by_name.entry(name).or_default().push((file.clone(), s));
+        }
+    }
+    if let Ok(r) = rows(&sh.c, "SELECT caller_file,line,callee_file FROM calls WHERE callee_file IS NOT NULL AND callee_file<>''", &[])
+    {
+        for c in r {
+            if let Ok(l) = c[1].parse::<u32>() {
+                sums.edges.insert((c[0].clone(), l), c[2].clone());
+            }
+        }
+    }
+    let _ = rs;
+    sums
 }
 
 /// the text the `map view=check` tool returns
@@ -416,9 +514,54 @@ pub fn t_check(project: Option<&str>, focus: Option<&str>, n: Option<usize>, jso
     if a.list {
         return Ok(rule_table(&rs));
     }
-    let rep = run(&sh, &rs, &a.path, a.rule.as_deref())?;
-    let min = a.sev.unwrap_or(if a.rule.is_some() { Sev::Info } else { Sev::Warn });
+    let mut rep = run(&sh, &rs, &a.path, a.rule.as_deref())?;
+    if let Some(id) = &a.id {
+        return Ok(trace_of(&rs, &rep, id));
+    }
+    if let Some(f) = &a.fam {
+        rep.findings.retain(|x| rs.metas[x.rule].fam == f);
+    }
+    // a low-confidence flow finding is shown when asked for: `maybe`, one family or one rule
+    let show_maybe = a.maybe || a.fam.is_some() || a.rule.as_deref().is_some_and(|r| rs.id_of(r).is_some_and(|i| rs.metas[i].origin == "flow"));
+    let before = rep.findings.len();
+    if !show_maybe {
+        rep.findings.retain(|x| x.conf != 1);
+    }
+    rep.maybe_hidden = before - rep.findings.len();
+    let min = a.sev.unwrap_or(if a.rule.is_some() || a.fam.is_some() { Sev::Info } else { Sev::Warn });
     Ok(if json { render_json(&rs, &rep, min) } else { render(&rs, &rep, min, n.unwrap_or(5).clamp(1, 200)) })
+}
+
+/// `focus=#id`: where, which rule, the confidence and the value trace of one finding
+fn trace_of(rs: &RuleSet, rep: &Report, id: &str) -> String {
+    let id = id.trim_start_matches('#');
+    let Some(f) = rep.findings.iter().find(|f| f.id == id) else {
+        return format!("no finding #{id}: ids change when the flagged text changes, run map view=check again\n");
+    };
+    let m = &rs.metas[f.rule];
+    let mut s = format!("#{} {} {}:{}  {}\n{}\n", f.id, m.id, f.file, f.line, f.text, m.msg);
+    if f.conf > 0 {
+        s += &format!("confidence: {}\n", conf_name(f.conf));
+    }
+    if !f.note.is_empty() {
+        s += &format!("{}\n", f.note);
+    }
+    if f.trace.is_empty() {
+        s += "no trace: this rule matches a syntax pattern, not a value flow\n";
+    } else {
+        s += &f.trace;
+        s.push('\n');
+    }
+    s
+}
+
+fn conf_name(c: u8) -> &'static str {
+    match c {
+        3 => "certain",
+        2 => "likely",
+        1 => "maybe",
+        _ => "",
+    }
 }
 
 pub fn rule_table(rs: &RuleSet) -> String {
@@ -468,7 +611,12 @@ pub fn render(rs: &RuleSet, rep: &Report, min: Sev, per_rule: usize) -> String {
         // spread the shown hits over files: the first per file before a second from the same one
         let mut shown = 0;
         for f in fs.iter().take(per_rule) {
-            let note = if f.note.is_empty() { String::new() } else { format!("  [{}]", f.note) };
+            let note = match (f.conf, f.note.is_empty()) {
+                (0, true) => String::new(),
+                (0, false) => format!("  [{}]", f.note),
+                (c, true) => format!("  [{}]", conf_name(c)),
+                (c, false) => format!("  [{}; {}]", conf_name(c), f.note),
+            };
             s += &format!("  {}:{} #{}  {}{}\n", f.file, f.line, f.id, f.text, note);
             shown += 1;
         }
@@ -478,6 +626,9 @@ pub fn render(rs: &RuleSet, rep: &Report, min: Sev, per_rule: usize) -> String {
     }
     if hidden > 0 {
         s += &format!("{hidden} info findings hidden (focus=info)\n");
+    }
+    if rep.maybe_hidden > 0 {
+        s += &format!("{} low-confidence flow findings hidden (focus=maybe, or focus=int|mem|taint)\n", rep.maybe_hidden);
     }
     if rep.syntax_errors > 0 {
         s += &format!("{} files have syntax errors; findings inside the broken parts are skipped\n", rep.syntax_errors);
@@ -490,7 +641,7 @@ pub fn render_json(rs: &RuleSet, rep: &Report, min: Sev) -> String {
         .findings
         .iter()
         .filter(|f| rs.metas[f.rule].sev >= min)
-        .map(|f| serde_json::json!({"id": f.id, "rule": rs.metas[f.rule].id, "sev": rs.metas[f.rule].sev.name(), "file": f.file, "line": f.line, "text": f.text, "note": f.note, "msg": rs.metas[f.rule].msg}))
+        .map(|f| serde_json::json!({"id": f.id, "rule": rs.metas[f.rule].id, "sev": rs.metas[f.rule].sev.name(), "file": f.file, "line": f.line, "text": f.text, "note": f.note, "msg": rs.metas[f.rule].msg, "conf": conf_name(f.conf), "trace": f.trace}))
         .collect();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for f in &rep.findings {

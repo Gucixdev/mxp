@@ -137,7 +137,7 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "focus": {
-            "description": "flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, or rules.",
+            "description": "flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint (flow analyses), maybe (low confidence too), #id (trace).",
             "type": [
               "string",
               "null"

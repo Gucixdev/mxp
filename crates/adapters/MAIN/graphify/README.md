@@ -10,8 +10,9 @@ and answers those questions from the database. Nothing leaves your machine.
 
 **For engineers.** Tree-sitter parses 84 languages into symbols and edges (calls, imports, extends, implements,
 references, type use) and stores them in one SQLite file per project. Seven tools query it, or you write one read-only
-SQL `SELECT`. `map view=check` reports 50 syntax and graph rules (shell, C and C++, Rust, Python, JS and TS) and your
-own rules from `.graphify/rules.toml`.
+SQL `SELECT`. `map view=check` reports 93 rules (pattern rules for shell, C and C++, Rust, Python, JS and TS, Go, Java, C#, Kotlin,
+PHP, Ruby, Lua, Swift and Zig; graph rules; and flow analyses for integer ranges, memory state and taint in C, C++ and
+Rust) and your own rules from `.graphify/rules.toml`.
 
 ## Tools
 
@@ -25,7 +26,7 @@ own rules from `.graphify/rules.toml`.
 | `history` | commits that touched a target, the target at an older commit, or what changed between two |
 | `projects` | list indexed projects, or index a folder (others index on first use) |
 
-The tool list the model has to read is 3915 bytes (a test caps it at 4000). Values of secrets are masked in every
+The tool list the model has to read is 3984 bytes (a test caps it at 4000). Values of secrets are masked in every
 tool. The first call of a project indexes it; later calls only reparse files that changed. Files without an extension
 whose first line is a `#!` line (sh, bash, python, node, ruby, perl, lua) are indexed as well.
 
@@ -55,6 +56,11 @@ map view=check focus=info n=20       info findings, 20 hits per rule
 map view=check focus=rs-unwrap       one rule, every severity
 map view=check focus=rules           the rule table (id, severity, origin, languages, what it corresponds to)
 map view=check focus=all             every severity
+map view=check focus=int             flow analysis: integer ranges (overflow, truncation, shifts, division, index)
+map view=check focus=mem             flow analysis: use after free, double free, leak, null, uninitialised, buffer copy
+map view=check focus=taint           flow analysis: outside input reaching a command, SQL text, path, format, size or eval
+map view=check focus=maybe           the low-confidence flow findings too
+map view=check focus=#1a2b3c4d       the trace of one finding
 ```
 
 A real run on this repository (`graphify check -p . crates/mxp-core error`, from the repo root):
@@ -82,8 +88,97 @@ identical hits came before it in the file, so it survives edits elsewhere in the
 `map view=check.json` returns the same data as JSON (`files`, `rules`, `counts`, `findings[{id, rule, sev, file, line,
 text, note, msg}]`, `warnings`) for the dashboard.
 
-Speed, all 50 rules, index already built: 0.76 s for this repository (109 files), 0.6 s for 24 C files, 0.9 s for a
+Speed of the 50 pattern and graph rules alone, index already built: 0.76 s for this repository (109 files), 0.6 s for 24 C files, 0.9 s for a
 folder of 47 files that holds 40 shell scripts. The machine was under load.
+
+### Flow analyses: `int`, `mem`, `taint`
+
+On top of the pattern rules there is a small abstract interpreter. It lowers each function of a C, C++ or Rust file
+from the tree-sitter tree into a control-flow graph (`src/check/flow/`) and runs a worklist fixpoint over it. It is a
+`may` analysis: it reports what the code allows on some path, with a confidence and a trace, and it is not a proof.
+
+| Language | Pattern rules | int | mem | taint |
+|---|---|---|---|---|
+| C, C++ | yes | yes | yes | yes |
+| Rust | yes | yes | libc-style `malloc`/`free` in `unsafe` only; no borrow or ownership model | yes |
+| Go, Java, C#, Kotlin, PHP, Ruby, Lua, Swift, Zig | yes (a few rules each) | no | no | no |
+| Python, JS, TS, shell | yes | no | no | `py-eval-exec`, `js-eval`, `py-shell-true` only, as patterns |
+
+Go, Java, C#, Kotlin, PHP, Ruby, Lua, Swift and Zig have no control-flow lowering yet. Their rules are patterns on the
+syntax tree, so they do not follow a value from a source to a sink.
+
+**What each value carries.** An integer interval (widened at loop heads, clamped at 2^62) with the declared width and
+signedness; a set of memory states for pointers (null, heap, stack, static, uninitialised, other); an allocation token
+(live, freed, escaped); and a taint mask (outside text, outside number, which parameter it came from). A branch such as
+`if (n < 10)` narrows the interval on each side. `min`, `max`, `clamp`, `saturating_*`, `wrapping_*`, `checked_*`,
+`try_from`, `abs_diff` and `rem_euclid` are modelled as bounded, so they are not reported.
+
+**Function summaries.** Each function gets a summary: which parameters it frees, whether it returns allocated or
+possibly null memory, which parameters reach a sink, what taint its result carries, whether it never returns and the
+range of its result. Call sites use the summary of a function found in the same file or through the call-graph edges of
+the index. Outside C the lookup is strict (same file, `Type::name` through the `impl` type, or a call-graph edge) so
+that `Db::open` is not confused with `File::open`.
+
+**Rules** (all have `origin flow`; see `map view=check focus=rules`):
+
+| Family | Rule | Reports |
+|---|---|---|
+| int | int-overflow, int-underflow | `+ - * ++ -- <<=` whose interval leaves the type; unsigned wrap; signed overflow in C is undefined behaviour; in Rust a panic in debug and a wrap in release |
+| int | int-trunc, int-sign | narrowing, and signed to unsigned conversion, of a value whose interval does not fit; also implicit conversions on assignment in C |
+| int | int-shift | shift count that can be negative or at least the width |
+| int | div-zero | `/` or `%` where the divisor interval contains 0 and the divisor is not known to be non-zero |
+| int | int-size-wrap | a value that may have wrapped is used as an allocation size, copy length or index |
+| int | idx-oob, idx-unchecked | constant or ranged index outside an array of known size; index from outside with no upper bound |
+| mem | mem-uaf, mem-double-free, mem-free-nonheap | use after `free`; second `free`; `free` of a stack, static or non-heap address |
+| mem | mem-leak | allocated memory neither freed nor handed on before a return |
+| mem | mem-null-deref | dereference of an allocator or null-returning result with no check |
+| mem | mem-uninit, mem-stack-escape | use of an uninitialised local; return of the address of a local |
+| mem | mem-overflow | copy into a buffer of known size from a length or string that can be larger |
+| taint | taint-command, taint-sql, taint-path, taint-format, taint-size, taint-eval | outside input reaching `system`/`popen`/`exec`, a SQL string built by formatting, a path used to open a file, a format string, an allocation or copy size, `eval` |
+
+**Confidence.** `certain`: every value on the path is outside the range. `likely`: part of the range is outside and the
+operands are constrained by a branch or come from outside input. `maybe`: the operand is unconstrained (a parameter, a
+value of unknown origin); these are hidden in the default view and shown with `focus=maybe`, `int`, `mem` or `taint`.
+`focus=#id` prints the short trace, for example:
+
+```
+#a8123935 int-overflow crates/adapters/MAIN/external/src/sys/mod.rs:60  exp + 1
+confidence: likely
+53: exp in [-2147483648,2147483647]  60: exp + 1 in [-2147483647,2147483648] > i32 max
+```
+
+**Sources** are `getenv`, `gets`/`fgets`/`getline`/`fread`, `read`/`recv`/`recvfrom`/`readlink`, `scanf`, `getchar`; Rust
+`std::env::var`/`args`/`current_dir`, `read_line`, `read_to_string`, `fs::read`; and a few Go calls (`os.Getenv`,
+`FormValue`, `Query::Get`) that are used only when Go lowering exists (it does not yet). **Sanitisers** are the calls named
+in `sanitizer()` in `src/check/flow/facts.rs`: `basename`, `realpath`, `canonicalize`, `escapeshellarg`, `shlex::quote`,
+`mysql_real_escape_string`, `htmlspecialchars` and names starting with `sanitize`, `escape`, `validate` or
+`shell_quote`. A number parsed from text (`atoi`, `strtol`, `parse`, `from_str_radix`) is no longer outside text for the
+command, SQL, path and format sinks, but stays an outside number for the size and index rules. The length of a value
+(`.len()`) is not outside input. A syntax error in the function, more than 20000 syntax nodes or 3000 blocks,
+more than 400,000 block-by-variable cells or 400 ms of analysis skips the function and is named as `! flow: skipped file:line fn name (reason)`
+in the warnings; the run goes on.
+
+**Limits.** These are the cases that cost real misses or noise in the measurement below.
+
+- No relation between two variables. `if (k > buf.len()) return; buf.len() - k` is reported (false positive,
+  `rust/cwe191_sub_len_good.rs`); `v.push(x); v.len() - 1` and `while !s.is_char_boundary(h) { h -= 1 }` are reported
+  although `len() >= 1` and index 0 is always a boundary.
+- A guard on a call result is not a guard on the later call: `if n.count() >= 2 { n.count() as u32 - 1 }` is reported.
+- A loop accumulator `s += i` is `maybe`, not `likely`: widening loses the bound, so it needs `focus=maybe`
+  (`rust/cwe190_loop_acc_bad.rs` is the one missed fixture).
+- Pointer aliasing is limited to simple copies (`q = p`). No heap shape: a freed list node reached through another
+  node is found only when the walk is a plain `n = n->next` loop. Fields are not tracked as separate cells.
+- Rust: no types beyond what is written (`let x: u32`, signatures, struct fields, literal suffixes); a value from a
+  closure parameter or a destructured tuple has no known width. Ownership and borrowing are not modelled, so `mem`
+  rules say nothing about safe Rust.
+- Environment variables and command-line arguments count as outside input, so `taint-path` reports tools that open a path
+  given on their own command line. On this repository 36 of the 37 real taint findings are of this kind.
+- Name-based summaries in C: two functions of one name in different files are told apart by file, then by call edge, then
+  by line; a function pointer call has no summary.
+- Loops are widened after a few rounds, not unrolled; arrays of structs and 2-D arrays are treated as one buffer size.
+
+This analysis does not prove anything. It does not do path-sensitive symbolic execution or solve constraints, so it does
+not replace the clang static analyzer, `gcc -fanalyzer` or CBMC where they apply, and it is not a formal verifier.
 
 ### Rules and what they correspond to
 
@@ -121,6 +216,26 @@ results; see the measured comparison below.
 | rs-len-zero | warn | `.len() == 0` | clippy::len_zero |
 | rs-bool-comparison | warn | `x == true` where x is plainly a bool | clippy::bool_comparison |
 | rs-collapsible-if | info | `if a { if b { .. } }` with no `else` and no `let` | clippy::collapsible_if |
+| rs-transmute | warn | `transmute` outside tests | clippy::transmute_ptr_to_ptr, missing_transmute_annotations |
+| rs-from-raw-parts | info | `slice::from_raw_parts(_mut)` outside tests | clippy::missing_safety_doc, miri |
+| go-discarded-error | warn | `_ = f()` | errcheck, staticcheck |
+| go-sql-concat | error | `db.Query("..." + x)` and the Exec forms | gosec G202 |
+| go-weak-hash | warn | `md5.New`, `sha1.Sum` | gosec G401, G501 |
+| java-empty-catch | warn | `catch (E e) { }` | SpotBugs DE_MIGHT_IGNORE, PMD EmptyCatchBlock |
+| java-string-eq | warn | `==` against a string literal | SpotBugs ES_COMPARING_STRINGS_WITH_EQ |
+| java-sql-concat | error | `executeQuery("..." + x)` and the update, prepare and create forms | SpotBugs SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE |
+| cs-empty-catch | warn | `catch (E e) { }` | CA1031, sonar S108 |
+| cs-sql-concat | error | `cmd.CommandText = "..." + x` | CA2100 |
+| kt-not-null-assert | info | `x!!` | detekt UnsafeCallOnNullableType |
+| php-eval | error | `eval`, `create_function`, `assert` | phpcs ForbiddenFunctions, psalm TaintedEval |
+| php-sql-concat | error | `mysql_query("..." . $x)` and the mysqli, pg and sqlite forms | psalm TaintedSql |
+| rb-eval | error | `eval`, `instance_eval`, `class_eval` without a receiver | rubocop Security/Eval |
+| rb-system-interp | warn | `system("ls #{x}")`, `exec`, `spawn` | brakeman Command Injection |
+| lua-load-string | warn | `loadstring`, `load`, `dostring` | luacheck |
+| lua-execute-concat | warn | `os.execute("ls " .. x)`, `io.popen` | CWE-78 |
+| swift-try-bang | warn | `try!` | SwiftLint force_try |
+| swift-force-unwrap | info | `x!` | SwiftLint force_unwrapping |
+| zig-ptr-cast | info | `@ptrCast`, `@alignCast`, `@intFromPtr`, `@ptrFromInt` | Zig safety docs |
 | py-bare-except | warn | `except:` | ruff E722 |
 | py-mutable-default | warn | `def f(x=[])` | ruff B006 |
 | py-eq-none | warn | `== None` | ruff E711 |
@@ -254,14 +369,146 @@ output during development found more noise that is also fixed and tested: `c-mis
 that a macro (`S(name) { ... }`) defines, `rs-let-underscore-result` reported dozens of `write!` calls into a `String`, and
 `rs-bool-comparison` reported `json["ok"] == true`.
 
+### Flow analyses measured
+
+**Corpus.** `src/check/corpus/` holds 184 small fixtures in Juliet style, written for this crate: 138 C files (64 bad, 74
+good) and 46 Rust files (23 bad, 23 good). A bad file carries `// expect: rule-id`; its good twin has the check, the
+bound or the fix. The test `corpus_recall_and_false_positives` runs the engine on each file alone and fails if recall
+drops by more than one file or false positives rise above one. A file counts as found when the expected rule fires with
+confidence `likely` or `certain`; a `maybe` finding does not count. Before the engine existed the same test found 0 of 65
+bad fixtures (the count of the first corpus version), the red state that came first.
+
+| CWE | Topic | bad | found | good | false positives |
+|---|---|---|---|---|---|
+| 120 | copy without size check | 3 | 3 | 3 | 0 |
+| 121, 122, 125 | stack and heap buffer, read after end | 8 | 8 | 8 | 0 |
+| 129 | index from outside | 3 | 3 | 3 | 0 |
+| 134 | format string | 3 | 3 | 3 | 0 |
+| 190 | overflow | 10 | 9 | 10 | 0 |
+| 191 | underflow | 5 | 5 | 5 | 1 |
+| 195, 197 | sign, truncation | 10 | 10 | 10 | 0 |
+| 22 | path | 3 | 3 | 3 | 0 |
+| 369 | divide by zero | 6 | 6 | 6 | 0 |
+| 401 | leak | 5 | 5 | 5 | 0 |
+| 415 | double free | 4 | 4 | 4 | 0 |
+| 416 | use after free | 5 | 5 | 5 | 0 |
+| 457 | uninitialised | 3 | 3 | 3 | 0 |
+| 476 | null dereference | 6 | 6 | 6 | 0 |
+| 562, 590 | return of stack address, free of non-heap | 3 | 3 | 3 | 0 |
+| 78 | command injection | 4 | 4 | 4 | 0 |
+| 787, 789 | out-of-bounds write, size from outside | 3 | 3 | 3 | 0 |
+| 89 | SQL injection | 3 | 3 | 3 | 0 |
+| total | | 87 | 86 | 97 | 1 |
+
+By language: C 64 of 64 found, 0 of 74 good flagged; Rust 22 of 23 found, 1 of 23 good flagged. The Rust fixtures cover
+`+ - *` on parsed values, loop accumulators, `as` truncation and sign change (with `try_from` as the good twin), index
+from outside and out of constant bounds, division and `%` by a parsed value, `from_raw_parts` with an outside length,
+`libc::malloc`/`free` use after free, double free, leak and null, `Command::new("sh")` with a formatted string, SQL by
+`format!`, a path from `env::args`, and `Vec::with_capacity` from an outside number. The one missed bad fixture is
+`cwe190_loop_acc_bad.rs` (`s += i` on a `u8` in a loop: reported as `maybe`); the one false positive is
+`cwe191_sub_len_good.rs` (the check `k > buf.len()` relates two variables). These fixtures were written together with
+the engine, so the numbers say that the cases it was built for work, not what recall is on code it has not seen.
+
+**On this repository** (408 files in the index, 2026-12-24, `--release` with fat LTO, index built, the CLI process, not the
+daemon). The corpus files are part of the index and give the `mem` findings and most of the `certain` ones, so the
+counts below leave `/corpus/` out.
+
+| Focus | Findings in the repository code | Of which likely or certain |
+|---|---|---|
+| int | 87 (int-overflow 45, int-underflow 24, int-trunc 11, idx-oob 3, int-sign 3, int-shift 1) | 3 |
+| mem | 0 | 0 |
+| taint | 37 (taint-path 36, taint-sql 1) | 37 |
+
+Time and memory of `graphify check -p . [focus] 400`, five runs: 1.2 to 1.5 s wall (2.8 s once after the index
+changed), 140 to 160 MB peak resident, 5.6 to 6.4 s of CPU on several cores, with `maybe` findings included. Indexing the 34 files
+that had changed took 8.4 s. Under the 3 s and 300 MB I aimed at; the daemon
+(`serve`) was not measured, only the CLI.
+
+Examples with traces (`focus=#id`):
+
+```
+#f17fe0e8 int-overflow cwe190_size_alloc_mul_bad.c:11   n * 4000000000u        likely
+10: n in [0,4294967295]  11: n * 4000000000u in [0,inf] > u32 max
+#19ba1531 mem-uaf       cwe416_uaf_write_bad.c:13       p[0] = 'x'              certain
+10: allocated  12: freed  13: used
+#1ebf51dc mem-leak      cwe401_leak_error_path_bad.c:10 malloc() at line 10     certain
+10: malloc() allocates  13: returns without freeing
+#64cbd3d6 mem-overflow  cwe120_memcpy_tainted_len_bad.c:12  memcpy(dst, src, n)  likely
+11: n in [0,4294967295]  12: memcpy() copies up to 4294967295 bytes into a buffer of 16 bytes
+#a8123935 int-overflow  crates/adapters/MAIN/external/src/sys/mod.rs:60  exp + 1  likely
+53: exp in [-2147483648,2147483647]  60: exp + 1 in [-2147483647,2147483648] > i32 max
+```
+
+**Hand check of 30 findings** on the repository code (4 `likely` int, the 2 non-path `taint` findings, 6 random
+`taint-path`, 18 random `maybe` int, fixed seed). 8 true, 8 false, 14 unclear. "True" means the finding describes real
+behaviour of the code, not that it is a bug: the 6 `taint-path` hits that I read take a path from an environment variable,
+an argument or the project directory, which is what those programs are for. "Unclear" is `i as u32 + 1` and `x.count() as u32`, which
+overflow only with more than 4 Gi lines or items. The 8 false ones:
+
+- `h -= 1` in `while !text.is_char_boundary(h)` (two files, reported `likely`): index 0 is always a boundary.
+- `out.syms.len() - 1` after a `push`, and `self.cfg.blks.len() - 1` after `len() > limit`: a relation between a length and a count.
+- `named_child_count() as u32 - 1` inside `if named_child_count() >= 2`: the guard is on a call result.
+- `db.search(&q, ..)` as `taint-sql`: the SQL text is made of constants and `?`, the values are bound; the taint came
+  through the function's summary into a `format!` that only holds placeholders.
+- Two more were fixed after this reading and are gone from the final run: `g[(d + 6) % 7]` (a Rust index is a usize, the
+  negative half of the interval came from a lost type) and `Vec::with_capacity(p.syms.len())` (a length is bounded by the
+  memory that holds it).
+
+So the `likely` tier on real Rust code is not precise: of its 4 int findings 3 were false. The `maybe` tier is a list of
+places where an unconstrained value feeds arithmetic, and is useful as a review list, not as a defect list.
+
+**Compared with the tools on this machine** (clang 23.1.5, gcc 16.2.1, clang-tidy, clippy 0.1.100, go 1.27.4), on the same
+corpus files, counted per file (a tool "found" a bad file when it printed any warning from the checks named, not
+necessarily the right defect). The fixtures are mine and aimed at what graphify models, so this favours graphify.
+
+| Tool, C corpus (64 bad, 74 good) | bad files with a warning | good files with a warning |
+|---|---|---|
+| graphify (int, mem, taint) | 64 | 0 |
+| `clang --analyze` | 23 | 0 |
+| `gcc -fanalyzer` | 13 | 0 |
+| clang plus gcc analyzers together | 25 | 0 |
+| `clang -Wall -Wextra -Wconversion -Wsign-conversion -Warray-bounds -Wformat-security` | 15 | 7 |
+| `clang-tidy` clang-analyzer, bugprone and cert checks | 50 | 24 |
+
+Overlap with the two analyzers: 25 bad files found by both graphify and an analyzer, 39 by graphify only, 0 by an analyzer
+only. The 39 are mostly integer cases (190, 191, 195, 197, 369, 129, 121), taint (78, 89, 22, 134) and constant-size
+buffer copies; the analyzers found the memory-state cases (401, 415, 416, 457, 476) that graphify also finds. clang-tidy
+flags 24 good files because `bugprone-` and `cert-` checks fire on the call, not on the defect, so its number says little.
+
+| Tool, Rust corpus (23 bad, 23 good) | bad files with a warning | good files with a warning |
+|---|---|---|
+| graphify | 22 | 1 |
+| `clippy -W arithmetic_side_effects, cast_possible_truncation, cast_sign_loss, cast_possible_wrap, indexing_slicing, unwrap_used, missing_safety_doc, mem_forget` plus rustc `arithmetic_overflow`, `unconditional_panic` | 22 | 23 |
+
+clippy's restriction lints fire on every `+` and every index, in the good file too, so they cannot say which one is wrong;
+graphify reports the one whose interval leaves the range. rustc's own `arithmetic_overflow` and `unconditional_panic`
+lints, which catch constant cases, were counted in the same column.
+
+| Go (one file, 5 patterns) | found |
+|---|---|
+| graphify: `_ = os.Remove`, `db.Query("..." + name)`, `md5.New()` | 3 |
+| `go vet` | 1 (`Printf("%d", s)` with a string, which graphify has no rule for) |
+
+graphify does not report `n, _ := strconv.Atoi(s)` (the blank in a two-value assignment).
+
+**What it now does and does not do.** graphify finds, with a confidence and a short trace, the defects of the kinds in
+the corpus table in C, C++ and Rust, without a compiler, a build or a compile database, in about a second for a
+repository of 400 files. It replaces a first pass of `clang --analyze`/`gcc -fanalyzer` for the memory-state cases and
+adds integer, size and taint cases they do not look for. It does not replace them where a path through several branches
+or a relation between variables decides the answer: it does not do path-sensitive symbolic execution, it does not solve
+constraints, and it does not prove the absence of a defect, so it does not replace CBMC or Frama-C (neither is installed
+here; cppcheck, infer, semgrep, codeql, ruff and eslint are not installed either and were not compared). It does not
+replace clippy for lints or the borrow checker for Rust memory safety, `go vet` for Go, or shellcheck for shell.
+
 ### What it does not do
 
 It reads syntax and the graph. It does not have:
 
 - **Types.** No type inference, so no "this value may be None", no overload or trait resolution, no borrow checking.
   `rs-as-narrowing` works only when the source type is written next to the cast.
-- **Flow analysis.** No null dereference paths, no use-after-free, no "variable used before assignment". The shell
-  rules cover the three fixed cases above, by name.
+- **Flow analysis outside C, C++ and Rust.** The flow analyses above cover those three languages only. Go, Java, C#,
+  Kotlin, Python, JS/TS and the rest have pattern rules, no data flow. Shell rules cover the three fixed cases above,
+  by name.
 - **Macro expansion.** A call inside `println!(..)` or a C macro body is not parsed as a call; a macro that defines a
   function looks like a function with no return type.
 - **Cross-file inference** of the kind clangd does (headers, templates, compile flags). `unresolved-include` only checks

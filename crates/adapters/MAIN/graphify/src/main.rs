@@ -79,7 +79,7 @@ struct LinksArgs {
 struct MapArgs {
     /// overview (default), arch, flow, report, god, surprising, questions, env, diagram, secrets, check.
     view: Option<String>,
-    /// flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, or rules.
+    /// flow: folder. diagram: community id. check: file or folder, error|warn|info, a rule id, rules, int|mem|taint (flow analyses), maybe (low confidence too), #id (trace).
     focus: Option<String>,
     /// Max rows for god, surprising, questions, secrets; check: hits per rule.
     #[serde(alias = "limit")]

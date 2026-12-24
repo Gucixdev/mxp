@@ -65,6 +65,26 @@ const CASES: &[(&str, &str, &str, &str)] = &[
     ("js-debugger", "js", "function f() {\n  debugger;\n}\n", "function f() {\n  return 1;\n}\n"),
     ("js-cond-assign", "js", "if (a = 2) {}\n", "if (a === 2) {}\nif ((a = next())) {}\n"),
     ("ts-any", "ts", "function f(a: any) {}\n", "function f(a: number) {}\n"),
+    ("rs-transmute", "rust", "fn f(x: u32) -> f32 { unsafe { std::mem::transmute::<u32, f32>(x) } }\n", "fn f(x: u32) -> f32 { f32::from_bits(x) }\n#[cfg(test)]\nmod tests {\n    fn t() { unsafe { core::mem::transmute::<u8, i8>(1) }; }\n}\n"),
+    ("rs-from-raw-parts", "rust", "fn f(p: *const u8, n: usize) -> &'static [u8] { unsafe { std::slice::from_raw_parts(p, n) } }\n", "fn f(v: &Vec<u8>) -> &[u8] { &v[..] }\n"),
+    ("go-discarded-error", "go", "package main\nfunc f() {\n\t_ = os.Remove(\"x\")\n}\n", "package main\nfunc f() {\n\terr := os.Remove(\"x\")\n\t_ = err\n}\n"),
+    ("go-sql-concat", "go", "package main\nfunc f(name string) {\n\tdb.Query(\"SELECT * FROM t WHERE n = '\" + name + \"'\")\n}\n", "package main\nfunc f(name string) {\n\tdb.Query(\"SELECT * FROM t WHERE n = ?\", name)\n}\n"),
+    ("go-weak-hash", "go", "package main\nfunc f() {\n\th := md5.New()\n\t_ = h\n}\n", "package main\nfunc f() {\n\th := sha256.New()\n\t_ = h\n}\n"),
+    ("java-empty-catch", "java", "class A { void f() { try { g(); } catch (Exception e) { } } }\n", "class A { void f() { try { g(); } catch (Exception e) { log(e); } try { g(); } catch (Exception e) { /* closing quietly */ } } }\n"),
+    ("java-string-eq", "java", "class A { boolean f(String a) { return a == \"x\"; } }\n", "class A { boolean f(String a, int n) { return \"x\".equals(a) || n == 3 || a == null; } }\n"),
+    ("java-sql-concat", "java", "class A { void f(String a) { stmt.executeQuery(\"select \" + a); } }\n", "class A { void f(String a) { stmt.executeQuery(\"select 1\"); ps.setString(1, a); } }\n"),
+    ("cs-empty-catch", "csharp", "class A { void F() { try { G(); } catch (Exception e) { } } }\n", "class A { void F() { try { G(); } catch (Exception e) { Log(e); } } }\n"),
+    ("cs-sql-concat", "csharp", "class A { void F(string a) { cmd.CommandText = \"select \" + a; } }\n", "class A { void F(string a) { cmd.CommandText = \"select @a\"; cmd.Parameters.Add(a); } }\n"),
+    ("kt-not-null-assert", "kotlin", "fun f(a: String?) { val x = a!!.length }\n", "fun f(a: String?, b: Boolean) { val x = a?.length; if (!b) { } }\n"),
+    ("php-eval", "php", "<?php\neval($x);\n", "<?php\nevaluate($x);\n"),
+    ("php-sql-concat", "php", "<?php\nmysql_query(\"select \" . $a);\n", "<?php\nmysql_query(\"select 1\");\n"),
+    ("rb-eval", "ruby", "eval(x)\n", "obj.eval(x)\nevaluate(x)\n"),
+    ("rb-system-interp", "ruby", "system(\"ls #{a}\")\n", "system(\"ls\", a)\nsystem(\"ls\")\n"),
+    ("lua-load-string", "lua", "local f = loadstring(x)\n", "local f = require(x)\n"),
+    ("lua-execute-concat", "lua", "os.execute(\"ls \" .. a)\n", "os.execute(\"ls\")\n"),
+    ("swift-try-bang", "swift", "func f() { let y = try! g() }\n", "func f() { let y = try? g() }\n"),
+    ("swift-force-unwrap", "swift", "func f(a: String?) { let x = a! }\n", "func f(a: String?) { let x = a ?? \"\" }\n"),
+    ("zig-ptr-cast", "zig", "fn f(a: *u8) void { const p: *u32 = @ptrCast(a); _ = p; }\n", "fn f(a: u8) void { const p: u32 = a; _ = p; }\n"),
     ("dup-definition", "python", "def f():\n    pass\n\ndef f():\n    pass\n", "def f():\n    pass\n\ndef g():\n    pass\n"),
     ("complex-function", "rust", "fn f(a: u8) { match a { 0 => g(), 1 => g(), 2 => g(), 3 => g(), _ => g() } }\n", "fn f(a: u8) -> &'static str { match a { 0 => \"a\", 1 => \"b\", 2 => \"c\", 3 => \"d\", _ => \"e\" } }\n"),
     ("complex-function", "python", "def f(a):\n    if a: pass\n    if a: pass\n    if a: pass\n    for x in a: pass\n", "def f(a):\n    if a: pass\n"),
@@ -453,4 +473,112 @@ fn untested_public_reports_what_no_test_reaches() {
     let got = only(&root, "untested-public");
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(got[0].contains("bare"), "{got:?}");
+}
+
+// ---- flow analyses: int, mem, taint -------------------------------------------------------------------------------
+// The RED evidence for these families is the corpus run with the flow engine switched off: 0 of 65 bad fixtures found.
+
+const OVERFLOW_BAD: &str = include_str!("corpus/c/cwe190_add_max_bad.c");
+const OVERFLOW_GOOD: &str = include_str!("corpus/c/cwe190_add_max_good.c");
+const UAF_BAD: &str = include_str!("corpus/c/cwe416_uaf_write_bad.c");
+const UAF_GOOD: &str = include_str!("corpus/c/cwe416_uaf_write_good.c");
+const CMD_BAD: &str = include_str!("corpus/c/cwe78_cmd_getenv_bad.c");
+const CMD_GOOD: &str = include_str!("corpus/c/cwe78_cmd_getenv_good.c");
+
+#[test]
+fn focus_int_reports_the_overflow_with_a_confidence_and_not_on_the_guarded_twin() {
+    let root = project("flow_int", &[("bad.c", OVERFLOW_BAD), ("good.c", OVERFLOW_GOOD)]);
+    let out = check_in(&root, "int");
+    assert!(out.contains("int-overflow"), "{out}");
+    assert!(out.contains("bad.c:") && !out.contains("good.c:"), "{out}");
+    assert!(out.contains("[certain"), "{out}");
+}
+
+#[test]
+fn focus_mem_reports_use_after_free_and_not_the_fixed_twin() {
+    let root = project("flow_mem", &[("bad.c", UAF_BAD), ("good.c", UAF_GOOD)]);
+    let out = check_in(&root, "mem");
+    assert!(out.contains("mem-uaf"), "{out}");
+    assert!(out.contains("bad.c:") && !out.contains("good.c:"), "{out}");
+}
+
+#[test]
+fn focus_taint_reports_the_environment_reaching_system_and_not_the_checked_twin() {
+    let root = project("flow_taint", &[("bad.c", CMD_BAD), ("good.c", CMD_GOOD)]);
+    let out = check_in(&root, "taint");
+    assert!(out.contains("taint-command"), "{out}");
+    assert!(out.contains("bad.c:") && !out.contains("good.c:"), "{out}");
+}
+
+#[test]
+fn a_family_focus_leaves_the_pattern_rules_out_and_the_default_view_keeps_certain_flow_findings() {
+    let root = project("flow_scope", &[("bad.c", OVERFLOW_BAD)]);
+    assert!(!check_in(&root, "mem").contains("int-overflow"));
+    assert!(check_in(&root, "").contains("int-overflow"));
+}
+
+#[test]
+fn focus_hash_id_prints_the_trace_of_one_finding() {
+    let root = project("flow_trace", &[("bad.c", OVERFLOW_BAD)]);
+    let out = check_in(&root, "int");
+    let id = out.split('#').nth(1).and_then(|r| r.split_whitespace().next()).expect("an id in the output").to_string();
+    let t = check_in(&root, &format!("#{id}"));
+    assert!(t.contains(&format!("#{id}")), "{t}");
+    assert!(t.contains("in ["), "a trace line shows an interval: {t}");
+    assert!(t.lines().count() > 2, "{t}");
+}
+
+#[test]
+fn json_findings_carry_confidence_and_trace() {
+    let root = project("flow_json", &[("bad.c", OVERFLOW_BAD)]);
+    let s = t_check(Some(root.to_str().unwrap()), Some("int"), None, true).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+    let f = v["findings"].as_array().unwrap().iter().find(|f| f["rule"] == "int-overflow").expect("an int-overflow finding");
+    assert_eq!(f["conf"].as_str(), Some("certain"), "{f}");
+    assert!(f["trace"].as_str().is_some_and(|t| t.contains("in [")), "{f}");
+}
+
+#[test]
+fn graphify_ignore_silences_a_flow_rule_on_its_line() {
+    let src: String = OVERFLOW_BAD.lines().map(|l| if l.contains("data + 1") || l.contains("data++") { format!("{l} // graphify-ignore: int-overflow\n") } else { format!("{l}\n") }).collect();
+    assert_ne!(src, OVERFLOW_BAD, "the fixture has an increment to annotate");
+    let root = project("flow_ignore", &[("bad.c", &src)]);
+    assert!(!check_in(&root, "int").contains("int-overflow\t"), "{}", check_in(&root, "int"));
+}
+
+#[test]
+fn a_function_over_the_budget_is_skipped_with_a_warning_and_the_others_are_still_analysed() {
+    let mut src = String::from("int big(int x) {\n");
+    for _ in 0..4000 {
+        src.push_str("  x = x + 1;\n");
+    }
+    src.push_str("  return x;\n}\nint zero(void) {\n  int z = 0;\n  return 5 / z;\n}\n");
+    let root = project("flow_budget", &[("big.c", &src)]);
+    let out = check_in(&root, "int");
+    assert!(out.contains("flow: skipped") && out.contains("big"), "{out}");
+    assert!(out.contains("div-zero"), "{out}");
+}
+
+#[test]
+fn a_broken_function_is_skipped_and_never_crashes_the_run() {
+    let root = project("flow_broken", &[("a.c", "int f( { int x = ;\n int g(void) { int z = 0; return 1 / z; }\n")]);
+    let out = check_in(&root, "int");
+    assert!(!out.is_empty());
+}
+
+#[test]
+fn the_flow_rules_are_listed_with_their_family_in_the_rule_table() {
+    let root = project("flow_table", &[("a.sh", "echo\n")]);
+    let t = check_in(&root, "rules");
+    for id in ["int-overflow", "mem-uaf", "taint-command", "idx-oob", "div-zero", "mem-leak", "taint-sql"] {
+        assert!(t.contains(&format!("{id}\t")), "{id} missing: {t}");
+    }
+    assert!(t.contains("rs-transmute\t") && t.contains("go-sql-concat\t") && t.contains("zig-ptr-cast\t"), "{t}");
+}
+
+#[test]
+fn a_finding_on_line_zero_does_not_panic_the_ignore_lookup() {
+    assert!(!ignored(&["x = 1"], 0, "int-overflow", ""));
+    assert!(ignored(&["y = 2 // graphify-ignore: int-overflow"], 1, "int-overflow", ""));
+    assert!(ignored(&["// graphify-ignore", "y = 2"], 2, "mem-leak", ""));
 }

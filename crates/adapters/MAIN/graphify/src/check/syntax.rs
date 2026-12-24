@@ -29,6 +29,15 @@ const RS: &[Lang] = &[Rust];
 const PY: &[Lang] = &[Python];
 const JS: &[Lang] = &[Js, Ts, Tsx];
 const TS: &[Lang] = &[Ts, Tsx];
+const GO: &[Lang] = &[Go];
+const JAVA: &[Lang] = &[Java];
+const CS: &[Lang] = &[Cs];
+const KT: &[Lang] = &[Kotlin];
+const PHP: &[Lang] = &[Lang::Php];
+const RB: &[Lang] = &[Ruby];
+const LUA: &[Lang] = &[Lang::Lua];
+const SWIFT: &[Lang] = &[Lang::Swift];
+const ZIG: &[Lang] = &[Lang::Zig];
 const DUP: &[Lang] = &[Python, Js, Ts, Tsx, Bash];
 const CX: &[Lang] = &[Rust, Python, Js, Ts, Tsx, C, Cpp, Go, Java, Cs, Php, Ruby, Kotlin, Bash, Lua, Swift, Scala];
 
@@ -140,6 +149,55 @@ pub const DEFS: &[Def] = &[
          (while_statement condition: (parenthesized_expression (assignment_expression) @hit))"),
     q!("ts-any", Sev::Info, TS, "explicit any switches the type checker off for that value", "typescript-eslint no-explicit-any",
         "(predefined_type) @hit", ts_any),
+    q!("rs-transmute", Sev::Warn, RS, "transmute reinterprets bits with no check of size, layout or validity", "clippy::transmute_ptr_to_ref, clippy::missing_transmute_annotations, CWE-704",
+        "(call_expression function: [(identifier) (scoped_identifier) (generic_function)] @f) @hit", rs_transmute),
+    q!("rs-from-raw-parts", Sev::Info, RS, "from_raw_parts trusts a pointer and a length it cannot check: null, alignment, bounds and lifetime are the caller's duty", "clippy::missing_safety_doc, miri, CWE-119",
+        "(call_expression function: [(identifier) (scoped_identifier)] @f) @hit", rs_raw_parts),
+    // ---- Go ----
+    q!("go-discarded-error", Sev::Warn, GO, "the result of a call is thrown away with `_ =`: an error goes unseen", "errcheck, staticcheck, go vet (partly)",
+        "(assignment_statement left: (expression_list (identifier) @u) right: (expression_list (call_expression)) ) @hit", go_discard),
+    q!("go-sql-concat", Sev::Error, GO, "SQL text built with + and passed to a query call: use placeholders", "gosec G202, CWE-89",
+        "(call_expression function: (selector_expression field: (field_identifier) @m (#any-of? @m \"Query\" \"QueryRow\" \"Exec\" \"QueryContext\" \"ExecContext\" \"QueryRowContext\")) arguments: (argument_list (binary_expression) @hit))"),
+    q!("go-weak-hash", Sev::Warn, GO, "md5 or sha1 is broken for anything that needs collision resistance", "gosec G401, G501, CWE-327",
+        "(call_expression function: (selector_expression operand: (identifier) @p (#any-of? @p \"md5\" \"sha1\") field: (field_identifier) @f (#any-of? @f \"New\" \"Sum\"))) @hit"),
+    // ---- Java ----
+    q!("java-empty-catch", Sev::Warn, JAVA, "empty catch block swallows the exception", "SpotBugs DE_MIGHT_IGNORE, PMD EmptyCatchBlock, errorprone EmptyCatch",
+        "(catch_clause body: (block) @hit)", empty_block),
+    q!("java-string-eq", Sev::Warn, JAVA, "== compares references: a string literal on one side wants equals()", "SpotBugs ES_COMPARING_STRINGS_WITH_EQ, errorprone ReferenceEquality",
+        "(binary_expression operator: [\"==\" \"!=\"] right: (string_literal)) @hit (binary_expression left: (string_literal) operator: [\"==\" \"!=\"]) @hit"),
+    q!("java-sql-concat", Sev::Error, JAVA, "SQL text built with + and passed to a statement call: use PreparedStatement parameters", "SpotBugs SQL_NONCONSTANT_STRING_PASSED_TO_EXECUTE, CWE-89",
+        "(method_invocation name: (identifier) @m (#any-of? @m \"executeQuery\" \"executeUpdate\" \"execute\" \"prepareStatement\" \"createQuery\" \"createNativeQuery\") arguments: (argument_list . (binary_expression) @hit))"),
+    // ---- C# ----
+    q!("cs-empty-catch", Sev::Warn, CS, "empty catch block swallows the exception", "CA1031, Roslyn analyzers, sonar S108",
+        "(catch_clause body: (block) @hit)", empty_block),
+    q!("cs-sql-concat", Sev::Error, CS, "SQL text built with + and assigned to CommandText: use parameters", "CA2100, CWE-89",
+        "(assignment_expression left: (member_access_expression name: (identifier) @n (#eq? @n \"CommandText\")) right: (binary_expression) @hit)"),
+    // ---- Kotlin ----
+    q!("kt-not-null-assert", Sev::Info, KT, "!! throws NullPointerException where the value is null", "detekt UnsafeCallOnNullableType, ktlint",
+        "(unary_expression) @hit", kt_bang),
+    // ---- PHP ----
+    q!("php-eval", Sev::Error, PHP, "eval and friends run text as code", "phpcs Generic.PHP.ForbiddenFunctions, psalm TaintedEval, CWE-95",
+        "(function_call_expression function: (name) @f (#any-of? @f \"eval\" \"create_function\" \"assert\")) @hit"),
+    q!("php-sql-concat", Sev::Error, PHP, "SQL text built by concatenation or interpolation and passed to a query call: use prepared statements", "psalm TaintedSql, CWE-89",
+        "(function_call_expression function: (name) @f (#any-of? @f \"mysql_query\" \"mysqli_query\" \"pg_query\" \"sqlite_query\") arguments: (arguments (argument [(binary_expression) (encapsed_string)] @hit)))", php_dynamic),
+    // ---- Ruby ----
+    q!("rb-eval", Sev::Error, RB, "eval runs text as code", "rubocop Security/Eval, brakeman, CWE-95",
+        "(call !receiver method: (identifier) @m (#any-of? @m \"eval\" \"instance_eval\" \"class_eval\")) @hit"),
+    q!("rb-system-interp", Sev::Warn, RB, "a command string with #{...} interpolation goes through the shell", "brakeman Command Injection, CWE-78",
+        "(call !receiver method: (identifier) @m (#any-of? @m \"system\" \"exec\" \"spawn\") arguments: (argument_list (string (interpolation)))) @hit"),
+    // ---- Lua ----
+    q!("lua-load-string", Sev::Warn, LUA, "loadstring and load run text as code", "luacheck, CWE-95",
+        "(function_call name: (identifier) @n (#any-of? @n \"loadstring\" \"load\" \"dostring\")) @hit"),
+    q!("lua-execute-concat", Sev::Warn, LUA, "a command built with .. goes through the shell", "CWE-78",
+        "(function_call name: (dot_index_expression table: (identifier) @t (#any-of? @t \"os\" \"io\") field: (identifier) @f (#any-of? @f \"execute\" \"popen\")) arguments: (arguments (binary_expression) )) @hit"),
+    // ---- Swift ----
+    q!("swift-try-bang", Sev::Warn, SWIFT, "try! crashes when the call throws", "SwiftLint force_try",
+        "(try_expression (try_operator) @op (#eq? @op \"try!\")) @hit"),
+    q!("swift-force-unwrap", Sev::Info, SWIFT, "! crashes when the optional is nil", "SwiftLint force_unwrapping",
+        "(postfix_expression operation: (bang)) @hit"),
+    // ---- Zig ----
+    q!("zig-ptr-cast", Sev::Info, ZIG, "@ptrCast and @alignCast are unchecked in ReleaseFast and ReleaseSmall", "zig safety docs, CWE-704",
+        "(builtin_function (builtin_identifier) @b (#any-of? @b \"@ptrCast\" \"@alignCast\" \"@intFromPtr\" \"@ptrFromInt\")) @hit"),
     // ---- walks ----
     Def { id: "dup-definition", sev: Sev::Warn, langs: DUP, msg: "second definition of a function in the same scope replaces the first", refs: "ruff F811, pylint E0102, eslint no-redeclare", body: Body::Walk(dup_definition) },
     Def { id: "complex-function", sev: Sev::Info, langs: CX, msg: "function has more branches than the limit", refs: "clang-tidy readability-function-cognitive-complexity, clippy::cognitive_complexity, lizard CCN", body: Body::Walk(complexity) },
@@ -431,6 +489,39 @@ fn c_return(ctx: &Ctx, n: Node) -> Option<String> {
     // no return anywhere, and no way the function ends otherwise: an endless loop, exit, abort, a jump, assembly
     let escapes = ["return", "while (1)", "while(1)", "for (;;)", "for(;;)", "exit(", "abort(", "longjmp", "unreachable", "asm", "__builtin_trap", "panic", "die(", "fatal", "BUG(", "throw"];
     (!escapes.iter().any(|e| body.contains(e))).then(String::new)
+}
+
+fn rs_transmute(ctx: &Ctx, n: Node) -> Option<String> {
+    let f = n.child_by_field_name("function")?;
+    let t = ctx.t(f);
+    let last = t.split("::<").next().unwrap_or(t).rsplit("::").next().unwrap_or("");
+    (last == "transmute" && !rs_in_test(ctx, n)).then(String::new)
+}
+
+fn rs_raw_parts(ctx: &Ctx, n: Node) -> Option<String> {
+    let t = ctx.t(n.child_by_field_name("function")?);
+    (t.ends_with("from_raw_parts") || t.ends_with("from_raw_parts_mut")).then(|| "length and pointer are not checked".to_string()).filter(|_| !rs_in_test(ctx, n))
+}
+
+/// `_ = f()` with a single blank on the left
+fn go_discard(ctx: &Ctx, n: Node) -> Option<String> {
+    let left = n.child_by_field_name("left")?;
+    (left.named_child_count() == 1 && ctx.t(left).trim() == "_").then(String::new)
+}
+
+/// a block with no statement and no comment: a comment says the silence is on purpose
+fn empty_block(_ctx: &Ctx, n: Node) -> Option<String> {
+    (n.named_child_count() == 0).then(String::new)
+}
+
+fn kt_bang(ctx: &Ctx, n: Node) -> Option<String> {
+    ctx.t(n).trim_end().ends_with("!!").then(String::new)
+}
+
+/// a string with a variable in it: `"..." . $x` or `"... $x"`
+fn php_dynamic(ctx: &Ctx, n: Node) -> Option<String> {
+    let t = ctx.t(n);
+    (t.contains('$') && (n.kind() == "binary_expression" || t.contains('$'))).then(String::new)
 }
 
 fn c_empty(ctx: &Ctx, n: Node) -> Option<String> {
@@ -786,7 +877,7 @@ fn dup_definition(ctx: &Ctx, root: Node, out: &mut Vec<Raw>) {
                 }
                 let line = ch.start_position().row as u32 + 1;
                 match seen.get(&name) {
-                    Some(first) => out.push(Raw { line, text: name.clone(), note: format!("first at line {first}") }),
+                    Some(first) => out.push(Raw { line, text: name.clone(), note: format!("first at line {first}"), ..Raw::default() }),
                     None => {
                         seen.insert(name, line);
                     }
@@ -836,7 +927,7 @@ fn complexity(ctx: &Ctx, root: Node, out: &mut Vec<Raw>) {
             stack.extend(kids(n));
         }
         if score > ctx.limits.max_complexity {
-            out.push(Raw { line: f.start_position().row as u32 + 1, text: name_of(ctx, f), note: format!("complexity {score}") });
+            out.push(Raw { line: f.start_position().row as u32 + 1, text: name_of(ctx, f), note: format!("complexity {score}"), ..Raw::default() });
         }
     }
 }

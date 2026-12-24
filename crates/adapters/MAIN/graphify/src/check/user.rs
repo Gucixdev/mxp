@@ -296,7 +296,7 @@ pub fn add_rules(rs: &mut RuleSet, rules: Vec<UserRule>) {
             continue;
         }
         let idx = rs.metas.len();
-        rs.metas.push(Meta { id: r.id.clone(), sev: r.sev, msg: r.msg.clone(), refs: String::new(), langs: r.langs.iter().map(|l| l.name()).collect::<Vec<_>>().join(","), origin: "user" });
+        rs.metas.push(Meta { id: r.id.clone(), sev: r.sev, msg: r.msg.clone(), refs: String::new(), langs: r.langs.iter().map(|l| l.name()).collect::<Vec<_>>().join(","), origin: "user", fam: "" });
         for (name, q) in compiled {
             let hit = q.capture_index_for_name("hit").unwrap_or(0);
             rs.plans.entry(name).or_default().push(Plan { rule: idx, kind: Kind::Query { q, hit, filter: None } });
