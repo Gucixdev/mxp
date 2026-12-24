@@ -131,6 +131,11 @@ pub fn find_secret(s: &str) -> Option<&'static str> {
     None
 }
 
+/// The first line (counting from 1) that holds a secret-looking string, and what kind it is.
+pub fn find_secret_line(s: &str) -> Option<(usize, &'static str)> {
+    s.lines().enumerate().find_map(|(i, l)| find_secret(l).map(|k| (i + 1, k)))
+}
+
 /// Replaces tokens (known ones, well-known prefixes) and user:password in URLs with `***`.
 pub fn redact(s: &str) -> String {
     let mut out = s.to_string();

@@ -5,10 +5,18 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "status|log|diff|show|branches|tags|remotes|stash",
+            "description": "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash",
+            "type": "string"
+          },
+          "as": {
+            "description": "json for structured output",
             "type": "string"
           },
           "file": {
+            "type": "string"
+          },
+          "id": {
+            "description": "stash number",
             "type": "string"
           },
           "n": {
@@ -20,7 +28,7 @@
             "type": "string"
           },
           "ref": {
-            "description": "commit, branch, a..b; diff: staged",
+            "description": "commit, branch, a..b; diff, hunks: staged",
             "type": "string"
           }
         },
@@ -39,11 +47,15 @@
             "description": "lines|history|who|summary",
             "type": "string"
           },
+          "as": {
+            "description": "json",
+            "type": "string"
+          },
           "file": {
             "type": "string"
           },
           "lines": {
-            "description": "10-20 or :function",
+            "description": "10-20 or :function; who: owners of it",
             "type": "string"
           },
           "n": {
@@ -101,7 +113,15 @@
       "inputSchema": {
         "properties": {
           "action": {
-            "description": "info|issues|issue|prs|pr|ci|job|releases",
+            "description": "info|tree|log|contributors|issues|issue|prs|pr|ci|job|releases",
+            "type": "string"
+          },
+          "as": {
+            "description": "json for structured output",
+            "type": "string"
+          },
+          "file": {
+            "description": "tree, log: folder or file in the repo",
             "type": "string"
           },
           "id": {
@@ -111,14 +131,22 @@
           "n": {
             "type": "integer"
           },
+          "page": {
+            "description": "list pages, from 1",
+            "type": "integer"
+          },
           "path": {
             "type": "string"
           },
           "q": {
             "type": "string"
           },
+          "recursive": {
+            "description": "tree: every file below",
+            "type": "boolean"
+          },
           "ref": {
-            "description": "ci: branch or all",
+            "description": "branch or tag; ci: branch or all",
             "type": "string"
           },
           "repo": {
@@ -126,7 +154,7 @@
             "type": "string"
           },
           "state": {
-            "description": "open|closed|all",
+            "description": "open|closed|all (prs: merged)",
             "type": "string"
           }
         },
@@ -141,8 +169,15 @@
       "description": "The only writer. Without confirm=true it shows the plan. No force, no delete.",
       "inputSchema": {
         "properties": {
+          "accept": {
+            "description": "push, commit: reviewed findings to pass (file:line or path); needs reason",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "action": {
-            "description": "commit|branch|push|pr|issue|comment",
+            "description": "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment",
             "type": "string"
           },
           "base": {
@@ -164,7 +199,7 @@
             "type": "array"
           },
           "id": {
-            "description": "comment: number",
+            "description": "comment: number; stage, unstage: hunk id; fixup: commit",
             "type": "string"
           },
           "kind": {
@@ -180,6 +215,10 @@
             "type": "string"
           },
           "path": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "why accept is safe",
             "type": "string"
           },
           "repo": {

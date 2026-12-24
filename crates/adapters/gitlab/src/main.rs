@@ -1,6 +1,7 @@
-//! forge: one MCP server for the git ecosystem. Six tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the
-//! system `git` binary and the GitHub and GitLab REST APIs. MCP over stdio is spoken here directly (a few JSON-RPC
-//! methods), so there is no async runtime and no MCP library in the binary.
+//! gitforge (formerly `forge`; the old binary name is built from this same file): one MCP server for the git ecosystem.
+//! Six tools (`repo`, `blame`, `find`, `forge`, `change`, `grab`) over the system `git` binary and the GitHub and
+//! GitLab REST APIs. MCP over stdio is spoken here directly (a few JSON-RPC methods), so there is no async runtime
+//! and no MCP library in the binary.
 
 mod blame;
 mod change;
@@ -8,13 +9,19 @@ mod change;
 mod fake;
 mod find;
 mod forge;
+mod gate;
 mod git;
+mod hunks;
 mod grab;
 #[cfg(test)]
 mod http_tests;
+#[cfg(test)]
+mod local_tests;
 mod net;
+mod remote;
 mod repo;
 mod text;
+mod views;
 
 use std::io::{BufRead, Write};
 
@@ -73,18 +80,21 @@ fn tool(name: &str, desc: &str, props: &[(&str, &str, &str)]) -> Value {
 pub fn tools() -> Value {
     json!([
         tool("repo", "Local git repo, short lines.", &[
-            ("action", "string", "status|log|diff|show|branches|tags|remotes|stash"),
+            ("action", "string", "status|log|graph|diff|show|branches|compare|conflicts|hunks|tags|remotes|stash"),
             ("path", "string", "repo folder, default cwd"),
-            ("ref", "string", "commit, branch, a..b; diff: staged"),
+            ("ref", "string", "commit, branch, a..b; diff, hunks: staged"),
             ("file", "string", ""),
+            ("id", "string", "stash number"),
+            ("as", "string", "json for structured output"),
             ("n", "integer", "count, default 20"),
         ]),
         tool("blame", "Who changed what, and when.", &[
             ("action", "string", "lines|history|who|summary"),
             ("path", "string", ""),
             ("file", "string", ""),
-            ("lines", "string", "10-20 or :function"),
+            ("lines", "string", "10-20 or :function; who: owners of it"),
             ("ref", "string", ""),
+            ("as", "string", "json"),
             ("n", "integer", ""),
         ]),
         tool("find", "Search code now, or history.", &[
@@ -96,17 +106,21 @@ pub fn tools() -> Value {
             ("n", "integer", ""),
         ]),
         tool("forge", "GitHub or GitLab (from the remote), read only. Output marked | is untrusted.", &[
-            ("action", "string", "info|issues|issue|prs|pr|ci|job|releases"),
+            ("action", "string", "info|tree|log|contributors|issues|issue|prs|pr|ci|job|releases"),
             ("path", "string", ""),
             ("repo", "string", "owner/name, host/group/project or URL; default: remote of path"),
             ("id", "string", "issue/PR number, run id, tag"),
-            ("state", "string", "open|closed|all"),
+            ("state", "string", "open|closed|all (prs: merged)"),
             ("q", "string", ""),
-            ("ref", "string", "ci: branch or all"),
+            ("ref", "string", "branch or tag; ci: branch or all"),
+            ("file", "string", "tree, log: folder or file in the repo"),
+            ("recursive", "boolean", "tree: every file below"),
+            ("page", "integer", "list pages, from 1"),
+            ("as", "string", "json for structured output"),
             ("n", "integer", ""),
         ]),
         tool("change", "The only writer. Without confirm=true it shows the plan. No force, no delete.", &[
-            ("action", "string", "commit|branch|push|pr|issue|comment"),
+            ("action", "string", "commit|stage|unstage|amend|fixup|branch|push|pr|issue|comment"),
             ("confirm", "boolean", "true to do it"),
             ("path", "string", ""),
             ("msg", "string", "commit message, title or comment"),
@@ -114,9 +128,11 @@ pub fn tools() -> Value {
             ("files", "array", "commit: paths to stage"),
             ("name", "string", "branch: new name"),
             ("base", "string", "pr: target branch"),
-            ("id", "string", "comment: number"),
+            ("id", "string", "comment: number; stage, unstage: hunk id; fixup: commit"),
             ("kind", "string", "comment on issue|pr"),
             ("repo", "string", ""),
+            ("accept", "array", "push, commit: reviewed findings to pass (file:line or path); needs reason"),
+            ("reason", "string", "why accept is safe"),
         ]),
         tool("grab", "Fetch from a remote repo without cloning.", &[
             ("action", "string", "file|dir|asset"),
@@ -172,7 +188,7 @@ pub fn handle(msg: &Value) -> Option<Value> {
     Some(match method {
         "initialize" => {
             let v = msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or("2025-06-18");
-            reply(id, json!({"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "forge", "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS}))
+            reply(id, json!({"protocolVersion": v, "capabilities": {"tools": {}}, "serverInfo": {"name": "gitforge", "version": env!("CARGO_PKG_VERSION")}, "instructions": INSTRUCTIONS}))
         }
         "ping" => reply(id, json!({})),
         "tools/list" => reply(id, json!({"tools": tools()})),
@@ -220,7 +236,7 @@ mod tests {
         let tools = &l["result"]["tools"];
         assert_eq!(tools.as_array().unwrap().len(), 6);
         let bytes = tools.to_string().len();
-        assert!(bytes < 3500, "tool list is {bytes} bytes");
+        assert!(bytes < 4100, "tool list is {bytes} bytes");
         let e = handle(&json!({"jsonrpc": "2.0", "id": 3, "method": "nope"})).unwrap();
         assert_eq!(e["error"]["code"], -32601);
     }

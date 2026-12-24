@@ -32,7 +32,7 @@ pub fn rule(server: &str, tool: &str, args: &Value) -> Option<&'static str> {
             "find" if w.iter().any(|a| *a == "-name" || *a == "-iname") => return Some("hint: graphify.find locates symbols and files from the index; find only walks the disk."),
             "cat" | "head" | "tail" | "sed" | "less" if source_file(&w) => return Some("hint: graphify.show returns one symbol's body or a range, not the whole file; an outline first costs less."),
             "curl" | "wget" => return Some("hint: a web page is mediactx.read (Markdown), an API call is an own tool with a host list (codemode.tool); both keep keys and output out of the shell."),
-            "git" if !w.iter().skip(1).any(|a| ["push", "clone", "fetch", "pull"].contains(a)) => return Some("hint: forge.repo, forge.blame, forge.find and forge.change do git and GitHub/GitLab with fixed arguments and a dry run for writes."),
+            "git" if !w.iter().skip(1).any(|a| ["push", "clone", "fetch", "pull"].contains(a)) => return Some("hint: gitforge.repo, gitforge.blame, gitforge.find and gitforge.change do git and GitHub/GitLab with fixed arguments and a dry run for writes."),
             _ => {}
         }
     }
@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn network_and_git_have_their_own_servers() {
         assert!(run("curl -s https://x.test/a").unwrap().contains("mediactx.read"));
-        assert!(run("git log --oneline -5").unwrap().contains("forge."));
+        assert!(run("git log --oneline -5").unwrap().contains("gitforge."));
         assert!(run("git push origin main").is_none());
     }
 

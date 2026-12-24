@@ -59,9 +59,9 @@ idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/MAIN/llmwiki/tools.json"
 
 [[server]]
-name = "forge"
-command = "/path/to/mxp/target/release/forge"
-about = "git, GitHub and GitLab: repo, blame, find, forge (issues, PRs, CI), change (writes need confirm=true), grab"
+name = "gitforge"
+command = "/path/to/mxp/target/release/gitforge"
+about = "git, GitHub and GitLab: repo, blame, find, forge (stats, tree, log, issues, PRs, CI), change (writes need confirm=true, push runs publish-check), grab"
 tier = "trusted"
 idle_s = 120
 manifest = "/path/to/mxp/crates/adapters/gitlab/tools.json"

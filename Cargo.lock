@@ -392,14 +392,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "forge"
-version = "0.0.1"
-dependencies = [
- "serde_json",
- "ureq",
-]
-
-[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -516,6 +508,14 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "gitforge"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

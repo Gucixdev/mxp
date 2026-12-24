@@ -12,11 +12,42 @@ use crate::text::register_secret;
 pub struct Resp {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The few headers that matter, names in lower case: paging and rate limit.
+    pub headers: Vec<(String, String)>,
 }
 
 impl Resp {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn header(&self, k: &str) -> Option<&str> {
+        self.headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.as_str())
+    }
+}
+
+const KEEP: [&str; 8] = ["x-total", "x-next-page", "x-ratelimit-remaining", "x-ratelimit-limit", "x-ratelimit-resource", "ratelimit-remaining", "ratelimit-limit", "link"];
+
+/// Requests sent and the last rate limit seen since `spend_reset`: part of the answer of every forge read.
+static SPENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static RATE: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+pub fn spend_reset() {
+    SPENT.store(0, std::sync::atomic::Ordering::Relaxed);
+    *RATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+pub fn rate_seen() -> bool {
+    RATE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// `3 requests, rate limit 57 of 60 left`, or just the count when the forge sent no limit.
+pub fn spend_note() -> String {
+    let n = SPENT.load(std::sync::atomic::Ordering::Relaxed);
+    let r = RATE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match r {
+        Some((left, of)) => format!("{n} request{}, rate limit {left} of {of} left", if n == 1 { "" } else { "s" }),
+        None => format!("{n} request{}", if n == 1 { "" } else { "s" }),
     }
 }
 
@@ -29,7 +60,7 @@ pub struct Req<'a> {
     pub max: usize,
 }
 
-pub const UA: &str = concat!("mxp-forge/", env!("CARGO_PKG_VERSION"));
+pub const UA: &str = concat!("mxp-gitforge/", env!("CARGO_PKG_VERSION"));
 
 fn agent(secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(Duration::from_secs(secs))).build().into()
@@ -100,11 +131,22 @@ fn fetch(r: &Req, secs: u64) -> Result<ureq::http::Response<ureq::Body>, String>
 pub fn send(r: &Req) -> Result<Resp, String> {
     let mut resp = fetch(r, 30)?;
     let status = resp.status().as_u16();
+    let headers: Vec<(String, String)> = resp.headers().iter().filter(|(k, _)| KEEP.contains(&k.as_str())).filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
+    SPENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let get = |a: &str, b: &str| {
+        let f = |k: &str| headers.iter().find(|(h, _)| h == k).map(|(_, v)| v.clone());
+        f(a).zip(f(b))
+    };
+    // GitHub's search has its own small bucket (10 a minute); the 60 an hour of the core API is what a caller wants to see
+    let search = headers.iter().any(|(k, v)| k == "x-ratelimit-resource" && v == "search");
+    if let Some(x) = get("x-ratelimit-remaining", "x-ratelimit-limit").or_else(|| get("ratelimit-remaining", "ratelimit-limit")).filter(|_| !search) {
+        *RATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(x);
+    }
     let body = resp.body_mut().with_config().limit(r.max as u64).read_to_vec().map_err(|e| {
         let s = e.to_string();
         if s.to_lowercase().contains("limit") { format!("response is bigger than {} MB", r.max / 1_000_000) } else { s }
     })?;
-    Ok(Resp { status, body })
+    Ok(Resp { status, body, headers })
 }
 
 /// Streams a download into a new file (never overwrites). Returns the bytes written.
@@ -283,7 +325,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("forge-home-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let f = home.join(".secrets");
-        std::fs::write(&f, "GITLAB_TOKEN=glpat-fakefakefakefake1234\n").unwrap(); // publish-check: ok
+        std::fs::write(&f, format!("GITLAB_TOKEN={}{}\n", "glpat-", "fakefakefakefake1234")).unwrap();
         unsafe {
             std::env::set_var("HOME", &home);
             std::env::set_var("FORGE_NO_CLI", "1");

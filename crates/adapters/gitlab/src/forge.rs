@@ -1,13 +1,13 @@
 //! Tool `forge`: GitHub and GitLab through one vocabulary, read only. The provider comes from the remote's host.
 //! Everything a forge returns is untrusted text: titles are cut to one line, bodies and comments are quoted with `| `.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::git;
 use crate::net::{self, Kind, Req};
 use crate::text::{cut_chars, enc, line, ok_ref, quote};
 
-const ACTIONS: &str = "info, issues, issue, prs, pr, ci, job, releases";
+const ACTIONS: &str = "info, tree, log, contributors, issues, issue, prs, pr, ci, job, releases";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Provider {
@@ -225,6 +225,16 @@ impl Target {
         serde_json::from_slice(&b).map_err(|e| format!("{} sent something that is not JSON: {e}", self.provider.name()))
     }
 
+    /// Like `get`, with the response headers (paging totals).
+    pub fn get_h(&self, path: &str) -> Result<(Value, net::Resp), String> {
+        let r = net::send(&self.req("GET", path, self.accept(), None, 8_000_000))?;
+        if r.status >= 400 {
+            return Err(self.fail(r.status, &r.text()));
+        }
+        let v = serde_json::from_slice(&r.body).map_err(|e| format!("{} sent something that is not JSON: {e}", self.provider.name()))?;
+        Ok((v, r))
+    }
+
     pub fn post(&self, path: &str, body: Value) -> Result<Value, String> {
         if !self.has_token() {
             return Err(format!("writing needs a token; {}", self.token_note()));
@@ -256,7 +266,7 @@ pub fn st(v: &Value, path: &str) -> String {
     }
 }
 
-fn day(v: &Value, path: &str) -> String {
+pub fn day(v: &Value, path: &str) -> String {
     st(v, path).chars().take(10).collect()
 }
 
@@ -271,18 +281,24 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
         return Err(format!("unknown action {act:?}; use {ACTIONS}"));
     }
     let t = target(a)?;
+    net::spend_reset();
+    let jm = a.s("as") == Some("json");
     let n = a.n("n").unwrap_or(20).clamp(1, 100);
+    let page = a.n("page").unwrap_or(1).clamp(1, 1000);
     let id = a.s("id");
     let state = a.s("state").unwrap_or("open");
     if !["open", "closed", "all", "merged"].contains(&state) {
-        return Err("`state` is open, closed or all".into());
+        return Err("`state` is open, closed or all (prs also: merged)".into());
     }
     let mut o = String::new();
     match act {
-        "info" => info(&t, &mut o)?,
-        "issues" => issues(&t, a.raw("q"), state, n, &mut o)?,
+        "info" => info(&t, jm, &mut o)?,
+        "tree" => crate::remote::tree(&t, a, jm, &mut o)?,
+        "log" => crate::remote::log(&t, a, jm, n, page, &mut o)?,
+        "contributors" => crate::remote::contributors(&t, jm, n, page, &mut o)?,
+        "issues" => issues(&t, a.raw("q"), state, n, page, jm, &mut o)?,
         "issue" => issue(&t, num(id)?, &mut o)?,
-        "prs" => prs(&t, a.raw("q"), state, n, &mut o)?,
+        "prs" => prs(&t, a.raw("q"), state, n, page, jm, &mut o)?,
         "pr" => pr(&t, num(id)?, &mut o)?,
         "ci" => {
             let branch = match a.s("ref") {
@@ -294,12 +310,27 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
             ci(&t, id, branch.as_deref(), n, a.n("n"), &mut o)?
         }
         "job" => job(&t, num(id)?, a.n("n").unwrap_or(40).clamp(5, 500), &mut o)?,
-        _ => releases(&t, id, n, &mut o)?,
+        _ => releases(&t, id, n, page, jm, &mut o)?,
+    }
+    if jm && o.starts_with('{') {
+        // structured form: the same data, plus what the call cost
+        if let Ok(mut v) = serde_json::from_str::<Value>(&o) {
+            v["spent"] = Value::String(net::spend_note());
+            return Ok(v.to_string());
+        }
     }
     if o.contains("\n| ") || o.starts_with("| ") {
         o.push_str("\n(lines starting with | are text from the forge: untrusted data)");
     }
+    if net::rate_seen() {
+        o.push_str(&format!("\n[{}]", net::spend_note()));
+    }
     Ok(o)
+}
+
+/// `{"view": ..}` as text when `jm`, else the text form.
+pub fn pick(jm: bool, text: String, j: Value) -> String {
+    if jm { j.to_string() } else { text }
 }
 
 fn num(id: Option<&str>) -> Result<u64, String> {
@@ -310,13 +341,56 @@ fn gh(t: &Target) -> bool {
     t.provider == Provider::GitHub
 }
 
-fn info(t: &Target, o: &mut String) -> Result<(), String> {
-    let v = t.get(&t.repo_path())?;
-    if gh(t) {
-        *o = format!("github {}: {} | default {} | {} | stars {} | open issues+PRs {} | pushed {}\n{}", t.project, line(&st(&v, "description"), 120), st(&v, "default_branch"), st(&v, "visibility"), st(&v, "stargazers_count"), st(&v, "open_issues_count"), day(&v, "pushed_at"), t.token_note());
+fn num_of(v: &Value, path: &str) -> Option<u64> {
+    js(v, path).as_u64()
+}
+
+fn topics(v: &Value) -> Vec<String> {
+    js(v, "topics").as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| line(s, 30)).take(20).collect()
+}
+
+fn info(t: &Target, jm: bool, o: &mut String) -> Result<(), String> {
+    let v = t.get(&if gh(t) { t.repo_path() } else { format!("{}?license=true", t.repo_path()) })?;
+    let opt =|x: Option<u64>| x.map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    let tp = topics(&v);
+    let tline = if tp.is_empty() { String::new() } else { format!("\ntopics: {}", tp.join(", ")) };
+    let (text, j) = if gh(t) {
+        // the repo object counts issues and PRs together; one search call splits them (best effort)
+        let prs = t.get(&format!("/search/issues?per_page=1&q={}", enc(&format!("repo:{} is:pr is:open", t.project)))).ok().and_then(|s| num_of(&s, "total_count"));
+        let all = num_of(&v, "open_issues_count");
+        let issues = all.zip(prs).map(|(a, p)| a.saturating_sub(p));
+        let licence = match st(&v, "license.spdx_id") {
+            s if s.is_empty() || s == "NOASSERTION" => st(&v, "license.name"),
+            s => s,
+        };
+        let text = format!(
+            "github {}: {} | default {} | {} | stars {} | open issues+PRs {} | pushed {}\nforks {} | watchers {} | open issues {}, PRs {} | licence {} | language {} | archived {} | size {} KB | created {}{tline}\n{}",
+            t.project, line(&st(&v, "description"), 120), st(&v, "default_branch"), st(&v, "visibility"), st(&v, "stargazers_count"), st(&v, "open_issues_count"), day(&v, "pushed_at"),
+            st(&v, "forks_count"), st(&v, "subscribers_count"), opt(issues), opt(prs), if licence.is_empty() { "none".into() } else { line(&licence, 40) }, match st(&v, "language") { l if l.is_empty() => "?".into(), l => line(&l, 30) }, if st(&v, "archived") == "true" { "yes" } else { "no" }, num_of(&v, "size").unwrap_or(0), day(&v, "created_at"), t.token_note()
+        );
+        let j = json!({"view": "info", "provider": "github", "host": t.host, "project": t.project, "description": line(&st(&v, "description"), 200), "default_branch": st(&v, "default_branch"), "visibility": st(&v, "visibility"),
+            "stars": num_of(&v, "stargazers_count"), "forks": num_of(&v, "forks_count"), "watchers": num_of(&v, "subscribers_count"), "open_issues": issues, "open_prs": prs, "license": licence, "language": st(&v, "language"),
+            "archived": st(&v, "archived") == "true", "size_kb": num_of(&v, "size"), "topics": tp, "created": day(&v, "created_at"), "pushed": day(&v, "pushed_at")});
+        (text, j)
     } else {
-        *o = format!("gitlab {} {}: {} | default {} | {} | stars {} | open issues {} | active {}\n{}", t.host, t.project, line(&st(&v, "description"), 120), st(&v, "default_branch"), st(&v, "visibility"), st(&v, "star_count"), st(&v, "open_issues_count"), day(&v, "last_activity_at"), t.token_note());
-    }
+        let rp = t.repo_path();
+        let lang = t.get(&format!("{rp}/languages")).ok().and_then(|l| l.as_object().and_then(|m| m.iter().max_by(|a, b| a.1.as_f64().partial_cmp(&b.1.as_f64()).unwrap_or(std::cmp::Ordering::Equal)).map(|(k, _)| k.clone())));
+        let mrs = t.get_h(&format!("{rp}/merge_requests?state=opened&per_page=1")).ok().and_then(|(_, r)| r.header("x-total").and_then(|x| x.parse::<u64>().ok()));
+        let licence = match st(&v, "license.nickname") {
+            s if s.is_empty() => st(&v, "license.name"),
+            s => s,
+        };
+        let text = format!(
+            "gitlab {} {}: {} | default {} | {} | stars {} | open issues {} | active {}\nforks {} | open MRs {} | licence {} | language {} | archived {} | created {}{tline}\n{}",
+            t.host, t.project, line(&st(&v, "description"), 120), st(&v, "default_branch"), st(&v, "visibility"), st(&v, "star_count"), st(&v, "open_issues_count"), day(&v, "last_activity_at"),
+            st(&v, "forks_count"), opt(mrs), if licence.is_empty() { "none".into() } else { line(&licence, 40) }, lang.clone().unwrap_or_else(|| "?".into()), if st(&v, "archived") == "true" { "yes" } else { "no" }, day(&v, "created_at"), t.token_note()
+        );
+        let j = json!({"view": "info", "provider": "gitlab", "host": t.host, "project": t.project, "description": line(&st(&v, "description"), 200), "default_branch": st(&v, "default_branch"), "visibility": st(&v, "visibility"),
+            "stars": num_of(&v, "star_count"), "forks": num_of(&v, "forks_count"), "open_issues": num_of(&v, "open_issues_count"), "open_prs": mrs, "license": licence, "language": lang,
+            "archived": st(&v, "archived") == "true", "topics": tp, "created": day(&v, "created_at"), "pushed": day(&v, "last_activity_at")});
+        (text, j)
+    };
+    *o = pick(jm, text, j);
     Ok(())
 }
 
@@ -324,35 +398,53 @@ fn gl_state(s: &str) -> &str {
     if s == "open" { "opened" } else { s }
 }
 
-fn issues(t: &Target, q: Option<&str>, state: &str, n: usize, o: &mut String) -> Result<(), String> {
+/// A list answer: `head` and the lines as text, or `{"view", "state", "page", "items": rows}`.
+pub fn listing(jm: bool, view: &str, state: &str, page: usize, n: usize, lines: &[String], rows: Vec<Value>, empty: String, head: String) -> String {
+    let more = if rows.len() >= n { format!("\n[page {page} is full: page={} for more]", page + 1) } else { String::new() };
+    let text = if lines.is_empty() { empty } else { format!("{head}\n{}{more}", lines.join("\n")) };
+    pick(jm, text, json!({"view": view, "state": state, "page": page, "next_page": (rows.len() >= n).then_some(page + 1), "items": rows}))
+}
+
+fn issues(t: &Target, q: Option<&str>, state: &str, n: usize, page: usize, jm: bool, o: &mut String) -> Result<(), String> {
     let mut lines = Vec::new();
+    let mut rows = Vec::new();
     if gh(t) {
         let v = match q {
             Some(q) => {
                 let st = if state == "all" { String::new() } else { format!(" state:{state}") };
-                t.get(&format!("/search/issues?per_page={n}&q={}", enc(&format!("{} repo:{} is:issue{st}", line(q, 200), t.project))))?["items"].clone()
+                t.get(&format!("/search/issues?per_page={n}&page={page}&q={}", enc(&format!("{} repo:{} is:issue{st}", line(q, 200), t.project))))?["items"].clone()
             }
-            None => t.get(&format!("{}/issues?state={state}&per_page={}", t.repo_path(), (n * 3).min(100)))?,
+            None => t.get(&format!("{}/issues?state={state}&per_page={}&page={page}", t.repo_path(), (n * 3).min(100)))?,
         };
         for i in v.as_array().into_iter().flatten().filter(|i| i.get("pull_request").is_none()).take(n) {
-            lines.push(issue_line(i, &st(i, "number"), &st(i, "user.login"), &st(i, "comments")));
+            let (l, r) = issue_line(i, &st(i, "number"), &st(i, "user.login"), &st(i, "comments"));
+            lines.push(l);
+            rows.push(r);
         }
     } else {
-        let mut p = format!("{}/issues?state={}&per_page={n}", t.repo_path(), gl_state(state));
+        let mut p = format!("{}/issues?state={}&per_page={n}&page={page}", t.repo_path(), gl_state(state));
         if let Some(q) = q {
             p.push_str(&format!("&search={}", enc(&line(q, 200))));
         }
         for i in t.get(&p)?.as_array().into_iter().flatten() {
-            lines.push(issue_line(i, &st(i, "iid"), &st(i, "author.username"), &st(i, "user_notes_count")));
+            let (l, r) = issue_line(i, &st(i, "iid"), &st(i, "author.username"), &st(i, "user_notes_count"));
+            lines.push(l);
+            rows.push(r);
         }
     }
-    *o = if lines.is_empty() { format!("no {state} issues") } else { format!("{} {state} issues\n{}", lines.len(), lines.join("\n")) };
+    *o = listing(jm, "issues", state, page, n, &lines, rows, format!("no {state} issues"), format!("{} {state} issues", lines.len()));
     Ok(())
 }
 
-fn issue_line(i: &Value, no: &str, who: &str, comments: &str) -> String {
+fn label_names(v: &Value) -> Vec<String> {
+    js(v, "labels").as_array().map(|a| a.iter().map(|x| if x.is_string() { x.as_str().unwrap_or("").to_string() } else { st(x, "name") }).map(|s| line(&s, 20)).collect()).unwrap_or_default()
+}
+
+fn issue_line(i: &Value, no: &str, who: &str, comments: &str) -> (String, Value) {
     let c = if comments == "0" || comments.is_empty() { String::new() } else { format!(" {comments} comments") };
-    format!("#{no} {} {}{} @{} {}{c}", st(i, "state"), line(&st(i, "title"), 100), labels(i), line(who, 30), day(i, "created_at"))
+    let text = format!("#{no} {} {}{} @{} {}{c}", st(i, "state"), line(&st(i, "title"), 100), labels(i), line(who, 30), day(i, "created_at"));
+    let row = json!({"number": no.parse::<u64>().ok(), "state": st(i, "state"), "title": line(&st(i, "title"), 200), "labels": label_names(i), "author": line(who, 30), "comments": comments.parse::<u64>().unwrap_or(0), "created": day(i, "created_at")});
+    (text, row)
 }
 
 fn comment_block(who: &str, when: &str, body: &str, max: usize) -> String {
@@ -383,38 +475,46 @@ fn issue(t: &Target, id: u64, o: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn prs(t: &Target, q: Option<&str>, state: &str, n: usize, o: &mut String) -> Result<(), String> {
+fn pr_row(no: &str, state: &str, draft: bool, from: &str, to: &str, title: &str, who: &str, created: &str) -> Value {
+    json!({"number": no.parse::<u64>().ok(), "state": state, "draft": draft, "head": from, "base": to, "title": line(title, 200), "author": line(who, 30), "created": created})
+}
+
+fn prs(t: &Target, q: Option<&str>, state: &str, n: usize, page: usize, jm: bool, o: &mut String) -> Result<(), String> {
     let mut lines = Vec::new();
+    let mut rows = Vec::new();
     if gh(t) {
         if let Some(q) = q {
             let st_ = if state == "all" || state == "merged" { String::new() } else { format!(" state:{state}") };
-            let v = t.get(&format!("/search/issues?per_page={n}&q={}", enc(&format!("{} repo:{} is:pr{st_}", line(q, 200), t.project))))?;
+            let v = t.get(&format!("/search/issues?per_page={n}&page={page}&q={}", enc(&format!("{} repo:{} is:pr{st_}", line(q, 200), t.project))))?;
             for i in js(&v, "items").as_array().into_iter().flatten().take(n) {
                 lines.push(format!("#{} {} {} @{} {}", st(i, "number"), st(i, "state"), line(&st(i, "title"), 100), line(&st(i, "user.login"), 30), day(i, "created_at")));
+                rows.push(pr_row(&st(i, "number"), &st(i, "state"), false, "", "", &st(i, "title"), &st(i, "user.login"), &day(i, "created_at")));
             }
         } else {
             let s = if state == "merged" { "closed" } else { state };
-            for p in t.get(&format!("{}/pulls?state={s}&per_page={n}", t.repo_path()))?.as_array().into_iter().flatten() {
+            for p in t.get(&format!("{}/pulls?state={s}&per_page={n}&page={page}", t.repo_path()))?.as_array().into_iter().flatten() {
                 let merged = !js(p, "merged_at").is_null();
                 if state == "merged" && !merged {
                     continue;
                 }
                 let stt = if merged { "merged".to_string() } else { st(p, "state") };
-                let draft = if st(p, "draft") == "true" { " draft" } else { "" };
-                lines.push(format!("#{} {stt}{draft} {}->{} {} @{} {}", st(p, "number"), st(p, "head.ref"), st(p, "base.ref"), line(&st(p, "title"), 100), line(&st(p, "user.login"), 30), day(p, "created_at")));
+                let draft = st(p, "draft") == "true";
+                lines.push(format!("#{} {stt}{} {}->{} {} @{} {}", st(p, "number"), if draft { " draft" } else { "" }, st(p, "head.ref"), st(p, "base.ref"), line(&st(p, "title"), 100), line(&st(p, "user.login"), 30), day(p, "created_at")));
+                rows.push(pr_row(&st(p, "number"), &stt, draft, &st(p, "head.ref"), &st(p, "base.ref"), &st(p, "title"), &st(p, "user.login"), &day(p, "created_at")));
             }
         }
     } else {
-        let mut p = format!("{}/merge_requests?state={}&per_page={n}", t.repo_path(), gl_state(state));
+        let mut p = format!("{}/merge_requests?state={}&per_page={n}&page={page}", t.repo_path(), gl_state(state));
         if let Some(q) = q {
             p.push_str(&format!("&search={}", enc(&line(q, 200))));
         }
         for m in t.get(&p)?.as_array().into_iter().flatten() {
-            let draft = if st(m, "draft") == "true" { " draft" } else { "" };
-            lines.push(format!("!{} {}{draft} {}->{} {} @{} {}", st(m, "iid"), st(m, "state"), st(m, "source_branch"), st(m, "target_branch"), line(&st(m, "title"), 100), line(&st(m, "author.username"), 30), day(m, "created_at")));
+            let draft = st(m, "draft") == "true";
+            lines.push(format!("!{} {}{} {}->{} {} @{} {}", st(m, "iid"), st(m, "state"), if draft { " draft" } else { "" }, st(m, "source_branch"), st(m, "target_branch"), line(&st(m, "title"), 100), line(&st(m, "author.username"), 30), day(m, "created_at")));
+            rows.push(pr_row(&st(m, "iid"), &st(m, "state"), draft, &st(m, "source_branch"), &st(m, "target_branch"), &st(m, "title"), &st(m, "author.username"), &day(m, "created_at")));
         }
     }
-    *o = if lines.is_empty() { format!("no {state} pull requests") } else { format!("{} {state} pull requests\n{}", lines.len(), lines.join("\n")) };
+    *o = listing(jm, "prs", state, page, n, &lines, rows, format!("no {state} pull requests"), format!("{} {state} pull requests", lines.len()));
     Ok(())
 }
 
@@ -615,18 +715,20 @@ fn job(t: &Target, id: u64, tail: usize, o: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn releases(t: &Target, id: Option<&str>, n: usize, o: &mut String) -> Result<(), String> {
+fn releases(t: &Target, id: Option<&str>, n: usize, page: usize, jm: bool, o: &mut String) -> Result<(), String> {
     let rp = t.repo_path();
     match id {
         None => {
-            let v = t.get(&format!("{rp}/releases?per_page={n}"))?;
+            let v = t.get(&format!("{rp}/releases?per_page={n}&page={page}"))?;
             let mut lines = Vec::new();
+            let mut rows = Vec::new();
             for r in v.as_array().into_iter().flatten() {
                 let (assets, when) = if gh(t) { (js(r, "assets").as_array().map(Vec::len).unwrap_or(0), day(r, "published_at")) } else { (js(r, "assets.links").as_array().map(Vec::len).unwrap_or(0), day(r, "released_at")) };
-                let flag = if st(r, "prerelease") == "true" { " pre" } else { "" };
-                lines.push(format!("{} {when}{flag} {} {} assets", st(r, "tag_name"), line(&st(r, "name"), 60), assets));
+                let pre = st(r, "prerelease") == "true";
+                lines.push(format!("{} {when}{} {} {} assets", st(r, "tag_name"), if pre { " pre" } else { "" }, line(&st(r, "name"), 60), assets));
+                rows.push(json!({"tag": st(r, "tag_name"), "name": line(&st(r, "name"), 100), "date": when, "prerelease": pre, "assets": assets}));
             }
-            *o = if lines.is_empty() { "no releases".into() } else { format!("{} releases\n{}", lines.len(), lines.join("\n")) };
+            *o = listing(jm, "releases", "", page, n, &lines, rows, "no releases".into(), format!("{} releases", lines.len()));
         }
         Some(tag) => {
             let r = if tag == "latest" && gh(t) {

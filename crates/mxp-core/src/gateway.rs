@@ -191,7 +191,7 @@ impl Gateway {
     name = "mxp",
     version = "0.0.1",
     // Wording matters: the model reads this once per session, and it is the only place the gateway can say "use me instead of the shell".
-    instructions = "Gateway to many MCP servers: search -> describe -> call, status for health. Servers start on first use. Prefer these over the shell and one-off tools: codemode.run batches bash/TypeScript steps (builds, tests, grep, curl) in one call; graphify.* finds code, links, static checks; forge.* does git/GitHub/GitLab; mem0.* is memory. Run search first."
+    instructions = "Gateway to many MCP servers: search -> describe -> call, status for health. Servers start on first use. Prefer these over the shell and one-off tools: codemode.run batches bash/TypeScript steps (builds, tests, grep, curl) in one call; graphify.* finds code, links, static checks; gitforge.* does git/GitHub/GitLab; mem0.* is memory. Run search first."
 )]
 impl ServerHandler for Gateway {}
 
@@ -210,7 +210,7 @@ mod tests {
     #[test]
     fn instructions_say_what_replaces_the_shell() {
         let i = include_str!("gateway.rs").lines().find(|l| l.trim_start().starts_with("instructions = ")).expect("instructions line");
-        for w in ["codemode.run", "graphify", "forge", "mem0"] {
+        for w in ["codemode.run", "graphify", "gitforge", "mem0"] {
             assert!(i.contains(w), "{w} missing: {i}");
         }
     }

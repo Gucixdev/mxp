@@ -3,24 +3,30 @@
 use std::path::Path;
 
 use crate::git;
+use crate::views;
 use crate::text::{cut_chars, line, ok_ref, ok_rel};
 
-const ACTIONS: &str = "status, log, diff, show, branches, tags, remotes, stash";
+const ACTIONS: &str = "status, log, graph, diff, show, branches, compare, conflicts, hunks, tags, remotes, stash";
 
 pub fn run(a: &crate::Args) -> Result<String, String> {
     let dir = git::repo_dir(a.s("path"))?;
     let n = a.n("n").unwrap_or(20).clamp(1, 200);
     let file = a.s("file").map(ok_rel).transpose()?;
     let rf = a.s("ref").map(|r| if r == "staged" { Ok(r) } else { ok_ref(r) }).transpose()?;
+    let jm = a.s("as") == Some("json");
     match a.s("action").unwrap_or("status") {
-        "status" => status(&dir),
-        "log" => log(&dir, rf, file, n),
+        "status" => status(&dir, jm),
+        "log" => log(&dir, rf, file, n, jm),
+        "graph" => views::graph(&dir, n),
         "diff" => diff(&dir, rf, file),
         "show" => show(&dir, rf.unwrap_or("HEAD"), file),
-        "branches" => branches(&dir, n),
+        "branches" => views::branches(&dir, n, jm),
+        "compare" => views::compare(&dir, rf, n, jm),
+        "conflicts" => views::conflicts(&dir, jm),
+        "hunks" => views::hunks(&dir, rf == Some("staged"), file, n, jm),
         "tags" => tags(&dir, n),
         "remotes" => Ok(remotes(&dir)),
-        "stash" => stash(&dir, n),
+        "stash" => views::stash(&dir, a.s("id"), n, jm),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
     }
 }
@@ -123,9 +129,13 @@ pub fn format_status(s: &Status) -> String {
     o.join("\n")
 }
 
-fn status(dir: &Path) -> Result<String, String> {
+fn status(dir: &Path, jm: bool) -> Result<String, String> {
     let raw = git::ok(dir, &["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"])?;
-    Ok(format_status(&parse_status(&raw)))
+    let s = parse_status(&raw);
+    if jm {
+        return Ok(serde_json::json!({"view": "status", "head": s.head, "upstream": s.upstream, "ahead": s.ahead, "behind": s.behind, "staged": s.staged, "changed": s.changed, "untracked": s.untracked, "conflicts": s.conflicts}).to_string());
+    }
+    Ok(format_status(&s))
 }
 
 pub const ONE_LINE: &str = "--format=%h %as %an  %s";
@@ -135,9 +145,9 @@ pub fn tidy(s: &str, width: usize) -> String {
     s.lines().map(|l| line(l, width)).collect::<Vec<_>>().join("\n")
 }
 
-fn log(dir: &Path, rf: Option<&str>, file: Option<&str>, n: usize) -> Result<String, String> {
+fn log(dir: &Path, rf: Option<&str>, file: Option<&str>, n: usize, jm: bool) -> Result<String, String> {
     let ns = format!("-n{n}");
-    let mut args = vec!["log", "--no-color", "--no-ext-diff", ns.as_str(), ONE_LINE];
+    let mut args = vec!["log", "--no-color", "--no-ext-diff", ns.as_str(), if jm { "--format=%H%x1f%h%x1f%as%x1f%an%x1f%s" } else { ONE_LINE }];
     if let Some(r) = rf {
         args.push(r);
     }
@@ -146,6 +156,13 @@ fn log(dir: &Path, rf: Option<&str>, file: Option<&str>, n: usize) -> Result<Str
         args.push(f);
     }
     let o = git::ok(dir, &args)?;
+    if jm {
+        let rows: Vec<serde_json::Value> = o.lines().filter_map(|l| {
+            let f: Vec<&str> = l.splitn(5, '\x1f').collect();
+            (f.len() == 5).then(|| serde_json::json!({"sha": f[0], "short": f[1], "date": f[2], "author": line(f[3], 60), "subject": line(f[4], 200)}))
+        }).collect();
+        return Ok(serde_json::json!({"view": "log", "commits": rows}).to_string());
+    }
     if o.trim().is_empty() {
         return Ok("no commits".into());
     }
@@ -253,12 +270,6 @@ pub fn parse_branches(raw: &str, n: usize) -> String {
     o.join("\n")
 }
 
-fn branches(dir: &Path, n: usize) -> Result<String, String> {
-    let f = "--format=%(HEAD)%1f%(refname)%1f%(refname:short)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(objectname:short)%1f%(committerdate:short)%1f%(subject)";
-    let o = git::ok(dir, &["for-each-ref", "--sort=-committerdate", f, "refs/heads", "refs/remotes"])?;
-    Ok(parse_branches(&o, n))
-}
-
 fn tags(dir: &Path, n: usize) -> Result<String, String> {
     let cnt = format!("--count={n}");
     let o = git::ok(dir, &["for-each-ref", "--sort=-creatordate", cnt.as_str(), "--format=%(refname:short) %(objectname:short) %(creatordate:short) %(subject)", "refs/tags"])?;
@@ -277,17 +288,6 @@ fn remotes(dir: &Path) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn stash(dir: &Path, n: usize) -> Result<String, String> {
-    let o = git::ok(dir, &["stash", "list", "--format=%gd %as %s"])?;
-    let c = o.lines().count();
-    if c == 0 {
-        return Ok("no stashes".into());
-    }
-    let mut v = vec![format!("{c} stashes")];
-    v.extend(o.lines().take(n).map(|l| line(l, 140)));
-    Ok(v.join("\n"))
 }
 
 #[cfg(test)]

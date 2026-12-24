@@ -38,6 +38,15 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Out, String> {
 
 /// Same with another deadline (a push talks to the network).
 pub fn run_for(dir: &Path, args: &[&str], deadline: Duration) -> Result<Out, String> {
+    run_in(dir, args, deadline, None)
+}
+
+/// Runs git with `input` on its standard input (`git apply --cached -` takes a patch that way).
+pub fn run_with(dir: &Path, args: &[&str], input: &str) -> Result<Out, String> {
+    run_in(dir, args, DEADLINE, Some(input.as_bytes().to_vec()))
+}
+
+fn run_in(dir: &Path, args: &[&str], deadline: Duration, input: Option<Vec<u8>>) -> Result<Out, String> {
     let mut c = Command::new("git");
     c.arg("-C").arg(dir).args(HARDEN).args(args);
     c.env("GIT_CONFIG_NOSYSTEM", "1")
@@ -50,10 +59,16 @@ pub fn run_for(dir: &Path, args: &[&str], deadline: Duration) -> Result<Out, Str
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = c.spawn().map_err(|e| format!("cannot start git: {e}"))?;
+    if let (Some(data), Some(mut si)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = si.write_all(&data);
+        });
+    }
     let mut so = child.stdout.take().ok_or("no stdout")?;
     let mut se = child.stderr.take().ok_or("no stderr")?;
     let t_out = std::thread::spawn(move || {

@@ -18,14 +18,14 @@ EXEMPT_GIT = {"push", "clone", "fetch", "pull", "remote"}
 FRONTED = {
     "mcp__openapi__": "openapi.<tool> (call it through mcp__mxp__call)",
     "mcp__own-mcp__": "the same tools behind mcp__mxp__call (mcp__mxp__search first)",
-    "mcp__github__": "forge.* (repo, blame, find, forge, change) through mcp__mxp__call",
+    "mcp__github__": "gitforge.* (repo, blame, find, forge, change) through mcp__mxp__call",
 }
 
 MSG = {
     "search": "grep/find on code: graphify.find name=... answers with file:line from the index; graphify.links shows users of a symbol. Run it as mcp__mxp__call tool=graphify.find, or grep inside codemode.run for logs.",
     "read": "reading source: graphify.show returns one symbol or a range; outline before the body. Via mcp__mxp__call.",
     "net": "curl/wget: a web page is mediactx.read, an API call is an own tool with a host list (codemode.tool). Via mcp__mxp__call.",
-    "git": "git: forge.repo, forge.blame, forge.find, forge.change do it with fixed arguments and a dry run for writes. Via mcp__mxp__call.",
+    "git": "git: gitforge.repo, gitforge.blame, gitforge.find, gitforge.change do it with fixed arguments and a dry run for writes. Via mcp__mxp__call.",
     "build": "build/test: codemode.run lang=bash cwd=... timeout_s=600 runs it in the sandbox with the call logged. Bash only when a long build needs a background log.",
     "other": "Bash: codemode.run (bash or TypeScript, with cwd) does this inside MXP, sandboxed and logged. Bash stays for git push/clone, the mxp wrapper and what MXP cannot do.",
     "grep": "Grep/Glob: graphify.find (symbols, files from the index) through mcp__mxp__call; codemode.run for plain text.",

@@ -1,13 +1,19 @@
 [package]
-name = "forge"
+name = "gitforge"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "MXP adapter: git, GitHub and GitLab in six tools"
+description = "MXP adapter: git, GitHub and GitLab in a few tools"
 
+[[bin]]
+name = "gitforge"
+path = "src/main.rs"
+
+# The old name, same source: a config that still says `forge` keeps working for one release.
 [[bin]]
 name = "forge"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 serde_json = "1.0.157"

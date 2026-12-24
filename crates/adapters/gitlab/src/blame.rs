@@ -16,9 +16,11 @@ pub fn run(a: &crate::Args) -> Result<String, String> {
     let rf = a.s("ref").map(ok_ref).transpose()?;
     let range = a.s("lines").map(range_arg).transpose()?;
     let n = a.n("n").unwrap_or(20).clamp(1, 200);
+    let jm = a.s("as") == Some("json");
     match a.s("action").unwrap_or("lines") {
-        "lines" => lines(&dir, need(file)?, range.as_deref().unwrap_or("1,40"), rf),
+        "lines" => lines(&dir, need(file)?, range.as_deref().unwrap_or("1,40"), rf, jm),
         "history" => history(&dir, need(file)?, range.as_deref(), rf, n),
+        "who" if range.is_some() => who_range(&dir, need(file)?, range.as_deref().unwrap_or(""), rf, jm),
         "who" => who(&dir, file, rf, n),
         "summary" => summary(&dir, file, range.as_deref(), rf),
         x => Err(format!("unknown action {x:?}; use {ACTIONS}")),
@@ -113,7 +115,7 @@ fn blame(dir: &Path, file: &str, range: Option<&str>, rf: Option<&str>) -> Resul
 }
 
 fn who_is(sha: &str, c: &Commit) -> String {
-    if sha.bytes().all(|b| b == b'0') { "uncommitted".into() } else { format!("{} {} {}", &sha[..7], date(c.time), line(&c.author, 40)) }
+    if sha.bytes().all(|b| b == b'0') { "uncommitted".into() } else { format!("{} {} ({}) {}", &sha[..7], date(c.time), age(now() - c.time), line(&c.author, 40)) }
 }
 
 pub fn format_lines(file: &str, e: &[Entry]) -> String {
@@ -134,12 +136,54 @@ pub fn format_lines(file: &str, e: &[Entry]) -> String {
     o.join("\n")
 }
 
-fn lines(dir: &Path, file: &str, range: &str, rf: Option<&str>) -> Result<String, String> {
+fn lines(dir: &Path, file: &str, range: &str, rf: Option<&str>, jm: bool) -> Result<String, String> {
     let e = blame(dir, file, Some(range), rf)?;
+    if jm {
+        let t0 = now();
+        let rows: Vec<serde_json::Value> = e
+            .iter()
+            .take(500)
+            .map(|x| {
+                let un = x.sha.bytes().all(|b| b == b'0');
+                serde_json::json!({"line": x.line, "sha": if un { "uncommitted" } else { &x.sha[..7] }, "author": line(&x.commit.author, 60), "date": if un { String::new() } else { date(x.commit.time) }, "age": if un { String::new() } else { age(t0 - x.commit.time) }, "summary": line(&x.commit.summary, 120), "text": cut_chars(&crate::text::sanitize(&x.text), 200)})
+            })
+            .collect();
+        return Ok(serde_json::json!({"view": "blame", "file": file, "lines": rows}).to_string());
+    }
     if e.is_empty() {
         return Ok("no lines".into());
     }
     Ok(format_lines(file, &e))
+}
+
+/// Who touched a range (a function or lines of one file): lines per author now, and the last commit that changed it.
+fn who_range(dir: &Path, file: &str, range: &str, rf: Option<&str>, jm: bool) -> Result<String, String> {
+    let e = blame(dir, file, Some(range), rf)?;
+    if e.is_empty() {
+        return Ok("no lines".into());
+    }
+    let t = tally(e.iter().map(|x| (x.commit.author.as_str(), "")));
+    let l = format!("-L{range}:{file}");
+    let mut args = vec!["log", "-1", "-s", "--no-color", "--no-ext-diff", "--format=%h%x1f%as%x1f%an%x1f%s", l.as_str()];
+    if let Some(r) = rf {
+        args.push(r);
+    }
+    let last = git::ok(dir, &args).unwrap_or_default();
+    let f: Vec<&str> = last.lines().next().unwrap_or("").splitn(4, '\x1f').collect();
+    let total = e.len();
+    if jm {
+        let au: Vec<serde_json::Value> = t.iter().take(15).map(|(n, c, _)| serde_json::json!({"name": n, "lines": c, "percent": c * 100 / total})).collect();
+        let lastj = if f.len() == 4 { serde_json::json!({"sha": f[0], "date": f[1], "author": line(f[2], 60), "summary": line(f[3], 120)}) } else { serde_json::Value::Null };
+        return Ok(serde_json::json!({"view": "who", "file": file, "lines": range, "total": total, "authors": au, "last": lastj}).to_string());
+    }
+    let mut o = vec![format!("{file} lines {range}: {total} lines, {} authors", t.len())];
+    for (n, c, _) in t.iter().take(15) {
+        o.push(format!("{n} {c} ({}%)", c * 100 / total));
+    }
+    if f.len() == 4 {
+        o.push(format!("last change {} {} {}  {}", f[0], f[1], line(f[2], 30), line(f[3], 100)));
+    }
+    Ok(o.join("\n"))
 }
 
 fn history(dir: &Path, file: &str, range: Option<&str>, rf: Option<&str>, n: usize) -> Result<String, String> {
@@ -285,7 +329,7 @@ mod tests {
         assert_eq!((e[1].line, e[1].commit.author.as_str(), e[1].commit.time), (2, "Ann", 86400));
         assert_eq!(e[1].text, "l2");
         let s = format_lines("f", &e);
-        assert_eq!(s, "f lines 1-2\naaaaaaa 1970-01-02 Ann  first one\n  1| l1\n  2| l2");
+        assert_eq!(s, format!("f lines 1-2\naaaaaaa 1970-01-02 ({}) Ann  first one\n  1| l1\n  2| l2", age(now() - 86400)));
     }
 
     #[test]
