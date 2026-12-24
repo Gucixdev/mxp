@@ -1,7 +1,7 @@
 {
   "tools": [
     {
-      "description": "Remember facts about a user, agent or run (long-term memory, like mem0). Extract the facts yourself: short, one idea each, third person. The same fact again is NONE, a near duplicate updates the old memory (UPDATE, with `previous_memory`), anything else is ADD. `similar` lists memories alike but not the same: if one of them is now wrong, fix it with update (or give `replaces` in the fact object) or delete it. Needs user_id, agent_id or run_id.",
+      "description": "Remember facts about a user, agent or run (long-term memory, like mem0). Extract the facts yourself: short, one idea each, third person. The same fact again is NONE, a near duplicate updates the old memory (UPDATE, with `previous_memory`), anything else is ADD. `similar` lists memories alike but not the same: if one of them is now wrong, fix it with update (or give `replaces` in the fact object) or delete it. Needs user_id, agent_id or run_id. `kind`: fact (default), experience (what happened and what came of it: never merged, the same text again counts `seen`; give `trigger` = the words you will search it by, and `evidence`) or note (keyed by `name`, with a `description`: replaces the body of the note of that name).",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -20,9 +20,16 @@
             ]
           },
           "facts": {
-            "description": "The facts to remember, extracted by you from the conversation: short, one fact each, in the third person\n(\"Likes black coffee\"). A string, or an object `{text, replaces, metadata}` where `replaces` is the id of a memory this fact corrects.",
+            "description": "The facts to remember, extracted by you from the conversation: short, one fact each, in the third person\n(\"Likes black coffee\"). A string, or an object `{text, replaces, trigger, name, description, evidence, metadata}`: `replaces` is the id of a memory this one corrects, `trigger` the words you will search it by, `name` and `description` make a note.",
             "items": true,
             "type": "array"
+          },
+          "kind": {
+            "description": "How these are kept: `fact` (default: near duplicates merge, the newest wins), `experience` (what happened:\nnever merged, the same text again only raises `seen`) or `note` (keyed by `name`: the same name replaces the body).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "metadata": {
             "additionalProperties": true,
@@ -113,13 +120,20 @@
       "name": "get"
     },
     {
-      "description": "All memories of a user, agent or run, newest first (no query). Needs user_id, agent_id or run_id.",
+      "description": "All memories of a user, agent or run, newest first (no query); `order: seen` puts the most repeated experiences first (candidates for a lesson); `kind` limits; `brief: true` is the cheap index (name, description, first line) to read at the start of a session. Needs user_id, agent_id or run_id.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
           "agent_id": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "brief": {
+            "description": "One short line per memory instead of the whole text: the cheap index to read at the start of a session.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -130,6 +144,20 @@
               "null"
             ]
           },
+          "kind": {
+            "description": "Only this kind: fact, experience or note.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "order": {
+            "description": "`new` (default, newest first) or `seen` (most repeated experiences first: candidates for a lesson).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "run_id": {
             "type": [
               "string",
@@ -137,7 +165,7 @@
             ]
           },
           "top_k": {
-            "description": "How many, newest first (default 20).",
+            "description": "How many (default 20).",
             "format": "uint",
             "minimum": 0,
             "type": [
@@ -173,7 +201,7 @@
       "name": "history"
     },
     {
-      "description": "Find memories for a question or topic: BM25 over the words, scored 0..1 by how much of the query they cover. Needs user_id, agent_id or run_id. Search before answering anything that may depend on what is known about the user.",
+      "description": "Find memories for a question or topic: BM25 over the words, scored 0..1 by how much of the query they cover. Needs user_id, agent_id or run_id. Search before answering anything that may depend on what is known about the user. `kind` limits to fact, experience or note; `brief` returns one short line per hit.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
@@ -183,11 +211,25 @@
               "null"
             ]
           },
+          "brief": {
+            "description": "One short line per hit (id, name, description, first 140 characters) instead of the whole memory.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "filters": {
             "additionalProperties": true,
             "description": "Only memories whose metadata has these keys equal.",
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "Only this kind: fact, experience or note.",
+            "type": [
+              "string",
               "null"
             ]
           },

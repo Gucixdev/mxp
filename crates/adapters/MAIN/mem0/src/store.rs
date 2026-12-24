@@ -2,6 +2,10 @@
 //! Like mem0: memories are scoped by user_id / agent_id / run_id, carry metadata, and every ADD, UPDATE
 //! and DELETE is kept in `history`. Unlike mem0 there is no LLM in here: the calling model extracts the
 //! facts and this decides the cheap part (exact duplicate, near duplicate, new) and shows the neighbours.
+//!
+//! `metadata.kind` picks how a memory is kept: no kind or `fact` merges near duplicates (the newest version wins);
+//! `experience` is never merged (the same text again only counts: `seen`, `last`), so what happened stays as it
+//! happened; `note` is keyed by `metadata.name` (the same name replaces the body, the old one stays in history).
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -80,6 +84,24 @@ impl Mem {
     }
 }
 
+impl Mem {
+    /// One short entry for a list: what it is called, what it is for, the first line of the text.
+    pub fn brief(&self) -> Value {
+        let first = self.text.lines().next().unwrap_or("");
+        let cut: String = first.chars().take(140).collect();
+        let mut o = json!({"id": self.id, "memory": if cut.len() < first.len() { format!("{cut}…") } else { cut }});
+        for k in ["kind", "name", "description", "trigger", "seen"] {
+            if let Some(v) = self.metadata.get(k) {
+                o[k] = v.clone();
+            }
+        }
+        if self.score > 0.0 {
+            o["score"] = json!((self.score * 100.0).round() / 100.0);
+        }
+        o
+    }
+}
+
 pub struct Store {
     c: Mutex<Connection>,
 }
@@ -96,6 +118,22 @@ fn new_id() -> String {
         b = n.to_le_bytes();
     }
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// What search looks at: the text and the words that point to it (trigger, name, description).
+pub fn doc(text: &str, meta: &Value) -> String {
+    let mut d = text.to_string();
+    for k in ["trigger", "name", "description"] {
+        if let Some(s) = meta.get(k).and_then(Value::as_str) {
+            d.push(' ');
+            d.push_str(s);
+        }
+    }
+    d
+}
+
+fn kind(meta: &Map<String, Value>) -> &str {
+    meta.get("kind").and_then(Value::as_str).unwrap_or("fact")
 }
 
 fn hash(t: &str) -> String {
@@ -138,6 +176,8 @@ fn coverage(q: &[String], d: &[String]) -> f64 {
 pub enum Event {
     Add,
     Update { old: String },
+    /// An experience that was recorded again: the same row, `seen` raised to `n`.
+    Seen { n: i64 },
     None,
 }
 
@@ -175,9 +215,9 @@ impl Store {
         Ok(())
     }
 
-    fn fts_put(c: &Connection, id: &str, text: &str) -> rusqlite::Result<()> {
+    fn fts_put(c: &Connection, id: &str, doc: &str) -> rusqlite::Result<()> {
         c.execute("DELETE FROM mem_fts WHERE id=?", [id])?;
-        c.execute("INSERT INTO mem_fts(id,stems) VALUES(?,?)", params![id, stems(text).join(" ")])?;
+        c.execute("INSERT INTO mem_fts(id,stems) VALUES(?,?)", params![id, stems(doc).join(" ")])?;
         Ok(())
     }
 
@@ -197,7 +237,7 @@ impl Store {
             .query_map(args.as_slice(), |r| row(r, 0.0))?
             .filter_map(Result::ok)
             .map(|mut x| {
-                let d = stems(&x.text);
+                let d = stems(&doc(&x.text, &x.metadata));
                 x.score = if by_dice { dice(&q, &d) } else { 0.7 * coverage(&q, &d) + 0.3 * dice(&q, &d) };
                 x
             })
@@ -207,8 +247,11 @@ impl Store {
         Ok(v)
     }
 
-    /// Add one fact. `replaces` makes it an explicit UPDATE of that memory. Otherwise: the same text is NONE,
-    /// a near duplicate (dice >= `dup`) updates the nearest, anything else is ADD with its neighbours shown.
+    /// Add one memory. `replaces` makes it an explicit UPDATE of that memory. Otherwise it depends on `metadata.kind`:
+    /// - fact (default): the same text is NONE, a near duplicate (dice >= `dup`) updates the nearest, else ADD;
+    /// - experience: the same text is SEEN (counter up, same row), anything else is ADD, never merged;
+    /// - note: the same `metadata.name` in the same scope updates that note, else ADD.
+    /// Every ADD shows its neighbours so the caller can see what is now doubtful.
     pub fn add(&self, text: &str, sc: &Scope, meta: &Map<String, Value>, replaces: Option<&str>, dup: f64, actor: Option<&str>) -> anyhow::Result<Added> {
         let text = text.trim();
         if text.is_empty() {
@@ -216,28 +259,50 @@ impl Store {
         }
         let c = self.c.lock().unwrap();
         let h = hash(text);
-        let same: Option<Mem> = {
-            let (w, p) = sc.sql(&Map::new());
-            let sql = format!("SELECT {COLS} FROM memories m WHERE m.hash=? AND {w} LIMIT 1");
-            let mut args: Vec<&dyn ToSql> = vec![&h];
+        let k = kind(meta).to_string();
+        let (w, p) = sc.sql(&Map::new());
+        let find = |cond: &str, first: &str, second: Option<&str>| -> anyhow::Result<Option<Mem>> {
+            let sql = format!("SELECT {COLS} FROM memories m WHERE {cond} AND {w} LIMIT 1");
+            let mut args: Vec<&dyn ToSql> = vec![&first];
+            if let Some(s) = &second {
+                args.push(s);
+            }
             args.extend(p.iter().map(|x| x as &dyn ToSql));
-            c.query_row(&sql, args.as_slice(), |r| row(r, 1.0)).optional()?
+            Ok(c.query_row(&sql, args.as_slice(), |r| row(r, 1.0)).optional()?)
         };
-        if let Some(m) = same {
-            return Ok(Added { event: Event::None, mem: m, similar: vec![] });
+        if let Some(m) = find("m.hash=? AND COALESCE(json_extract(m.metadata,'$.kind'),'fact')=?", &h, Some(k.as_str()))? {
+            if k != "experience" {
+                return Ok(Added { event: Event::None, mem: m, similar: vec![] });
+            }
+            let mut md = m.metadata.as_object().cloned().unwrap_or_default();
+            let n = md.get("seen").and_then(Value::as_i64).unwrap_or(1) + 1;
+            md.insert("seen".into(), json!(n));
+            md.insert("last".into(), json!(now()));
+            c.execute("UPDATE memories SET metadata=?,updated=? WHERE id=?", params![Value::Object(md).to_string(), now(), m.id])?;
+            Self::log(&c, &m.id, Some(&m.text), Some(&m.text), "SEEN", actor)?;
+            let mem = Self::get_in(&c, &m.id)?.unwrap();
+            return Ok(Added { event: Event::Seen { n }, mem, similar: vec![] });
         }
-        let target = match replaces {
+        let mut target = match replaces {
             Some(id) => Some(Self::get_in(&c, id)?.ok_or_else(|| anyhow::anyhow!("no memory {id} to replace"))?),
             None => None,
         };
-        let neigh = Self::near(&c, text, sc, &Map::new(), 5, true)?;
-        let target = target.or_else(|| neigh.first().filter(|m| m.score >= dup).map(|m| Mem { id: m.id.clone(), text: m.text.clone(), score: m.score, scope: m.scope.clone(), metadata: m.metadata.clone(), created: m.created, updated: m.updated }));
+        if target.is_none() && k == "note" {
+            if let Some(name) = meta.get("name").and_then(Value::as_str) {
+                target = find("json_extract(m.metadata,'$.name')=?", name, None)?;
+            }
+        }
+        let neigh = Self::near(&c, &doc(text, &Value::Object(meta.clone())), sc, &Map::new(), 5, true)?;
+        if target.is_none() && k == "fact" {
+            target = neigh.iter().find(|m| m.score >= dup && m.metadata.get("kind").and_then(Value::as_str).unwrap_or("fact") == "fact").map(|m| Mem { id: m.id.clone(), text: m.text.clone(), score: m.score, scope: m.scope.clone(), metadata: m.metadata.clone(), created: m.created, updated: m.updated });
+        }
         if let Some(t) = target {
             let mut merged = t.metadata.as_object().cloned().unwrap_or_default();
             merged.extend(meta.clone());
             let t_now = now();
-            c.execute("UPDATE memories SET text=?,hash=?,metadata=?,updated=? WHERE id=?", params![text, h, Value::Object(merged.clone()).to_string(), t_now, t.id])?;
-            Self::fts_put(&c, &t.id, text)?;
+            let md = Value::Object(merged);
+            c.execute("UPDATE memories SET text=?,hash=?,metadata=?,updated=? WHERE id=?", params![text, h, md.to_string(), t_now, t.id])?;
+            Self::fts_put(&c, &t.id, &doc(text, &md))?;
             Self::log(&c, &t.id, Some(&t.text), Some(text), "UPDATE", actor)?;
             let mem = Self::get_in(&c, &t.id)?.unwrap();
             let similar = neigh.into_iter().filter(|m| m.id != t.id && m.score >= 0.3).collect();
@@ -245,11 +310,17 @@ impl Store {
         }
         let id = new_id();
         let t_now = now();
+        let mut md = meta.clone();
+        if k == "experience" {
+            md.entry("seen").or_insert(json!(1));
+            md.entry("last").or_insert(json!(t_now));
+        }
+        let md = Value::Object(md);
         c.execute(
             "INSERT INTO memories(id,text,hash,user_id,agent_id,run_id,metadata,created,updated) VALUES(?,?,?,?,?,?,?,?,?)",
-            params![id, text, h, sc.user_id, sc.agent_id, sc.run_id, Value::Object(meta.clone()).to_string(), t_now, t_now],
+            params![id, text, h, sc.user_id, sc.agent_id, sc.run_id, md.to_string(), t_now, t_now],
         )?;
-        Self::fts_put(&c, &id, text)?;
+        Self::fts_put(&c, &id, &doc(text, &md))?;
         Self::log(&c, &id, None, Some(text), "ADD", actor)?;
         let mem = Self::get_in(&c, &id)?.unwrap();
         let similar = neigh.into_iter().filter(|m| m.score >= 0.3).collect();
@@ -271,10 +342,12 @@ impl Store {
         Ok(v)
     }
 
-    pub fn get_all(&self, sc: &Scope, meta: &Map<String, Value>, top_k: usize) -> anyhow::Result<Vec<Mem>> {
+    /// Newest first; `by_seen` puts the most repeated experiences first.
+    pub fn get_all(&self, sc: &Scope, meta: &Map<String, Value>, top_k: usize, by_seen: bool) -> anyhow::Result<Vec<Mem>> {
         let c = self.c.lock().unwrap();
         let (w, p) = sc.sql(meta);
-        let sql = format!("SELECT {COLS} FROM memories m WHERE {w} ORDER BY m.updated DESC LIMIT {}", top_k.max(1));
+        let order = if by_seen { "CAST(json_extract(m.metadata,'$.seen') AS INTEGER) DESC, m.updated DESC" } else { "m.updated DESC" };
+        let sql = format!("SELECT {COLS} FROM memories m WHERE {w} ORDER BY {order} LIMIT {}", top_k.max(1));
         let args: Vec<&dyn ToSql> = p.iter().map(|x| x as &dyn ToSql).collect();
         let mut st = c.prepare(&sql)?;
         Ok(st.query_map(args.as_slice(), |r| row(r, 0.0))?.filter_map(Result::ok).collect())
@@ -288,8 +361,9 @@ impl Store {
         if let Some(x) = meta {
             m.extend(x.clone());
         }
-        c.execute("UPDATE memories SET text=?,hash=?,metadata=?,updated=? WHERE id=?", params![txt, hash(&txt), Value::Object(m).to_string(), now(), id])?;
-        Self::fts_put(&c, id, &txt)?;
+        let md = Value::Object(m);
+        c.execute("UPDATE memories SET text=?,hash=?,metadata=?,updated=? WHERE id=?", params![txt, hash(&txt), md.to_string(), now(), id])?;
+        Self::fts_put(&c, id, &doc(&txt, &md))?;
         Self::log(&c, id, Some(&old.text), Some(&txt), "UPDATE", actor)?;
         Ok(Self::get_in(&c, id)?.unwrap())
     }
@@ -304,7 +378,7 @@ impl Store {
     }
 
     pub fn delete_all(&self, sc: &Scope, actor: Option<&str>) -> anyhow::Result<usize> {
-        let ids: Vec<String> = self.get_all(sc, &Map::new(), 1_000_000)?.into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = self.get_all(sc, &Map::new(), 1_000_000, false)?.into_iter().map(|m| m.id).collect();
         for id in &ids {
             self.delete(id, actor)?;
         }
@@ -353,7 +427,7 @@ mod tests {
         // other topic: ADD, and the neighbour is not the coffee one
         let d = s.add("Works on a Rust gateway for MCP servers", &sc, &none, None, 0.75, None).unwrap();
         assert!(matches!(d.event, Event::Add) && d.mem.id != a.mem.id);
-        assert_eq!(s.get_all(&sc, &none, 10).unwrap().len(), 2);
+        assert_eq!(s.get_all(&sc, &none, 10, false).unwrap().len(), 2);
         let h = s.history(&a.mem.id).unwrap();
         assert_eq!(h.iter().map(|x| x["event"].as_str().unwrap()).collect::<Vec<_>>(), ["ADD", "UPDATE"]);
         // another user sees nothing
@@ -380,5 +454,60 @@ mod tests {
         let h = s.history(&a.mem.id).unwrap();
         assert_eq!(h.last().unwrap()["event"], "DELETE");
         assert_eq!(h.last().unwrap()["is_deleted"], true);
+    }
+
+    fn kind_of(k: &str) -> Map<String, Value> {
+        Map::from_iter([("kind".to_string(), json!(k))])
+    }
+
+    #[test]
+    fn experiences_are_counted_not_merged() {
+        let s = store();
+        let sc = user("me");
+        let mut m = kind_of("experience");
+        m.insert("trigger".into(), json!("cargo lock timeout"));
+        let text = "cargo build in codemode died after 500 s; run it with run_in_background";
+        let a = s.add(text, &sc, &m, None, 0.75, None).unwrap();
+        assert!(matches!(a.event, Event::Add));
+        let b = s.add(text, &sc, &m, None, 0.75, None).unwrap();
+        assert!(matches!(b.event, Event::Seen { n: 2 }) && b.mem.id == a.mem.id, "the same experience is counted");
+        // alike but not the same text: a fact would be merged, an experience stays its own row
+        let c = s.add("cargo build in codemode died after 300 s; run it with run_in_background", &sc, &m, None, 0.75, None).unwrap();
+        assert!(matches!(c.event, Event::Add) && c.mem.id != a.mem.id);
+        // found by the words of the trigger, which are not in the text
+        let hit = s.search("lock timeout", &sc, &kind_of("experience"), 5, 0.1).unwrap();
+        assert_eq!(hit.len(), 2);
+        // the most repeated first
+        let top = s.get_all(&sc, &kind_of("experience"), 5, true).unwrap();
+        assert_eq!(top[0].id, a.mem.id);
+        assert_eq!(top[0].metadata["seen"], 2);
+        let h = s.history(&a.mem.id).unwrap();
+        assert_eq!(h.iter().map(|x| x["event"].as_str().unwrap()).collect::<Vec<_>>(), ["ADD", "SEEN"]);
+        // the same words as a fact are a different memory
+        let f = s.add(text, &sc, &Map::new(), None, 0.75, None).unwrap();
+        assert!(matches!(f.event, Event::Add) && f.mem.id != a.mem.id);
+    }
+
+    #[test]
+    fn a_note_is_keyed_by_its_name() {
+        let s = store();
+        let sc = user("me");
+        let mut m = kind_of("note");
+        m.insert("name".into(), json!("feedback-two-agents"));
+        m.insert("description".into(), json!("how many agents may run at once"));
+        let a = s.add("Up to 2 agents at once.", &sc, &m, None, 0.75, None).unwrap();
+        // nothing in common by words, same name: the note is replaced and the old body stays in history
+        let b = s.add("Never more than three, user changed it.", &sc, &m, None, 0.75, None).unwrap();
+        assert!(matches!(b.event, Event::Update { .. }) && b.mem.id == a.mem.id);
+        assert_eq!(s.get_all(&sc, &kind_of("note"), 10, false).unwrap().len(), 1);
+        // a different name stays separate even when the text is nearly the same
+        let mut m2 = m.clone();
+        m2.insert("name".into(), json!("feedback-three-agents"));
+        let c = s.add("Never more than three, user changed it!", &sc, &m2, None, 0.75, None).unwrap();
+        assert!(matches!(c.event, Event::Add) && c.mem.id != a.mem.id);
+        // the description is searchable
+        let hit = s.search("how many agents", &sc, &kind_of("note"), 5, 0.1).unwrap();
+        assert!(hit.iter().any(|x| x.id == a.mem.id));
+        assert_eq!(s.history(&a.mem.id).unwrap().len(), 2);
     }
 }

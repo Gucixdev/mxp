@@ -27,6 +27,50 @@ adding a second, contradicting one:
 
 `mem0.history` still shows the old text. Ids shortened here.
 
+## Kinds: fact, experience, note
+
+`kind` in the metadata (or the `kind` argument of `add`, `search`, `get_all`) decides how a memory is kept.
+
+| kind | Same text again | Alike but not the same | Use for |
+|---|---|---|---|
+| `fact` (default) | NONE | merged into the nearest fact (UPDATE, the newest wins) | what is true now: "Alice lives in Warsaw" |
+| `experience` | SEEN: same row, `seen` goes up, `last` is set | stays its own row, never merged | what happened and what came of it, raw: the attempt, the result, the cause, the evidence |
+| `note` | NONE | the same `name` replaces the body (UPDATE, old text in history); a different name never merges | a named piece of knowledge with a `description`: what a file-based memory keeps |
+
+An experience is recorded as it happened, with a `trigger` (the words you will search it by, indexed together with the
+text) and optional `evidence`. A conclusion is kept as a fact or note only when it is certain and does not change; the
+way to find lesson candidates is `get_all` with `kind: experience` and `order: seen` (the most repeated first). `fact`
+merging only ever looks at other facts, so a fact can never overwrite an experience.
+
+`add` takes strings or objects `{text, replaces, trigger, name, description, evidence, metadata}`.
+`get_all` and `search` take `brief: true`: one line per memory (id, kind, name, description, trigger, seen, the first
+140 characters), the cheap index to read at the start of a session.
+
+## Recall for a hook
+
+`mem0 recall [--user U] [--kind K] [-n N] [QUERY...]` prints the hits one per line and nothing when there are none
+(user default: `$MXP_MEM0_USER`, else `me`; `-n` default 3). Without a query it lists the index of that kind, the most
+repeated first for `experience`. A hook can call it with the first line of an error to surface earlier experiences:
+
+```
+[experience x3] cargo lock timeout cargo build in codemode died after 500 s; run it with run_in_background
+```
+
+`hooks/recall.sh` is that hook: on `SessionStart` it prints the five most repeated experiences (plain stdout goes into
+the context), on `PostToolUseFailure` it searches with the words of the first two error lines and returns the hits as
+`additionalContext`. It prints nothing when nothing matches or the binary is missing. It needs `jq`, passes `shellcheck`,
+and is not wired anywhere: to use it, add it to `~/.claude/settings.json` yourself.
+
+```json
+{"hooks": {
+  "SessionStart":       [{"hooks": [{"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall.sh"}]}],
+  "PostToolUseFailure": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/path/to/mxp/crates/adapters/MAIN/mem0/hooks/recall.sh"}]}]
+}}
+```
+
+Measured on 3000 experiences (random words, one run): `recall` with a query 6 to 9 ms including process start, an index
+listing 4 ms, a query with no hit 3 ms; adding 3000 through MCP took 12.4 s (4 ms each).
+
 ## Tools
 
 | Tool | What it does |
@@ -40,6 +84,6 @@ adding a second, contradicting one:
 
 ## Good to know
 
-- Search counts words, not meaning, and does no stemming: "home" will not find "lives". Write facts with the words you will ask with.
+- Search counts words, not meaning. Words are cut to their first 6 letters (a cheap stemmer), so "coffee" and "coffees" match, "home" still does not find "lives". Write memories with the words you will ask with, and put them in `trigger` or `description`.
 - Data: `~/.local/share/mxp/mem0.db` (override the folder: `MXP_MEM0_DIR`). Back it up by copying the file.
-- `cargo test -p mem0` runs 2 tests.
+- `cargo test -p mem0` runs 4 tests.
