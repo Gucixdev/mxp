@@ -121,7 +121,7 @@ no widget code is touched except where phase 2 says so.
 
 ### 2.1 Tree dump as JSON (phase 1)
 One function walks struct anode and prints one JSON document. Shape is taken from lazyUI-rs tree_json
-(/data/dev/export/lazyUI-rs-public/src/ui.rs:1509-1560) so both libraries share a contract:
+(lazyUI-rs-public/src/ui.rs:1509-1560) so both libraries share a contract:
   {id, kind, rect:[x,y,w,h], focused, title, bind, prompt, text, rows, selected, value, items, cursor, children[]}
 Fields a widget does not have are left out. lazytui adds two fields lazyUI-rs lacks (GUESS that they are
 wanted): drawn (bool, anode.drawn) and line (spec line, anode.line) so an error can point at the spec text.
@@ -337,7 +337,7 @@ Sandbox: bwrap at /usr/bin/bwrap, as in docs/ISOLATION.md: --ro-bind / / --dev /
 --die-with-parent, plus one --bind for a session directory that holds the socket and scratch files. Network off.
 The tested nested case works (1.8).
 Relation to the other UI libraries, from docs/ROADMAP.md:60 (the tree must stay compatible):
-- lazyUI-rs (/data/dev/export/lazyUI-rs-public) already has tree_json, a script language and a Harness; the
+- lazyUI-rs (lazyUI-rs-public) already has tree_json, a script language and a Harness; the
   future lazyUI-rs monolith would expose the same commands, so one adapter serves both: tui.start with a
   different cmd. No code from lazyUI-rs is copied; only the JSON shape.
 - lazywebui (docs/LAZYWEBUI.md:74-125, 160-190) has the tree as {t,k,props,c} and a test runner returning
@@ -393,7 +393,7 @@ Frictions met while doing this audit (also the input for the ROADMAP wishlist ru
   src/headless.rs; lazywebui from docs/LAZYWEBUI.md only (no TypeScript code opened).
 - tzdata presence in a bare container, TZ switching under threads, locale names outside en and pl.
 - The 20 test files other than test_app.c and test_rob*.c; lean4/ (README only: nothing is proved);
-  the stale copy of lazytui under /data/dev/base/holyC; the kitty keyboard protocol decoder.
+  the stale copy of lazytui under holyC; the kitty keyboard protocol decoder.
 - docs/ROADMAP.md was read to row 60 and by rg; the rest of its 62 KiB was not read.
 - Nothing was run on a live terminal; all runs were --snapshot, probes, or a pty inside the sandbox.
 
