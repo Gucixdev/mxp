@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# aemacs - drive the agentic-emacs profile: a separate Emacs for models, never the user's own Emacs.
+# SPDX-License-Identifier: MIT
+#
+#   aemacs read FILE [FROM [TO]]          lines with numbers (default 2000 lines)
+#   aemacs outline FILE                   definitions or headings with line numbers
+#   aemacs grep REGEX [PATH] [-g GLOB] [-n LIMIT] [-C CTX] [-i]     ripgrep, count first
+#   aemacs replace FILE [--all]  <<'X'    stdin: OLD TEXT, a line with only @@@@, NEW TEXT
+#   aemacs write FILE            <<'X'    stdin becomes the whole file
+#   aemacs insert FILE LINE      <<'X'    stdin inserted before LINE
+#   aemacs delete FILE FROM TO            delete lines, prints what went away
+#   aemacs keys FILE "KEYS" [--dry]       evil key string, e.g. "w ciw XX <esc> j 0 dd"; prints the diff
+#   aemacs diag FILE                      flymake diagnostics (shellcheck, byte-compile, Godot engine; eglot opt-in)
+#   aemacs fmt FILE                       shfmt for shell files
+#   aemacs bats FILE                      bats --tap, failures and counts
+#   aemacs diff FILE | save FILE | revert FILE | buffers | status | eval <<'X' (limited Lisp)
+#   aemacs start | stop | ping            own daemon (socket name AEMACS_SOCKET); without it every call is one batch run
+#
+# Environment: AEMACS_STATE (writable profile folder), AEMACS_SOCKET (default aemacs), AEMACS_CAP (output bytes, default
+# 8192, 0 = no cap), AEMACS_TIMEOUT (batch seconds, default 20), AEMACS_LSP (languages with eglot on, default none).
+# Exit status: 0 ok, 1 the answer is an ERROR, 2 usage, 124 timeout. Bytes in and out and the time go to stderr.
+set -eu
+
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+state=${AEMACS_STATE:-${XDG_DATA_HOME:-$HOME/.local/share}/mxp/agentic-emacs/profile}
+sock=${AEMACS_SOCKET:-aemacs}
+cap=${AEMACS_CAP:-8192}
+tmo=${AEMACS_TIMEOUT:-20}
+sockpath=$state/run/$sock
+caller=$PWD
+
+die() { echo "aemacs: $*" >&2; exit 2; }
+
+# the profile is its own world: HOME and XDG folders inside the state folder
+mkdir -p "$state/home" "$state/tmp" "$state/out" "$state/xdg/config" "$state/xdg/data" "$state/xdg/cache" "$state/xdg/state"
+export AEMACS_STATE=$state AEMACS_SOCKET=$sock
+export HOME=$state/home XDG_CONFIG_HOME=$state/xdg/config XDG_DATA_HOME=$state/xdg/data
+export XDG_CACHE_HOME=$state/xdg/cache XDG_STATE_HOME=$state/xdg/state
+unset DISPLAY WAYLAND_DISPLAY
+
+now_ms() { date +%s%3N; }
+abs() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$caller" "$1" ;; esac; }
+
+req=$state/tmp/req.$$ out=$state/tmp/out.$$ errf=$state/tmp/err.$$ c1=$state/tmp/c1.$$ c2=$state/tmp/c2.$$ cin=$state/tmp/in.$$
+# temp files are emptied on exit (no rm in this tool); the names carry the pid
+cleanup() { local f; for f in "$req" "$out" "$errf" "$c1" "$c2" "$cin"; do if [ -f "$f" ]; then : > "$f"; fi; done; }
+trap cleanup EXIT
+
+running() { [ -S "$sockpath" ] && emacsclient -s "$sockpath" -e t >/dev/null 2>&1; }
+
+start_daemon() {
+	if running; then echo "aemacs: daemon already running (pid $(emacsclient -s "$sockpath" -e '(emacs-pid)'))"; return 0; fi
+	mkdir -p "$state/run"; chmod 700 "$state/run"
+	emacs --bg-daemon="$sockpath" --init-directory="$here" >"$state/run/$sock.log" 2>&1 || true
+	for _ in $(seq 1 50); do
+		if running; then
+			emacsclient -s "$sockpath" -e '(emacs-pid)' >"$state/run/$sock.pid"
+			echo "aemacs: daemon up, pid $(cat "$state/run/$sock.pid"), socket $sockpath"
+			return 0
+		fi
+		sleep 0.1
+	done
+	die "the daemon did not come up; see $state/run/$sock.log"
+}
+
+stop_daemon() {
+	local pid
+	[ -f "$state/run/$sock.pid" ] || { echo "aemacs: no daemon of ours (no pid file)"; return 0; }
+	pid=$(cat "$state/run/$sock.pid")
+	case "$pid" in ''|*[!0-9]*) die "bad pid file" ;; esac
+	if tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -qF -- "$sockpath"; then
+		kill "$pid" && echo "aemacs: stopped daemon $pid"
+	else
+		echo "aemacs: pid $pid is not our daemon, left alone"
+	fi
+	: > "$state/run/$sock.pid"
+}
+
+# one request: fields are caller dir, command, arguments, NUL separated
+run_batch() {
+	local code=0
+	AEMACS_LSP=${AEMACS_LSP:-} timeout "$tmo" emacs --batch -q --init-directory="$here" -l "$here/early-init.el" -l "$here/init.el" \
+		--eval "(aemacs-run \"$req\" \"$out\")" >"$errf" 2>&1 || code=$?
+	return "$code"
+}
+
+run_daemon() {
+	timeout "$tmo" emacsclient -s "$sockpath" --eval "(aemacs-run \"$req\" \"$out\")" >"$errf" 2>&1
+}
+
+send() {
+	local mode=batch code=0
+	{ printf '%s\0' "$caller" "$@"; } >"$req"
+	: > "$out"
+	if [ -S "$sockpath" ] && run_daemon; then mode=daemon
+	else run_batch || code=$?; fi
+	MODE=$mode
+	if [ "$code" -eq 124 ]; then echo "ERROR: timed out after ${tmo}s (AEMACS_TIMEOUT); mode $mode" >"$out"; fi
+	if [ ! -s "$out" ]; then { echo "ERROR: no answer from Emacs (exit $code); last lines:"; tail -n 8 "$errf"; } >"$out"; fi
+}
+
+# print the answer, cut to CAP bytes at a line end with a count and a pointer to the rest first
+emit() {
+	local n lines keep
+	n=$(wc -c <"$out"); lines=$(wc -l <"$out")
+	if [ "$cap" -gt 0 ] && [ "$n" -gt "$cap" ]; then
+		cp "$out" "$state/out/last.txt"
+		keep=$(head -c "$cap" "$out" | sed '$d' | wc -l)
+		if [ "$keep" -eq 0 ]; then
+			printf '# cut: %s lines, %s bytes; the first line alone is over the cap; rest: %s\n' "$lines" "$n" "$state/out/last.txt"
+			head -c "$cap" "$out"; echo; OUTBYTES=$cap; return 0
+		fi
+		printf '# cut: %s lines, %s bytes; showing the first %s lines; rest: sed -n "%s,\\$p" %s\n' \
+			"$lines" "$n" "$keep" "$((keep + 1))" "$state/out/last.txt"
+		head -c "$cap" "$out" | sed '$d'
+		OUTBYTES=$(head -c "$cap" "$out" | sed '$d' | wc -c)
+	else
+		cat "$out"; OUTBYTES=$n
+	fi
+}
+
+# stdin split at a line holding only @@@@ into two files
+split_stdin() {
+	cat >"$cin"
+	grep -qxF -- '@@@@' "$cin" || die "stdin needs a line holding only @@@@ between old and new text"
+	: > "$c1"; : > "$c2"
+	awk -v o="$c1" -v n="$c2" 'BEGIN{s=1} $0=="@@@@" && s {s=0; next} {print > (s ? o : n)}' "$cin"
+	INBYTES=$(( INBYTES + $(wc -c <"$cin") ))
+}
+
+need() { [ "$1" -ge "$2" ] || die "usage: $3"; }
+
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+INBYTES=$(printf '%s' "$*" | wc -c)
+t0=$(now_ms)
+MODE=none OUTBYTES=0
+
+case "$cmd" in
+	help|-h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+	start) start_daemon; exit 0 ;;
+	stop) stop_daemon; exit 0 ;;
+	ping) if running; then echo "daemon up, pid $(emacsclient -s "$sockpath" -e '(emacs-pid)')"; else echo "no daemon; calls run as batch"; fi; exit 0 ;;
+	read|outline|diff|save|revert|diag|fmt|bats)
+		need $# 1 "$cmd FILE ..."; f=$(abs "$1"); shift; send "$cmd" "$f" "$@" ;;
+	keys) need $# 2 "keys FILE \"KEYS\" [--dry]"; f=$(abs "$1"); shift; send keys "$f" "$@" ;;
+	grep) need $# 1 "grep REGEX [PATH] [-g GLOB] [-n LIMIT] [-C CTX] [-i]"; send grep "$@" ;;
+	replace) need $# 1 "replace FILE [--all] <<'X' old @@@@ new X"; f=$(abs "$1"); shift; split_stdin; send replace "$f" "$c1" "$c2" "$@" ;;
+	write) need $# 1 "write FILE <<'X' ... X"; f=$(abs "$1"); cat >"$cin"; INBYTES=$(( INBYTES + $(wc -c <"$cin") )); send write "$f" "$cin" ;;
+	insert) need $# 2 "insert FILE LINE <<'X' ... X"; f=$(abs "$1"); cat >"$cin"; INBYTES=$(( INBYTES + $(wc -c <"$cin") )); send insert "$f" "$2" "$cin" ;;
+	delete) need $# 3 "delete FILE FROM TO"; f=$(abs "$1"); shift; send delete "$f" "$@" ;;
+	eval) cat >"$cin"; INBYTES=$(( INBYTES + $(wc -c <"$cin") )); send eval "$cin" ;;
+	buffers|status) send "$cmd" ;;
+	*) die "unknown command: $cmd (try: aemacs help)" ;;
+esac
+
+emit
+t1=$(now_ms)
+echo "aemacs: $cmd in $INBYTES B, out $OUTBYTES B, $((t1 - t0)) ms, $MODE" >&2
+case "$(head -c 7 "$out")" in 'ERROR: ') exit 1 ;; esac
+exit 0
